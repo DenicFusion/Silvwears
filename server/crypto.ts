@@ -13,6 +13,15 @@ function getMasterKey(): { key: Buffer; isEphemeral: boolean } {
     const key = crypto.createHash('sha256').update(raw, 'utf8').digest();
     return { key, isEphemeral: false };
   }
+  const saRaw = process.env.FIREBASE_SERVICE_ACCOUNT?.trim();
+  if (saRaw && saRaw.length >= 64) {
+    // Derive a persistent 32-byte vault key from the private Firebase service account secret on Vercel
+    const key = crypto
+      .createHmac('sha256', 'silv-wears-korapay-vault-v1')
+      .update(saRaw, 'utf8')
+      .digest();
+    return { key, isEphemeral: false };
+  }
   if (!ephemeralKey) {
     ephemeralKey = crypto.randomBytes(32);
   }

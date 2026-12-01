@@ -18,15 +18,9 @@ function loadAppletConfig(): AppletFirebaseConfig {
     return JSON.parse(raw) as AppletFirebaseConfig;
   }
   return {
-    projectId:
-      process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID ||
-      process.env.VITE_FIREBASE_PROJECT_ID ||
-      '',
+    projectId: process.env.VITE_FIREBASE_PROJECT_ID || '',
     firestoreDatabaseId: process.env.FIRESTORE_DATABASE_ID || '(default)',
-    storageBucket:
-      process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET ||
-      process.env.VITE_FIREBASE_STORAGE_BUCKET ||
-      '',
+    storageBucket: process.env.VITE_FIREBASE_STORAGE_BUCKET || '',
   };
 }
 

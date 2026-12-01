@@ -35,12 +35,9 @@ Because server-side Firestore and Storage operations run via `firebase-admin` us
    - In Firebase Console (`desl-store`) → **Authentication → Settings → Authorized domains**, add your Vercel domain (e.g., `silvwears.vercel.app`) so `/admin` sign-in works on Vercel.
    - Deploy `firestore.rules` (already denies all direct client access) via `firebase deploy --only firestore:rules`.
 2. **Vercel Environment Variables** (Vercel Project → **Settings → Environment Variables**, then **Redeploy**):
-   - `FIREBASE_SERVICE_ACCOUNT`: single-line JSON string (or base64-encoded JSON) of the downloaded Firebase service account key (**required on Vercel** — Application Default Credentials only exist in GCP/AI Studio)
-   - `ENCRYPTION_KEY`: 64-character hex master key for AES-256-GCM encryption of Korapay secret keys
-   - `ADMIN_EMAILS`: `admin@silvwears.com,samdenic01@gmail.com` (comma-separated)
-   - `NEXT_PUBLIC_SITE_URL`: `https://silvwears.vercel.app` (your production domain)
-   - `FIRESTORE_DATABASE_ID`: `ai-studio-d27a70d4-db03-47fe-8b5b-c4de6d4f1f29` (auto-read from `firebase-applet-config.json` if omitted)
-   - `CRON_SECRET`: strong random bearer token for `/api/cron/cleanup`
+   - **Required (1 variable only)**:
+     - `FIREBASE_SERVICE_ACCOUNT`: single-line JSON string (or base64-encoded JSON) of the downloaded Firebase service account key.
+   - **Everything else is configured automatically** (Firebase Web config & database ID are bundled from `firebase-applet-config.json`, `ADMIN_EMAILS` defaults to `admin@silvwears.com,samdenic01@gmail.com`, `SITE_URL` auto-detects your Vercel domain, and the Korapay vault key is automatically derived from `FIREBASE_SERVICE_ACCOUNT`). Optional overrides: `ENCRYPTION_KEY`, `ADMIN_EMAILS`, `SITE_URL`, `CRON_SECRET`.
 3. **Deploy**:
    - **Vercel**: Push/sync to GitHub — Vercel automatically reads `vercel.json` (`npm run build` → `dist/` + `api/index.ts` serverless API).
    - **Cloud Run / Node host**: Build with `npm run build` and start with `npm run start` (`tsx server.ts`).

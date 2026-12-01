@@ -1,3 +1,7 @@
+import { createRequire } from 'module';
+
+const require = createRequire(import.meta.url);
+
 let cachedHandler = null;
 let loadError = null;
 
@@ -8,7 +12,7 @@ try {
   loadError = err;
 }
 
-module.exports = function handler(req, res) {
+export default function handler(req, res) {
   if (loadError || typeof cachedHandler !== 'function') {
     res.statusCode = 500;
     res.setHeader('Content-Type', 'application/json');
@@ -23,4 +27,4 @@ module.exports = function handler(req, res) {
     return;
   }
   return cachedHandler(req, res);
-};
+}

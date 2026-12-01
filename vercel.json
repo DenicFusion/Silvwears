@@ -4,7 +4,7 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "functions": {
-    "api/index.cjs": {
+    "api/index.js": {
       "maxDuration": 30,
       "includeFiles": "{firebase-applet-config.json,api/_app.cjs}"
     }
@@ -12,7 +12,7 @@
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "/api/index.cjs"
+      "destination": "/api/index"
     },
     {
       "source": "/((?!api/|assets/|src/assets/|robots\\.txt|favicon\\.ico).*)",

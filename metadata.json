@@ -1,0 +1,6 @@
+{
+  "name": "Silv Wears",
+  "description": "Clothing and accessories for women, men, and kids with Korapay checkout, WhatsApp ordering, and Firebase-backed store administration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

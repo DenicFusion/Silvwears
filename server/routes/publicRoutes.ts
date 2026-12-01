@@ -1,0 +1,735 @@
+import crypto from 'crypto';
+import { Router, type Request, type Response } from 'express';
+import { z } from 'zod';
+import {
+  buildSeedProducts,
+  DEFAULT_SETTINGS,
+} from '../../src/shared/defaults';
+import {
+  formatMoney,
+  sanitizeDigits,
+  type Order,
+  type OrderItem,
+  type Product,
+} from '../../src/shared/types';
+import { verifyKorapayWebhookSignature } from '../crypto';
+import { adminDb, isFirestoreIamError } from '../firebaseAdmin';
+import { initializeKorapayCharge, verifyKorapayCharge } from '../korapay';
+import { createRateLimiter, handleServerError } from '../middleware';
+import {
+  getDecryptedKorapaySecret,
+  getPublicSettings,
+  getReservationExpiry,
+  getSiteUrl,
+  listProducts,
+  recordActivity,
+  releaseExpiredOrders,
+} from '../storeService';
+
+export const publicRouter = Router();
+
+const orderRateLimit = createRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  max: 15,
+  keyPrefix: 'orders',
+});
+
+const verifyRateLimit = createRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  max: 30,
+  keyPrefix: 'verify',
+});
+
+const createOrderSchema = z.object({
+  channel: z.enum(['korapay', 'whatsapp']),
+  customerName: z.string().trim().min(2, 'Please enter your name').max(120),
+  customerEmail: z.string().trim().email('Please enter a valid email address').max(160),
+  customerPhone: z
+    .string()
+    .trim()
+    .min(7, 'Please enter a valid phone number')
+    .max(32),
+  note: z.string().trim().max(500).optional().default(''),
+  items: z
+    .array(
+      z.object({
+        productId: z.string().trim().min(1).max(64),
+        qty: z.number().int().min(1).max(50),
+      })
+    )
+    .min(1, 'Your cart is empty')
+    .max(50),
+});
+
+function buildWhatsAppReceipt(
+  storeName: string,
+  order: Order
+): string {
+  const lines = order.items.map(
+    (item) =>
+      `${item.qty} x ${item.name} (${formatMoney(item.priceCents * item.qty, order.currency)})`
+  );
+  const parts = [
+    `Hi ${storeName}, I just placed order ${order.orderNo}:`,
+    ...lines,
+    `Total: ${formatMoney(order.totalCents, order.currency)}`,
+    `Name: ${order.customerName}`,
+    `Phone: ${order.customerPhone}`,
+    `Email: ${order.customerEmail}`,
+  ];
+  if (order.note) {
+    parts.push(`Note: ${order.note}`);
+  }
+  return parts.join('\n');
+}
+
+function getRequestOrigin(req: Request): string {
+  const proto = (req.headers['x-forwarded-proto'] as string)?.split(',')[0] || req.protocol;
+  const host = (req.headers['x-forwarded-host'] as string)?.split(',')[0] || req.get('host');
+  return host ? `${proto}://${host}` : 'http://localhost:3000';
+}
+
+// GET /api/storefront — public catalog & public settings (zero secrets!)
+publicRouter.get('/storefront', async (_req: Request, res: Response) => {
+  try {
+    // Opportunistic expired stock release (non-blocking if none)
+    await releaseExpiredOrders().catch(() => {});
+    const [settings, products] = await Promise.all([
+      getPublicSettings(),
+      listProducts(),
+    ]);
+
+    // Strip internal costCents from public storefront payload
+    const publicProducts = products.map((p) => ({
+      id: p.id,
+      name: p.name,
+      cat: p.cat,
+      priceCents: p.priceCents,
+      stockQty: p.stockQty,
+      outOfStock: p.outOfStock || (typeof p.stockQty === 'number' && p.stockQty <= 0),
+      images: p.images || [],
+      description: p.description || '',
+      sortOrder: p.sortOrder,
+    }));
+
+    res.json({ settings, products: publicProducts, dbStatus: 'connected' });
+  } catch (err) {
+    if (isFirestoreIamError(err)) {
+      const seedProducts = buildSeedProducts().map((p) => ({
+        id: p.id,
+        name: p.name,
+        cat: p.cat,
+        priceCents: p.priceCents,
+        stockQty: p.stockQty,
+        outOfStock: p.outOfStock,
+        images: p.images,
+        description: p.description || '',
+        sortOrder: p.sortOrder,
+      }));
+      res.json({
+        settings: DEFAULT_SETTINGS,
+        products: seedProducts,
+        dbStatus: 'iam_pending',
+        dbNotice:
+          'Preview catalog shown while Firestore IAM is pending. Grant roles/datastore.user to ais-sandbox@ais-europe-west1-267b82424c7c4.iam.gserviceaccount.com in Google Cloud IAM for desl-store to connect live inventory, checkout, and admin updates.',
+      });
+      return;
+    }
+    handleServerError(res, err, 'Could not load storefront catalog.');
+  }
+});
+
+// POST /api/orders — server-priced transactional order creation + stock reservation
+publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response) => {
+  const parsed = createOrderSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message || 'Invalid checkout information.',
+    });
+    return;
+  }
+
+  const input = parsed.data;
+  const cleanPhone = sanitizeDigits(input.customerPhone);
+  if (cleanPhone.length < 7) {
+    res.status(400).json({ error: 'Please enter a valid phone number with country code.' });
+    return;
+  }
+
+  try {
+    const settings = await getPublicSettings();
+
+    if (input.channel === 'korapay' && !settings.korapayEnabled) {
+      res.status(400).json({ error: 'Online card/bank payment is currently disabled.' });
+      return;
+    }
+    if (input.channel === 'whatsapp' && !settings.whatsappEnabled) {
+      res.status(400).json({ error: 'WhatsApp ordering is currently disabled.' });
+      return;
+    }
+
+    let korapaySecret: string | null = null;
+    if (input.channel === 'korapay') {
+      korapaySecret = await getDecryptedKorapaySecret();
+      if (!korapaySecret) {
+        res.status(400).json({
+          error:
+            'Korapay checkout is not configured yet. Store admin must add a Korapay secret key in Admin → Settings → Payments.',
+        });
+        return;
+      }
+    }
+
+    // Merge duplicate productIds in cart
+    const qtyMap = new Map<string, number>();
+    for (const item of input.items) {
+      qtyMap.set(item.productId, (qtyMap.get(item.productId) || 0) + item.qty);
+    }
+    const mergedItems = Array.from(qtyMap.entries()).map(([productId, qty]) => ({
+      productId,
+      qty,
+    }));
+
+    const now = Date.now();
+    const orderDocRef = adminDb.collection('orders').doc();
+
+    // Atomic transaction: read authoritative prices, check & reserve stock, allocate sequential SW-XXXX
+    const createdOrder = await adminDb.runTransaction(async (tx) => {
+      const counterRef = adminDb.collection('counters').doc('orders');
+      const counterSnap = await tx.get(counterRef);
+      const nextNum = ((counterSnap.data()?.value as number | undefined) || 0) + 1;
+      const orderNo = `SW-${String(nextNum).padStart(4, '0')}`;
+      const reference = `${orderNo}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+
+      const productRefs = mergedItems.map((i) =>
+        adminDb.collection('products').doc(i.productId)
+      );
+      const productSnaps = await Promise.all(productRefs.map((r) => tx.get(r)));
+
+      const orderItems: OrderItem[] = [];
+      let totalCents = 0;
+
+      for (let idx = 0; idx < mergedItems.length; idx++) {
+        const reqItem = mergedItems[idx];
+        const pSnap = productSnaps[idx];
+        if (!pSnap.exists) {
+          throw new Error(`One of the items in your cart is no longer available.`);
+        }
+        const prod = pSnap.data() as Product;
+        if (prod.outOfStock) {
+          throw new Error(`"${prod.name}" is currently sold out.`);
+        }
+        if (typeof prod.stockQty === 'number' && prod.stockQty < reqItem.qty) {
+          throw new Error(
+            prod.stockQty <= 0
+              ? `"${prod.name}" is currently out of stock.`
+              : `Only ${prod.stockQty} left of "${prod.name}".`
+          );
+        }
+
+        const priceCents = Math.max(0, Math.round(prod.priceCents));
+        const costCents = Math.max(0, Math.round(prod.costCents || 0));
+        totalCents += priceCents * reqItem.qty;
+
+        orderItems.push({
+          productId: pSnap.id,
+          name: prod.name,
+          qty: reqItem.qty,
+          priceCents,
+          costCents,
+        });
+      }
+
+      if (totalCents <= 0) {
+        throw new Error('Order total must be greater than zero.');
+      }
+
+      // Reserve tracked stock
+      for (let idx = 0; idx < mergedItems.length; idx++) {
+        const pSnap = productSnaps[idx];
+        const prod = pSnap.data() as Product;
+        if (typeof prod.stockQty === 'number') {
+          const remaining = prod.stockQty - mergedItems[idx].qty;
+          tx.update(pSnap.ref, {
+            stockQty: remaining,
+            outOfStock: remaining <= 0 ? true : prod.outOfStock,
+            updatedAt: now,
+          });
+        }
+      }
+
+      tx.set(counterRef, { value: nextNum, updatedAt: now }, { merge: true });
+
+      const orderData: Omit<Order, 'id'> = {
+        orderNo,
+        reference,
+        status: 'New',
+        paymentMethod:
+          input.channel === 'korapay' ? 'Korapay (Pending)' : 'Pending (WhatsApp)',
+        paymentVerified: false,
+        korapayReference: input.channel === 'korapay' ? reference : '',
+        customerName: input.customerName,
+        customerEmail: input.customerEmail.toLowerCase(),
+        customerPhone: cleanPhone,
+        currency: settings.currency,
+        totalCents,
+        items: orderItems,
+        note: input.note,
+        refunds: [],
+        stockReserved: true,
+        stockReleased: false,
+        expiresAt: input.channel === 'korapay' ? getReservationExpiry() : null,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      tx.set(orderDocRef, orderData);
+      return { id: orderDocRef.id, ...orderData } as Order;
+    });
+
+    await recordActivity(
+      createdOrder.customerName,
+      'order.created',
+      `Order ${createdOrder.orderNo} placed via ${input.channel === 'korapay' ? 'Korapay' : 'WhatsApp'} (${formatMoney(createdOrder.totalCents, createdOrder.currency)})`
+    );
+
+    if (input.channel === 'whatsapp') {
+      const waTarget = sanitizeDigits(settings.whatsappNumber);
+      const receipt = buildWhatsAppReceipt(settings.storeName, createdOrder);
+      const whatsappUrl = `https://wa.me/${waTarget}?text=${encodeURIComponent(receipt)}`;
+      res.status(201).json({
+        order: {
+          orderNo: createdOrder.orderNo,
+          reference: createdOrder.reference,
+          totalCents: createdOrder.totalCents,
+          currency: createdOrder.currency,
+          status: createdOrder.status,
+          paymentMethod: createdOrder.paymentMethod,
+        },
+        whatsappUrl,
+      });
+      return;
+    }
+
+    // Korapay initialization
+    const siteUrl = getSiteUrl(getRequestOrigin(req));
+    try {
+      const charge = await initializeKorapayCharge({
+        secretKey: korapaySecret!,
+        amountMajor: createdOrder.totalCents / 100,
+        currency: createdOrder.currency,
+        reference: createdOrder.reference,
+        narration: `${settings.storeName} Order ${createdOrder.orderNo}`,
+        redirectUrl: `${siteUrl}/checkout/success?reference=${encodeURIComponent(createdOrder.reference)}`,
+        notificationUrl: `${siteUrl}/api/webhooks/korapay`,
+        customerName: createdOrder.customerName,
+        customerEmail: createdOrder.customerEmail,
+      });
+
+      res.status(201).json({
+        order: {
+          orderNo: createdOrder.orderNo,
+          reference: charge.reference,
+          totalCents: createdOrder.totalCents,
+          currency: createdOrder.currency,
+          status: createdOrder.status,
+        },
+        checkoutUrl: charge.checkoutUrl,
+      });
+    } catch (koraErr) {
+      // Roll back order & release reserved stock atomically if Korapay init fails
+      await adminDb.runTransaction(async (tx) => {
+        const oSnap = await tx.get(orderDocRef);
+        if (!oSnap.exists) return;
+        const fresh = oSnap.data() as Order;
+        if (fresh.stockReleased) return;
+
+        const pRefs = fresh.items.map((i) => adminDb.collection('products').doc(i.productId));
+        const pSnaps = await Promise.all(pRefs.map((r) => tx.get(r)));
+        pSnaps.forEach((ps, idx) => {
+          if (!ps.exists) return;
+          const pData = ps.data() as Product;
+          if (typeof pData.stockQty === 'number') {
+            const restored = pData.stockQty + fresh.items[idx].qty;
+            tx.update(ps.ref, {
+              stockQty: restored,
+              outOfStock: restored <= 0,
+              updatedAt: Date.now(),
+            });
+          }
+        });
+        tx.update(orderDocRef, {
+          status: 'Cancelled',
+          stockReleased: true,
+          note: `${fresh.note ? `${fresh.note} · ` : ''}Korapay initialization failed`,
+          updatedAt: Date.now(),
+        });
+      });
+
+      await recordActivity(
+        'system',
+        'korapay.init_failed',
+        `${createdOrder.orderNo} cancelled and stock restored after Korapay init error`
+      );
+
+      res.status(500).json({
+        error:
+          koraErr instanceof Error
+            ? koraErr.message
+            : 'Could not initialize payment with Korapay. Please try again.',
+      });
+    }
+  } catch (err) {
+    if (err instanceof Error && (err.message.includes('sold out') || err.message.includes('out of stock') || err.message.includes('Only ') || err.message.includes('no longer available'))) {
+      res.status(409).json({ error: err.message });
+      return;
+    }
+    handleServerError(res, err, 'Could not place your order. Please try again.');
+  }
+});
+
+// Shared idempotent helper to mark an order Paid after Korapay server verification
+async function markOrderVerifiedPaid(
+  orderRef: FirebaseFirestore.DocumentReference,
+  verified: {
+    reference: string;
+    amountMajor: number;
+    currency: string;
+    paymentMethod?: string;
+  },
+  source: 'webhook' | 'redirect_verify'
+): Promise<{ ok: boolean; order?: Order; mismatchReason?: string }> {
+  const result = await adminDb.runTransaction(async (tx) => {
+    const snap = await tx.get(orderRef);
+    if (!snap.exists) {
+      return { ok: false, mismatchReason: 'Order not found.' };
+    }
+    const order = { ...(snap.data() as Order), id: snap.id };
+
+    if (order.paymentVerified && order.status !== 'Cancelled') {
+      return { ok: true, order };
+    }
+
+    const paidCents = Math.round(verified.amountMajor * 100);
+    if (verified.reference !== order.reference) {
+      return { ok: false, mismatchReason: 'Payment reference mismatch.' };
+    }
+    if (paidCents !== order.totalCents) {
+      return { ok: false, mismatchReason: 'Payment amount mismatch.' };
+    }
+    if (verified.currency.toUpperCase() !== order.currency.toUpperCase()) {
+      return { ok: false, mismatchReason: 'Payment currency mismatch.' };
+    }
+
+    const now = Date.now();
+    const updated: Partial<Order> = {
+      status: order.status === 'New' ? 'Paid' : order.status,
+      paymentVerified: true,
+      paymentMethod: verified.paymentMethod
+        ? `Korapay (${verified.paymentMethod})`
+        : 'Korapay',
+      korapayReference: verified.reference,
+      korapayChannel: verified.paymentMethod || 'korapay',
+      expiresAt: null,
+      updatedAt: now,
+    };
+
+    tx.update(orderRef, updated);
+    return { ok: true, order: { ...order, ...updated } as Order, newlyPaid: true };
+  });
+
+  if (result.ok && result.newlyPaid && result.order) {
+    await recordActivity(
+      'korapay',
+      `payment.verified.${source}`,
+      `${result.order.orderNo} verified PAID via Korapay (${formatMoney(result.order.totalCents, result.order.currency)}, ref: ${verified.reference})`
+    );
+  }
+
+  return result;
+}
+
+// Shared idempotent helper to cancel & restock on failed payment
+async function cancelOrderFromFailedPayment(
+  orderRef: FirebaseFirestore.DocumentReference,
+  reason: string
+): Promise<Order | null> {
+  const cancelledOrder = await adminDb.runTransaction(async (tx) => {
+    const snap = await tx.get(orderRef);
+    if (!snap.exists) return null;
+    const order = { ...(snap.data() as Order), id: snap.id };
+
+    if (order.paymentVerified || order.status === 'Paid' || order.status === 'Packed' || order.status === 'Delivered') {
+      return null;
+    }
+    if (order.status === 'Cancelled' && order.stockReleased) {
+      return null;
+    }
+
+    if (order.stockReserved && !order.stockReleased) {
+      const pRefs = order.items.map((i) => adminDb.collection('products').doc(i.productId));
+      const pSnaps = await Promise.all(pRefs.map((r) => tx.get(r)));
+      pSnaps.forEach((ps, idx) => {
+        if (!ps.exists) return;
+        const pData = ps.data() as Product;
+        if (typeof pData.stockQty === 'number') {
+          const restored = pData.stockQty + order.items[idx].qty;
+          tx.update(ps.ref, {
+            stockQty: restored,
+            outOfStock: restored <= 0,
+            updatedAt: Date.now(),
+          });
+        }
+      });
+    }
+
+    tx.update(orderRef, {
+      status: 'Cancelled',
+      stockReleased: true,
+      note: order.note ? `${order.note} · ${reason}` : reason,
+      updatedAt: Date.now(),
+    });
+
+    return order;
+  });
+
+  if (cancelledOrder) {
+    await recordActivity(
+      'korapay',
+      'payment.failed',
+      `${cancelledOrder.orderNo} marked Cancelled (${reason}) — reserved stock restored`
+    );
+  }
+
+  return cancelledOrder;
+}
+
+// POST /api/webhooks/korapay — raw-body HMAC-SHA256 verification + server re-verify + idempotency
+publicRouter.post('/webhooks/korapay', async (req: Request, res: Response) => {
+  try {
+    const signature = (
+      req.headers['x-korapay-signature'] ||
+      req.headers['x-kora-signature']
+    ) as string | undefined;
+
+    const rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
+    let payload: { event?: string; data?: Record<string, unknown> };
+
+    try {
+      const rawText = rawBody ? rawBody.toString('utf8') : JSON.stringify(req.body || {});
+      payload = JSON.parse(rawText);
+    } catch {
+      res.status(400).json({ error: 'Invalid webhook JSON.' });
+      return;
+    }
+
+    if (!payload?.event || !payload?.data || typeof payload.data !== 'object') {
+      res.status(400).json({ error: 'Malformed webhook payload.' });
+      return;
+    }
+
+    const secretKey = await getDecryptedKorapaySecret();
+    if (!secretKey) {
+      res.status(500).json({ error: 'Gateway secret key is not configured.' });
+      return;
+    }
+
+    // Verify x-korapay-signature: HMAC-SHA256 hex of JSON.stringify(payload.data)
+    const isValidSig = verifyKorapayWebhookSignature(
+      payload.data,
+      signature,
+      secretKey
+    );
+    if (!isValidSig) {
+      await recordActivity(
+        'security',
+        'webhook.rejected',
+        `Rejected Korapay webhook with invalid signature (event: ${String(payload.event).slice(0, 40)})`
+      );
+      res.status(401).json({ error: 'Invalid webhook signature.' });
+      return;
+    }
+
+    const eventType = String(payload.event);
+    const reference = String(
+      payload.data.reference || payload.data.payment_reference || ''
+    ).trim();
+
+    if (!reference) {
+      res.status(200).json({ received: true });
+      return;
+    }
+
+    // Idempotency check
+    const eventDocId = `${eventType}_${reference}`.replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 120);
+    const eventRef = adminDb.collection('webhook_events').doc(eventDocId);
+    const alreadyProcessed = await eventRef.get();
+    if (alreadyProcessed.exists) {
+      res.status(200).json({ received: true, duplicate: true });
+      return;
+    }
+
+    const orderQuery = await adminDb
+      .collection('orders')
+      .where('reference', '==', reference)
+      .limit(1)
+      .get();
+
+    if (orderQuery.empty) {
+      res.status(200).json({ received: true, ignored: 'order_not_found' });
+      return;
+    }
+
+    const orderDoc = orderQuery.docs[0];
+
+    if (eventType === 'charge.success') {
+      // Mandatory server-side re-verification against Korapay API
+      const verified = await verifyKorapayCharge(secretKey, reference);
+      if (!verified.ok || verified.status !== 'success') {
+        await recordActivity(
+          'security',
+          'webhook.verify_mismatch',
+          `Korapay charge.success webhook failed API re-verification for ${reference} (status: ${verified.status})`
+        );
+        res.status(200).json({ received: true, verified: false });
+        return;
+      }
+
+      const outcome = await markOrderVerifiedPaid(orderDoc.ref, verified, 'webhook');
+      if (!outcome.ok) {
+        await recordActivity(
+          'security',
+          'webhook.amount_mismatch',
+          `Korapay webhook mismatch for ${reference}: ${outcome.mismatchReason}`
+        );
+        res.status(200).json({ received: true, verified: false });
+        return;
+      }
+
+      await eventRef.set({
+        reference,
+        event: eventType,
+        processedAt: Date.now(),
+      });
+      res.status(200).json({ received: true, status: 'paid' });
+      return;
+    }
+
+    if (eventType === 'charge.failed') {
+      await cancelOrderFromFailedPayment(orderDoc.ref, 'Korapay payment failed');
+      await eventRef.set({
+        reference,
+        event: eventType,
+        processedAt: Date.now(),
+      });
+      res.status(200).json({ received: true, status: 'cancelled' });
+      return;
+    }
+
+    res.status(200).json({ received: true });
+  } catch (err) {
+    handleServerError(res, err, 'Webhook processing error.');
+  }
+});
+
+// GET /api/checkout/verify?reference=... — server-side verification for /checkout/success
+publicRouter.get('/checkout/verify', verifyRateLimit, async (req: Request, res: Response) => {
+  const reference = String(req.query.reference || '').trim();
+  if (!reference || reference.length > 120) {
+    res.status(400).json({ error: 'Missing or invalid payment reference.' });
+    return;
+  }
+
+  try {
+    const orderQuery = await adminDb
+      .collection('orders')
+      .where('reference', '==', reference)
+      .limit(1)
+      .get();
+
+    if (orderQuery.empty) {
+      res.status(404).json({ error: 'Order not found for this reference.' });
+      return;
+    }
+
+    const orderDoc = orderQuery.docs[0];
+    let order = { ...(orderDoc.data() as Order), id: orderDoc.id };
+
+    if (!order.paymentVerified && order.status !== 'Cancelled') {
+      const secretKey = await getDecryptedKorapaySecret();
+      if (secretKey) {
+        const verified = await verifyKorapayCharge(secretKey, reference);
+        if (verified.ok && verified.status === 'success') {
+          const outcome = await markOrderVerifiedPaid(
+            orderDoc.ref,
+            verified,
+            'redirect_verify'
+          );
+          if (outcome.ok && outcome.order) {
+            order = outcome.order;
+          }
+        } else if (
+          verified.ok &&
+          (verified.status === 'failed' || verified.status === 'expired')
+        ) {
+          await cancelOrderFromFailedPayment(
+            orderDoc.ref,
+            `Korapay payment ${verified.status}`
+          );
+          const refreshed = await orderDoc.ref.get();
+          if (refreshed.exists) {
+            order = { ...(refreshed.data() as Order), id: refreshed.id };
+          }
+        }
+      }
+    }
+
+    const settings = await getPublicSettings();
+    const waTarget = sanitizeDigits(settings.whatsappNumber);
+    const waText = `Hi ${settings.storeName}, confirming my paid order ${order.orderNo} (${formatMoney(order.totalCents, order.currency)}).`;
+
+    res.json({
+      verified: order.paymentVerified,
+      status: order.status,
+      order: {
+        orderNo: order.orderNo,
+        reference: order.reference,
+        status: order.status,
+        paymentVerified: order.paymentVerified,
+        paymentMethod: order.paymentMethod,
+        currency: order.currency,
+        totalCents: order.totalCents,
+        customerName: order.customerName,
+        items: order.items.map((i) => ({
+          name: i.name,
+          qty: i.qty,
+          priceCents: i.priceCents,
+        })),
+        createdAt: order.createdAt,
+      },
+      whatsappUrl: waTarget
+        ? `https://wa.me/${waTarget}?text=${encodeURIComponent(waText)}`
+        : null,
+    });
+  } catch (err) {
+    handleServerError(res, err, 'Could not verify payment status.');
+  }
+});
+
+// POST /api/cron/cleanup — optional Vercel Cron endpoint for 30-min stock release
+publicRouter.post('/cron/cleanup', async (req: Request, res: Response) => {
+  const cronSecret = process.env.CRON_SECRET?.trim();
+  if (cronSecret) {
+    const auth = req.headers.authorization;
+    if (auth !== `Bearer ${cronSecret}`) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+  }
+  try {
+    const released = await releaseExpiredOrders();
+    res.json({ ok: true, released });
+  } catch (err) {
+    handleServerError(res, err, 'Cleanup failed.');
+  }
+});

@@ -1,0 +1,341 @@
+import type {
+  ActivityLog,
+  AdminPaymentSecretSummary,
+  Expense,
+  Order,
+  OrderStatus,
+  Product,
+  StorePublicSettings,
+} from '../shared/types';
+import { auth } from './firebaseClient';
+
+export interface PublicProduct {
+  id: string;
+  name: string;
+  cat: Product['cat'];
+  priceCents: number;
+  stockQty: number | null;
+  outOfStock: boolean;
+  images: string[];
+  description?: string;
+  sortOrder: number;
+}
+
+export interface StorefrontPayload {
+  settings: StorePublicSettings;
+  products: PublicProduct[];
+  dbStatus?: 'connected' | 'iam_pending';
+  dbNotice?: string;
+}
+
+export interface CreateOrderResponse {
+  order: {
+    orderNo: string;
+    reference: string;
+    totalCents: number;
+    currency: string;
+    status: OrderStatus;
+    paymentMethod?: string;
+  };
+  checkoutUrl?: string;
+  whatsappUrl?: string;
+}
+
+export interface CheckoutVerifyResponse {
+  verified: boolean;
+  status: OrderStatus;
+  order: {
+    orderNo: string;
+    reference: string;
+    status: OrderStatus;
+    paymentVerified: boolean;
+    paymentMethod: string;
+    currency: string;
+    totalCents: number;
+    customerName: string;
+    items: Array<{ name: string; qty: number; priceCents: number }>;
+    createdAt: number;
+  };
+  whatsappUrl: string | null;
+}
+
+export interface AdminBootstrapPayload {
+  adminEmail: string;
+  settings: StorePublicSettings;
+  secretSummary: AdminPaymentSecretSummary;
+  products: Product[];
+  orders: Order[];
+  expenses: Expense[];
+  logs: ActivityLog[];
+}
+
+async function parseResponse<T>(res: Response): Promise<T> {
+  const contentType = res.headers.get('content-type') || '';
+  let data: unknown = null;
+  if (contentType.includes('application/json')) {
+    data = await res.json().catch(() => null);
+  } else {
+    const text = await res.text().catch(() => '');
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = null;
+    }
+  }
+
+  if (!res.ok) {
+    const errObj = (data && typeof data === 'object' ? data : {}) as {
+      error?: unknown;
+      code?: unknown;
+    };
+    const errMsg =
+      typeof errObj.error === 'string'
+        ? errObj.error
+        : `Request failed (HTTP ${res.status})`;
+    const err = new Error(errMsg) as Error & { status?: number; code?: string };
+    err.status = res.status;
+    if (typeof errObj.code === 'string') {
+      err.code = errObj.code;
+    }
+    throw err;
+  }
+
+  if (data === null || typeof data !== 'object') {
+    throw new Error('Server returned an unexpected non-JSON response. Please refresh.');
+  }
+
+  return data as T;
+}
+
+async function adminFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('You must sign in as an administrator.');
+  }
+  const token = await user.getIdToken();
+  const res = await fetch(path, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+      ...(init?.headers || {}),
+    },
+  });
+  return parseResponse<T>(res);
+}
+
+// -------- Public API --------
+
+export async function fetchStorefront(): Promise<StorefrontPayload> {
+  const res = await fetch('/api/storefront', { cache: 'no-store' });
+  return parseResponse<StorefrontPayload>(res);
+}
+
+export async function createCheckoutOrder(payload: {
+  channel: 'korapay' | 'whatsapp';
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+  note?: string;
+  items: Array<{ productId: string; qty: number }>;
+}): Promise<CreateOrderResponse> {
+  const res = await fetch('/api/orders', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseResponse<CreateOrderResponse>(res);
+}
+
+export async function verifyCheckoutReference(
+  reference: string
+): Promise<CheckoutVerifyResponse> {
+  const res = await fetch(
+    `/api/checkout/verify?reference=${encodeURIComponent(reference)}`,
+    { cache: 'no-store' }
+  );
+  return parseResponse<CheckoutVerifyResponse>(res);
+}
+
+// -------- Admin API --------
+
+export async function verifyAdminSession(): Promise<{
+  authenticated: boolean;
+  email: string;
+  uid: string;
+}> {
+  return adminFetch('/api/admin/me');
+}
+
+export async function fetchAdminBootstrap(): Promise<AdminBootstrapPayload> {
+  return adminFetch('/api/admin/bootstrap', { cache: 'no-store' });
+}
+
+export async function adminCreateProduct(
+  body: Omit<Product, 'id' | 'sortOrder' | 'createdAt' | 'updatedAt'>
+): Promise<{ product: Product }> {
+  return adminFetch('/api/admin/products', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export async function adminUpdateProduct(
+  id: string,
+  body: Partial<Product>
+): Promise<{ product: Product }> {
+  return adminFetch(`/api/admin/products/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  });
+}
+
+export async function adminDeleteProduct(id: string): Promise<{ ok: boolean }> {
+  return adminFetch(`/api/admin/products/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function adminCreateManualOrder(body: {
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+  paymentMethod: string;
+  note: string;
+  items: Array<{ productId: string; qty: number }>;
+}): Promise<{ order: Order }> {
+  return adminFetch('/api/admin/orders', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export async function adminUpdateOrderStatus(
+  id: string,
+  status: OrderStatus
+): Promise<{ order: Order }> {
+  return adminFetch(`/api/admin/orders/${encodeURIComponent(id)}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status }),
+  });
+}
+
+export async function adminRecordRefund(
+  id: string,
+  amountCents: number,
+  reason: string
+): Promise<{ order: Order }> {
+  return adminFetch(`/api/admin/orders/${encodeURIComponent(id)}/refund`, {
+    method: 'POST',
+    body: JSON.stringify({ amountCents, reason }),
+  });
+}
+
+export async function adminReleaseExpiredOrders(): Promise<{
+  ok: boolean;
+  released: number;
+}> {
+  return adminFetch('/api/admin/orders/release-expired', { method: 'POST' });
+}
+
+export async function adminCreateExpense(body: {
+  cat: Expense['cat'];
+  amountCents: number;
+  note: string;
+}): Promise<{ expense: Expense }> {
+  return adminFetch('/api/admin/expenses', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export async function adminDeleteExpense(id: string): Promise<{ ok: boolean }> {
+  return adminFetch(`/api/admin/expenses/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function adminSaveSettings(
+  body: Partial<StorePublicSettings>
+): Promise<{ settings: StorePublicSettings }> {
+  return adminFetch('/api/admin/settings', {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  });
+}
+
+export async function adminSaveKorapaySecret(secretKey: string): Promise<{
+  ok: boolean;
+  secretKeyMasked: string;
+  secretSummary: AdminPaymentSecretSummary;
+}> {
+  return adminFetch('/api/admin/settings/korapay-secret', {
+    method: 'PUT',
+    body: JSON.stringify({ secretKey }),
+  });
+}
+
+export async function adminTestKorapayConnection(): Promise<{
+  ok: boolean;
+  message: string;
+}> {
+  return adminFetch('/api/admin/settings/test-korapay', {
+    method: 'POST',
+  });
+}
+
+export async function resizeImageToDataUrl(
+  file: File,
+  maxDim: number = 1400,
+  quality: number = 0.85
+): Promise<string> {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Could not process image in this browser.');
+  }
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  return canvas.toDataURL('image/jpeg', quality);
+}
+
+export async function adminUploadImage(
+  file: File,
+  folder: 'products' | 'slides' | 'categories'
+): Promise<string> {
+  const dataUrl = await resizeImageToDataUrl(file);
+  const res = await adminFetch<{ url: string }>('/api/admin/upload', {
+    method: 'POST',
+    body: JSON.stringify({ dataUrl, folder }),
+  });
+  return res.url;
+}
+
+export async function adminDownloadExport(
+  type: 'orders' | 'customers' | 'expenses' | 'products' | 'backup'
+): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Sign in required.');
+  const token = await user.getIdToken();
+  const res = await fetch(`/api/admin/export/${type}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) {
+    throw new Error('Export failed.');
+  }
+  const blob = await res.blob();
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const ext = type === 'backup' ? 'json' : 'csv';
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `silv-wears-${type}-${dateTag}.${ext}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}

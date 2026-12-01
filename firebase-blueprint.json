@@ -1,0 +1,161 @@
+{
+  "entities": {
+    "Product": {
+      "title": "Product",
+      "description": "Catalog product with integer minor-unit price, cost, stock tracking, and multiple image URLs.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "cat": { "type": "string", "enum": ["Women", "Men", "Kids", "Accessories"] },
+        "priceCents": { "type": "integer" },
+        "costCents": { "type": "integer" },
+        "stockQty": { "type": "integer" },
+        "outOfStock": { "type": "boolean" },
+        "images": { "type": "array" },
+        "description": { "type": "string", "maxLength": 1000 },
+        "sortOrder": { "type": "integer" },
+        "createdAt": { "type": "integer" },
+        "updatedAt": { "type": "integer" }
+      },
+      "required": ["id", "name", "cat", "priceCents", "outOfStock", "images", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer order with atomic sequential orderNo (SW-0001...), server-verified totals in minor units, payment tracking, and refunds.",
+      "type": "object",
+      "properties": {
+        "orderNo": { "type": "string", "maxLength": 32, "pattern": "^SW-[0-9]{4,}$" },
+        "reference": { "type": "string", "maxLength": 100 },
+        "status": { "type": "string", "enum": ["New", "Paid", "Packed", "Delivered", "Cancelled"] },
+        "paymentMethod": { "type": "string", "maxLength": 60 },
+        "paymentVerified": { "type": "boolean" },
+        "korapayReference": { "type": "string", "maxLength": 120 },
+        "korapayChannel": { "type": "string", "maxLength": 60 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "customerEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "customerPhone": { "type": "string", "maxLength": 32 },
+        "currency": { "type": "string", "maxLength": 8 },
+        "totalCents": { "type": "integer" },
+        "items": { "type": "array" },
+        "note": { "type": "string", "maxLength": 500 },
+        "refunds": { "type": "array" },
+        "stockReserved": { "type": "boolean" },
+        "stockReleased": { "type": "boolean" },
+        "expiresAt": { "type": "integer" },
+        "createdAt": { "type": "integer" },
+        "updatedAt": { "type": "integer" }
+      },
+      "required": ["orderNo", "reference", "status", "paymentMethod", "paymentVerified", "customerName", "customerPhone", "currency", "totalCents", "items", "createdAt", "updatedAt"]
+    },
+    "Counter": {
+      "title": "Counter",
+      "description": "Atomic sequential counter for order numbers.",
+      "type": "object",
+      "properties": {
+        "value": { "type": "integer" },
+        "updatedAt": { "type": "integer" }
+      },
+      "required": ["value", "updatedAt"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Store operating expense recorded in integer minor units.",
+      "type": "object",
+      "properties": {
+        "cat": { "type": "string", "enum": ["Stock purchase", "Rent", "Delivery", "Marketing", "Other"] },
+        "amountCents": { "type": "integer" },
+        "note": { "type": "string", "maxLength": 300 },
+        "ts": { "type": "integer" },
+        "createdBy": { "type": "string", "maxLength": 160 }
+      },
+      "required": ["cat", "amountCents", "ts", "createdBy"]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Immutable audit trail of administrative and payment events.",
+      "type": "object",
+      "properties": {
+        "ts": { "type": "integer" },
+        "who": { "type": "string", "maxLength": 160 },
+        "action": { "type": "string", "maxLength": 80 },
+        "text": { "type": "string", "maxLength": 500 }
+      },
+      "required": ["ts", "who", "action", "text"]
+    },
+    "StorePublicSettings": {
+      "title": "StorePublicSettings",
+      "description": "Publicly readable storefront configuration (no secrets).",
+      "type": "object",
+      "properties": {
+        "storeName": { "type": "string", "maxLength": 80 },
+        "currency": { "type": "string", "maxLength": 8 },
+        "whatsappEnabled": { "type": "boolean" },
+        "whatsappNumber": { "type": "string", "maxLength": 32 },
+        "korapayEnabled": { "type": "boolean" },
+        "korapayMode": { "type": "string", "enum": ["test", "live"] },
+        "korapayPublicKey": { "type": "string", "maxLength": 200 },
+        "lowStockThreshold": { "type": "integer" },
+        "slides": { "type": "array" },
+        "catImages": { "type": "object" },
+        "updatedAt": { "type": "integer" }
+      },
+      "required": ["storeName", "currency", "whatsappEnabled", "korapayEnabled", "korapayMode", "updatedAt"]
+    },
+    "StoreSecretSettings": {
+      "title": "StoreSecretSettings",
+      "description": "AES-256-GCM encrypted payment gateway secrets. Server-only, never returned to clients.",
+      "type": "object",
+      "properties": {
+        "korapaySecretCiphertext": { "type": "string", "maxLength": 2000 },
+        "korapaySecretIv": { "type": "string", "maxLength": 128 },
+        "korapaySecretAuthTag": { "type": "string", "maxLength": 128 },
+        "korapaySecretMasked": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "integer" },
+        "updatedBy": { "type": "string", "maxLength": 160 }
+      },
+      "required": ["updatedAt"]
+    },
+    "WebhookEvent": {
+      "title": "WebhookEvent",
+      "description": "Idempotency ledger for verified Korapay webhook notifications.",
+      "type": "object",
+      "properties": {
+        "reference": { "type": "string", "maxLength": 120 },
+        "event": { "type": "string", "maxLength": 80 },
+        "processedAt": { "type": "integer" }
+      },
+      "required": ["reference", "event", "processedAt"]
+    }
+  },
+  "firestore": {
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Silv Wears product catalog accessed via server API routes."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer orders containing PII and verified payment status; server-only."
+    },
+    "/counters/{counterId}": {
+      "schema": { "$ref": "#/entities/Counter" },
+      "description": "Sequential order number generator; server-only."
+    },
+    "/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Store operating expenses; server-only."
+    },
+    "/activity_logs/{logId}": {
+      "schema": { "$ref": "#/entities/ActivityLog" },
+      "description": "Audit log entries for orders, stock, products, expenses, and settings; server-only."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/StorePublicSettings" },
+      "description": "Store configuration (public and encrypted secrets docs); server-only."
+    },
+    "/webhook_events/{eventId}": {
+      "schema": { "$ref": "#/entities/WebhookEvent" },
+      "description": "Processed Korapay webhook events for idempotency; server-only."
+    }
+  }
+}

@@ -1,0 +1,153 @@
+export type Category = 'Women' | 'Men' | 'Kids' | 'Accessories';
+
+export type OrderStatus = 'New' | 'Paid' | 'Packed' | 'Delivered' | 'Cancelled';
+
+export type ExpenseCategory =
+  | 'Stock purchase'
+  | 'Rent'
+  | 'Delivery'
+  | 'Marketing'
+  | 'Other';
+
+export type CurrencyCode = 'NGN' | 'USD' | 'GHS' | 'KES' | 'ZAR' | 'GBP';
+
+export interface Product {
+  id: string;
+  name: string;
+  cat: Category;
+  priceCents: number;
+  costCents: number | null;
+  stockQty: number | null;
+  outOfStock: boolean;
+  images: string[];
+  description?: string;
+  sortOrder: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface OrderItem {
+  productId: string;
+  name: string;
+  qty: number;
+  priceCents: number;
+  costCents: number;
+}
+
+export interface RefundRecord {
+  id: string;
+  amountCents: number;
+  reason: string;
+  ts: number;
+  who: string;
+}
+
+export interface Order {
+  id: string;
+  orderNo: string;
+  reference: string;
+  status: OrderStatus;
+  paymentMethod: string;
+  paymentVerified: boolean;
+  korapayReference?: string;
+  korapayChannel?: string;
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+  currency: CurrencyCode;
+  totalCents: number;
+  items: OrderItem[];
+  note: string;
+  refunds: RefundRecord[];
+  stockReserved: boolean;
+  stockReleased: boolean;
+  expiresAt?: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface Expense {
+  id: string;
+  cat: ExpenseCategory;
+  amountCents: number;
+  note: string;
+  ts: number;
+  createdBy: string;
+}
+
+export interface ActivityLog {
+  id: string;
+  ts: number;
+  who: string;
+  action: string;
+  text: string;
+}
+
+export interface BannerSlide {
+  c: Category;
+  t: string;
+  d: string;
+  img?: string;
+}
+
+export interface StorePublicSettings {
+  storeName: string;
+  currency: CurrencyCode;
+  whatsappEnabled: boolean;
+  whatsappNumber: string;
+  korapayEnabled: boolean;
+  korapayMode: 'test' | 'live';
+  korapayPublicKey: string;
+  lowStockThreshold: number;
+  slides: BannerSlide[];
+  catImages: Partial<Record<Category, string>>;
+  updatedAt: number;
+}
+
+export interface AdminPaymentSecretSummary {
+  hasSecretKey: boolean;
+  secretKeyMasked: string | null;
+  updatedAt: number | null;
+  usingEphemeralEncryptionKey: boolean;
+  webhookUrl: string;
+}
+
+export interface CartEntry {
+  productId: string;
+  qty: number;
+}
+
+const CURRENCY_SYMBOLS: Record<string, string> = {
+  NGN: '₦',
+  USD: '$',
+  GHS: 'GH₵',
+  KES: 'KSh ',
+  ZAR: 'R',
+  GBP: '£',
+};
+
+export function formatMoney(cents: number, currency: string = 'USD'): string {
+  const safeCents = Number.isFinite(cents) ? Math.round(cents) : 0;
+  const negative = safeCents < 0;
+  const absMajor = Math.abs(safeCents) / 100;
+  const sym = CURRENCY_SYMBOLS[currency] ?? `${currency} `;
+  const hasFraction = Math.abs(safeCents) % 100 !== 0;
+  const formatted = absMajor.toLocaleString('en-US', {
+    minimumFractionDigits: hasFraction ? 2 : 0,
+    maximumFractionDigits: 2,
+  });
+  return `${negative ? '-' : ''}${sym}${formatted}`;
+}
+
+export function majorToCents(val: number): number {
+  if (!Number.isFinite(val) || val < 0) return 0;
+  return Math.round(val * 100);
+}
+
+export function centsToMajor(cents: number): number {
+  return Math.round(cents) / 100;
+}
+
+export function sanitizeDigits(input: string): string {
+  return String(input || '').replace(/[^0-9]/g, '');
+}

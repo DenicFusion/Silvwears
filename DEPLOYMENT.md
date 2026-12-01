@@ -28,21 +28,23 @@ Because server-side Firestore and Storage operations run via `firebase-admin` us
 
 ## 2. Step-by-Step External Production Deployment (Vercel / Cloud Run)
 
+`vercel.json` and `api/index.ts` are pre-configured so Vercel serves the Vite storefront from `dist/` and routes every `/api/*` request to the Express serverless function automatically.
+
 1. **Firebase Project & Service Account**:
-   - In Firebase Console (`desl-store`) → **Project Settings → Service Accounts** → generate a service account JSON key for your external host (never commit this JSON to git).
+   - In Firebase Console (`desl-store`) → **Project Settings → Service Accounts** → click **Generate new private key** to download your service account JSON (never commit this JSON to git).
+   - In Firebase Console (`desl-store`) → **Authentication → Settings → Authorized domains**, add your Vercel domain (e.g., `silvwears.vercel.app`) so `/admin` sign-in works on Vercel.
    - Deploy `firestore.rules` (already denies all direct client access) via `firebase deploy --only firestore:rules`.
-2. **Environment Variables** (copy keys from `.env.example`):
-   - `NEXT_PUBLIC_SITE_URL` / `APP_URL`: `https://your-production-domain.com`
-   - `ADMIN_EMAILS`: `admin@silvwears.com` (comma-separated)
+2. **Vercel Environment Variables** (Vercel Project → **Settings → Environment Variables**, then **Redeploy**):
+   - `FIREBASE_SERVICE_ACCOUNT`: single-line JSON string (or base64-encoded JSON) of the downloaded Firebase service account key (**required on Vercel** — Application Default Credentials only exist in GCP/AI Studio)
    - `ENCRYPTION_KEY`: 64-character hex master key for AES-256-GCM encryption of Korapay secret keys
-   - `FIREBASE_SERVICE_ACCOUNT`: single-line JSON string of your Firebase service account
-   - `FIRESTORE_DATABASE_ID`: `ai-studio-d27a70d4-db03-47fe-8b5b-c4de6d4f1f29` (or `(default)`)
-   - `VITE_FIREBASE_*` / `NEXT_PUBLIC_FIREBASE_*`: Firebase Web SDK config values
+   - `ADMIN_EMAILS`: `admin@silvwears.com,samdenic01@gmail.com` (comma-separated)
+   - `NEXT_PUBLIC_SITE_URL`: `https://silvwears.vercel.app` (your production domain)
+   - `FIRESTORE_DATABASE_ID`: `ai-studio-d27a70d4-db03-47fe-8b5b-c4de6d4f1f29` (auto-read from `firebase-applet-config.json` if omitted)
    - `CRON_SECRET`: strong random bearer token for `/api/cron/cleanup`
 3. **Deploy**:
-   - Build command: `npm run build`
-   - Start command: `npm run start` (`tsx server.ts`)
-   - Schedule a cron job every 10–15 minutes calling `POST https://your-domain/api/cron/cleanup` with header `Authorization: Bearer <CRON_SECRET>` to release expired 30-minute stock reservations.
+   - **Vercel**: Push/sync to GitHub — Vercel automatically reads `vercel.json` (`npm run build` → `dist/` + `api/index.ts` serverless API).
+   - **Cloud Run / Node host**: Build with `npm run build` and start with `npm run start` (`tsx server.ts`).
+   - Optionally call `POST https://your-domain/api/cron/cleanup` with header `Authorization: Bearer <CRON_SECRET>` to release expired 30-minute stock reservations (reservations are also opportunistically released when customers load the storefront or admins open the dashboard).
 4. **Configure Korapay in Test Mode First**:
    - Navigate directly to `https://your-domain/admin` (never linked publicly) and sign in as `admin@silvwears.com`.
    - Go to **Admin → Settings → Payments**.

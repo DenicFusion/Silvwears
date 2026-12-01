@@ -1,5 +1,9 @@
 import type { NextFunction, Request, Response } from 'express';
-import { adminAuth, isFirestoreIamError } from './firebaseAdmin';
+import {
+  adminAuth,
+  isFirestoreIamError,
+  isVercelMissingCredentialsError,
+} from './firebaseAdmin';
 
 export interface AdminRequest extends Request {
   adminEmail?: string;
@@ -151,6 +155,14 @@ export async function requireAdmin(
 }
 
 export function handleServerError(res: Response, err: unknown, fallbackMessage: string): void {
+  if (isVercelMissingCredentialsError(err)) {
+    res.status(500).json({
+      error:
+        'FIREBASE_SERVICE_ACCOUNT environment variable is not set in Vercel. Add your Firebase service account JSON in Vercel Project Settings → Environment Variables and redeploy.',
+      code: 'VERCEL_CREDENTIALS_MISSING',
+    });
+    return;
+  }
   if (isFirestoreIamError(err)) {
     res.status(500).json({
       error:

@@ -13,7 +13,11 @@ import {
   type Product,
 } from '../../src/shared/types';
 import { verifyKorapayWebhookSignature } from '../crypto';
-import { adminDb, isFirestoreIamError } from '../firebaseAdmin';
+import {
+  adminDb,
+  isFirestoreIamError,
+  isVercelMissingCredentialsError,
+} from '../firebaseAdmin';
 import { initializeKorapayCharge, verifyKorapayCharge } from '../korapay';
 import { createRateLimiter, handleServerError } from '../middleware';
 import {
@@ -114,6 +118,27 @@ publicRouter.get('/storefront', async (_req: Request, res: Response) => {
 
     res.json({ settings, products: publicProducts, dbStatus: 'connected' });
   } catch (err) {
+    if (isVercelMissingCredentialsError(err)) {
+      const seedProducts = buildSeedProducts().map((p) => ({
+        id: p.id,
+        name: p.name,
+        cat: p.cat,
+        priceCents: p.priceCents,
+        stockQty: p.stockQty,
+        outOfStock: p.outOfStock,
+        images: p.images,
+        description: p.description || '',
+        sortOrder: p.sortOrder,
+      }));
+      res.json({
+        settings: DEFAULT_SETTINGS,
+        products: seedProducts,
+        dbStatus: 'iam_pending',
+        dbNotice:
+          'Preview catalog shown because FIREBASE_SERVICE_ACCOUNT is not set in Vercel yet. Add your Firebase service account JSON in Vercel Project Settings → Environment Variables and redeploy to connect live inventory, checkout, and admin updates.',
+      });
+      return;
+    }
     if (isFirestoreIamError(err)) {
       const seedProducts = buildSeedProducts().map((p) => ({
         id: p.id,

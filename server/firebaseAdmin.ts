@@ -30,6 +30,16 @@ function loadAppletConfig(): AppletFirebaseConfig {
   };
 }
 
+function parseServiceAccount(raw: string): Record<string, string> {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('{')) {
+    return JSON.parse(trimmed) as Record<string, string>;
+  }
+  // Support base64-encoded service account JSON as well
+  const decoded = Buffer.from(trimmed, 'base64').toString('utf8');
+  return JSON.parse(decoded) as Record<string, string>;
+}
+
 const appletConfig = loadAppletConfig();
 
 function getAdminApp(): App {
@@ -39,7 +49,10 @@ function getAdminApp(): App {
 
   const serviceAccountEnv = process.env.FIREBASE_SERVICE_ACCOUNT?.trim();
   if (serviceAccountEnv) {
-    const parsed = JSON.parse(serviceAccountEnv);
+    const parsed = parseServiceAccount(serviceAccountEnv);
+    if (parsed.private_key && parsed.private_key.includes('\\n')) {
+      parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
+    }
     return initializeApp({
       credential: cert(parsed),
       projectId: parsed.project_id || appletConfig.projectId,
@@ -69,6 +82,21 @@ export const adminAuth = getAuth(adminApp);
 export const adminStorage = getStorage(adminApp);
 export const firebaseProjectId = appletConfig.projectId;
 export const firebaseStorageBucket = appletConfig.storageBucket || '';
+
+export function isVercelMissingCredentialsError(err: unknown): boolean {
+  if (!process.env.VERCEL || process.env.FIREBASE_SERVICE_ACCOUNT?.trim()) {
+    return false;
+  }
+  if (!err || typeof err !== 'object') return false;
+  const msg = String((err as { message?: unknown }).message || '');
+  return (
+    msg.includes('Could not load the default credentials') ||
+    msg.includes('Unable to detect a Project Id') ||
+    msg.includes('metadata') ||
+    msg.includes('PERMISSION_DENIED') ||
+    msg.includes('UNAUTHENTICATED')
+  );
+}
 
 export function isFirestoreIamError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;

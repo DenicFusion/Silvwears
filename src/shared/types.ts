@@ -21,6 +21,7 @@ export interface Product {
   outOfStock: boolean;
   images: string[];
   description?: string;
+  sizes?: string[];
   sortOrder: number;
   createdAt: number;
   updatedAt: number;
@@ -29,6 +30,7 @@ export interface Product {
 export interface OrderItem {
   productId: string;
   name: string;
+  size?: string;
   qty: number;
   priceCents: number;
   costCents: number;
@@ -114,7 +116,23 @@ export interface AdminPaymentSecretSummary {
 
 export interface CartEntry {
   productId: string;
+  size?: string;
   qty: number;
+}
+
+export function makeCartKey(productId: string, size?: string): string {
+  const cleanSize = size?.trim();
+  return cleanSize ? `${productId}::${cleanSize}` : productId;
+}
+
+export function parseCartKey(key: string): { productId: string; size?: string } {
+  const idx = key.indexOf('::');
+  if (idx === -1) {
+    return { productId: key };
+  }
+  const productId = key.slice(0, idx);
+  const size = key.slice(idx + 2).trim();
+  return size ? { productId, size } : { productId };
 }
 
 const CURRENCY_SYMBOLS: Record<string, string> = {

@@ -18,6 +18,7 @@ export interface PublicProduct {
   outOfStock: boolean;
   images: string[];
   description?: string;
+  sizes?: string[];
   sortOrder: number;
 }
 
@@ -53,7 +54,7 @@ export interface CheckoutVerifyResponse {
     currency: string;
     totalCents: number;
     customerName: string;
-    items: Array<{ name: string; qty: number; priceCents: number }>;
+    items: Array<{ name: string; size?: string; qty: number; priceCents: number }>;
     createdAt: number;
   };
   whatsappUrl: string | null;
@@ -137,7 +138,7 @@ export async function createCheckoutOrder(payload: {
   customerEmail: string;
   customerPhone: string;
   note?: string;
-  items: Array<{ productId: string; qty: number }>;
+  items: Array<{ productId: string; size?: string; qty: number }>;
 }): Promise<CreateOrderResponse> {
   const res = await fetch('/api/orders', {
     method: 'POST',
@@ -193,7 +194,9 @@ export async function fetchAdminBootstrap(): Promise<AdminBootstrapPayload> {
 }
 
 export async function adminCreateProduct(
-  body: Omit<Product, 'id' | 'sortOrder' | 'createdAt' | 'updatedAt'>
+  body: Omit<Product, 'id' | 'sortOrder' | 'createdAt' | 'updatedAt' | 'sizes'> & {
+    sizes?: string[] | null;
+  }
 ): Promise<{ product: Product }> {
   return adminFetch('/api/admin/products', {
     method: 'POST',
@@ -203,7 +206,7 @@ export async function adminCreateProduct(
 
 export async function adminUpdateProduct(
   id: string,
-  body: Partial<Product>
+  body: Omit<Partial<Product>, 'sizes'> & { sizes?: string[] | null }
 ): Promise<{ product: Product }> {
   return adminFetch(`/api/admin/products/${encodeURIComponent(id)}`, {
     method: 'PUT',
@@ -223,7 +226,7 @@ export async function adminCreateManualOrder(body: {
   customerPhone: string;
   paymentMethod: string;
   note: string;
-  items: Array<{ productId: string; qty: number }>;
+  items: Array<{ productId: string; size?: string; qty: number }>;
 }): Promise<{ order: Order }> {
   return adminFetch('/api/admin/orders', {
     method: 'POST',
@@ -310,18 +313,48 @@ export async function resizeImageToDataUrl(
   maxDim: number = 1400,
   quality: number = 0.85
 ): Promise<string> {
-  const bitmap = await createImageBitmap(file);
-  const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    throw new Error('Could not process image in this browser.');
+  const drawToCanvas = (
+    source: CanvasImageSource,
+    width: number,
+    height: number
+  ): string => {
+    const scale = Math.min(1, maxDim / Math.max(width, height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Could not process image in this browser.');
+    }
+    ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', quality);
+  };
+
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(file);
+      try {
+        return drawToCanvas(bitmap, bitmap.width, bitmap.height);
+      } finally {
+        bitmap.close();
+      }
+    } catch {
+      // Fallback to HTMLImageElement below
+    }
   }
-  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  bitmap.close();
-  return canvas.toDataURL('image/jpeg', quality);
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not decode selected image.'));
+      el.src = objectUrl;
+    });
+    return drawToCanvas(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 export async function adminUploadImage(

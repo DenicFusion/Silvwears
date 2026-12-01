@@ -1,12 +1,28 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import {
+  BrowserRouter,
+  Navigate,
+  Outlet,
+  Route,
+  Routes,
+} from 'react-router-dom';
+import { StoreProvider } from './lib/StoreContext';
 import { AdminPanelPage } from './pages/admin/AdminPanelPage';
 import {
   CheckoutFailedPage,
   CheckoutSuccessPage,
 } from './pages/CheckoutResultPages';
 import { PrivacyPage, RefundsPage, TermsPage } from './pages/LegalPages';
+import { ProductPage } from './pages/ProductPage';
 import { StorefrontPage } from './pages/StorefrontPage';
+
+function StoreShell() {
+  return (
+    <StoreProvider>
+      <Outlet />
+    </StoreProvider>
+  );
+}
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -59,7 +75,10 @@ export default function App() {
     <AppErrorBoundary>
       <BrowserRouter>
         <Routes>
-          <Route path="/" element={<StorefrontPage />} />
+          <Route element={<StoreShell />}>
+            <Route path="/" element={<StorefrontPage />} />
+            <Route path="/product/:id" element={<ProductPage />} />
+          </Route>
           <Route path="/checkout/success" element={<CheckoutSuccessPage />} />
           <Route path="/checkout/failed" element={<CheckoutFailedPage />} />
           <Route path="/privacy" element={<PrivacyPage />} />

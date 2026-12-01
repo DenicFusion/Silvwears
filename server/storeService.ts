@@ -239,17 +239,20 @@ export async function releaseExpiredOrders(): Promise<number> {
         return false;
       }
 
-      // Read all products first before writes
-      const productRefs = fresh.items.map((item) =>
-        adminDb.collection('products').doc(item.productId)
-      );
+      // Read all unique products first before writes
+      const restoreMap = new Map<string, number>();
+      for (const item of fresh.items) {
+        restoreMap.set(item.productId, (restoreMap.get(item.productId) || 0) + item.qty);
+      }
+      const pids = Array.from(restoreMap.keys());
+      const productRefs = pids.map((pid) => adminDb.collection('products').doc(pid));
       const productSnaps = await Promise.all(productRefs.map((ref) => tx.get(ref)));
 
       productSnaps.forEach((pSnap, idx) => {
         if (!pSnap.exists) return;
         const pData = pSnap.data() as Product;
         if (typeof pData.stockQty === 'number') {
-          const restored = pData.stockQty + fresh.items[idx].qty;
+          const restored = pData.stockQty + (restoreMap.get(pids[idx]) || 0);
           tx.update(pSnap.ref, {
             stockQty: restored,
             outOfStock: restored <= 0 ? true : false,

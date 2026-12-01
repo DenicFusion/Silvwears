@@ -126,6 +126,7 @@ export function CheckoutSuccessPage() {
                     <div key={idx} className="flex justify-between py-1">
                       <span>
                         {item.qty} × {item.name}
+                        {item.size ? ` (Size: ${item.size})` : ''}
                       </span>
                       <span>
                         {formatMoney(item.priceCents * item.qty, data.order.currency)}

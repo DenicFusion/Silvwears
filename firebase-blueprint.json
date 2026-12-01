@@ -14,6 +14,7 @@
         "outOfStock": { "type": "boolean" },
         "images": { "type": "array" },
         "description": { "type": "string", "maxLength": 1000 },
+        "sizes": { "type": "array", "description": "Optional list of available sizes; falls back to category defaults if omitted." },
         "sortOrder": { "type": "integer" },
         "createdAt": { "type": "integer" },
         "updatedAt": { "type": "integer" }

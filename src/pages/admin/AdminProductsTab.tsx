@@ -1,12 +1,23 @@
-import { ImagePlus, Loader2, Plus, Save, Trash2, X } from 'lucide-react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  ExternalLink,
+  ImagePlus,
+  Loader2,
+  Plus,
+  Save,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   adminCreateProduct,
   adminDeleteProduct,
   adminUpdateProduct,
   adminUploadImage,
 } from '../../lib/api';
-import { CATEGORIES } from '../../shared/defaults';
+import { CATEGORIES, DEFAULT_CATEGORY_SIZES } from '../../shared/defaults';
 import {
   centsToMajor,
   formatMoney,
@@ -30,6 +41,17 @@ interface ProductEditorCardProps {
   onMessage: (msg: string) => void;
 }
 
+function parseSizesInput(raw: string): string[] {
+  return Array.from(
+    new Set(
+      raw
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    )
+  ).slice(0, 20);
+}
+
 function ProductEditorCard({
   product,
   settings,
@@ -46,10 +68,15 @@ function ProductEditorCard({
     product.stockQty != null ? String(product.stockQty) : ''
   );
   const [description, setDescription] = useState(product.description || '');
+  const [sizesText, setSizesText] = useState(
+    Array.isArray(product.sizes) && product.sizes.length > 0
+      ? product.sizes.join(', ')
+      : ''
+  );
   const [outOfStock, setOutOfStock] = useState(Boolean(product.outOfStock));
   const [images, setImages] = useState<string[]>(product.images || []);
   const [saving, setSaving] = useState(false);
-  const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const priceCents = majorToCents(Number(price));
@@ -58,10 +85,12 @@ function ProductEditorCard({
     stock.trim() === '' ? null : Math.max(0, Math.round(Number(stock) || 0));
   const marginCents = costCents != null ? priceCents - costCents : null;
   const lowThreshold = settings.lowStockThreshold ?? 3;
+  const categoryDefaults = DEFAULT_CATEGORY_SIZES[cat] ?? [];
 
   const handleSave = async () => {
     setSaving(true);
     try {
+      const parsedSizes = parseSizesInput(sizesText);
       await adminUpdateProduct(product.id, {
         name: name.trim() || product.name,
         cat,
@@ -71,6 +100,7 @@ function ProductEditorCard({
         outOfStock,
         images,
         description: description.trim(),
+        sizes: parsedSizes.length > 0 ? parsedSizes : null,
       });
       onMessage(`Saved "${name.trim() || product.name}".`);
       await onRefresh();
@@ -83,21 +113,29 @@ function ProductEditorCard({
 
   const handleUploadFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
-    setUploading(true);
+    const remainingSlots = Math.max(0, 8 - images.length);
+    const batch = Array.from(files).slice(0, remainingSlots);
+    if (batch.length === 0) {
+      onMessage('Maximum of 8 photos per product.');
+      return;
+    }
+
+    setUploadProgress(`Uploading 1/${batch.length}…`);
     try {
       const nextImages = [...images];
-      for (const file of Array.from(files).slice(0, 8 - nextImages.length)) {
-        const url = await adminUploadImage(file, 'products');
+      for (let i = 0; i < batch.length; i++) {
+        setUploadProgress(`Uploading ${i + 1}/${batch.length}…`);
+        const url = await adminUploadImage(batch[i], 'products');
         nextImages.push(url);
       }
       setImages(nextImages);
       await adminUpdateProduct(product.id, { images: nextImages });
-      onMessage(`Uploaded photo(s) for "${name}".`);
+      onMessage(`Uploaded ${batch.length} photo${batch.length === 1 ? '' : 's'} for "${name}".`);
       await onRefresh();
     } catch (err) {
       onMessage(err instanceof Error ? err.message : 'Photo upload failed.');
     } finally {
-      setUploading(false);
+      setUploadProgress(null);
     }
   };
 
@@ -110,6 +148,22 @@ function ProductEditorCard({
       await onRefresh();
     } catch (err) {
       onMessage(err instanceof Error ? err.message : 'Could not remove photo.');
+    }
+  };
+
+  const movePhoto = async (idx: number, direction: -1 | 1) => {
+    const target = idx + direction;
+    if (target < 0 || target >= images.length) return;
+    const nextImages = [...images];
+    const [moved] = nextImages.splice(idx, 1);
+    nextImages.splice(target, 0, moved);
+    setImages(nextImages);
+    try {
+      await adminUpdateProduct(product.id, { images: nextImages });
+      onMessage(`Reordered photos for "${name}".`);
+      await onRefresh();
+    } catch (err) {
+      onMessage(err instanceof Error ? err.message : 'Could not reorder photos.');
     }
   };
 
@@ -127,8 +181,23 @@ function ProductEditorCard({
     }
   };
 
+  const uploading = uploadProgress !== null;
+
   return (
     <div className="sw-card-surface space-y-3 p-4">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-mono text-[11px] text-[var(--muted)]">
+          ID: {product.id}
+        </span>
+        <Link
+          to={`/product/${encodeURIComponent(product.id)}`}
+          className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent)] no-underline hover:underline"
+        >
+          <span>View page</span>
+          <ExternalLink size={12} />
+        </Link>
+      </div>
+
       <label className="block text-[13px] text-[var(--muted)]">
         Product name
         <input
@@ -193,12 +262,43 @@ function ProductEditorCard({
       </div>
 
       <label className="block text-[13px] text-[var(--muted)]">
-        Short description (optional)
+        <div className="flex items-center justify-between gap-2">
+          <span>Sizes (comma-separated, optional)</span>
+          {sizesText.trim() !== '' && (
+            <button
+              type="button"
+              onClick={() => setSizesText('')}
+              className="cursor-pointer border-0 bg-transparent p-0 text-[11px] font-semibold text-[var(--accent)] hover:underline"
+            >
+              Use category defaults
+            </button>
+          )}
+        </div>
         <input
+          value={sizesText}
+          onChange={(e) => setSizesText(e.target.value)}
+          placeholder={
+            categoryDefaults.length > 0
+              ? `Default: ${categoryDefaults.join(', ')}`
+              : 'Default: One size (leave blank)'
+          }
+          className="sw-admin-input mt-1"
+        />
+        <span className="mt-1 block text-[11px] text-[var(--muted)]">
+          Leave blank to use {cat} defaults (
+          {categoryDefaults.length > 0 ? categoryDefaults.join(', ') : 'One size'}
+          ).
+        </span>
+      </label>
+
+      <label className="block text-[13px] text-[var(--muted)]">
+        Description (optional)
+        <textarea
+          rows={3}
           value={description}
           onChange={(e) => setDescription(e.target.value)}
-          placeholder="Fabric, sizing notes, or colors"
-          className="sw-admin-input mt-1"
+          placeholder="Fabric, fit, care notes, or available colors"
+          className="mt-1 w-full rounded-[20px] border-[1.5px] border-[var(--line)] bg-[var(--bg)] px-3.5 py-2.5 text-[15px] text-[var(--ink)]"
         />
       </label>
 
@@ -224,30 +324,62 @@ function ProductEditorCard({
         />
       </label>
 
-      {/* Multiple Photos */}
+      {/* Multiple Photos (resized to 1400px JPEG before upload) */}
       <div className="space-y-2">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center justify-between text-[12px] text-[var(--muted)]">
+          <span>Photos ({images.length}/8) — first photo is the main cover</span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5">
           {images.length === 0 ? (
-            <span className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[var(--bg)] text-center text-[11px] text-[var(--muted)]">
+            <span className="flex h-20 w-20 items-center justify-center rounded-2xl bg-[var(--bg)] text-center text-[11px] text-[var(--muted)]">
               No photo
             </span>
           ) : (
             images.map((src, idx) => (
-              <div key={`${src}-${idx}`} className="relative h-16 w-16">
-                <img
-                  src={src}
-                  alt=""
-                  referrerPolicy="no-referrer"
-                  className="h-16 w-16 rounded-2xl object-cover"
-                />
-                <button
-                  type="button"
-                  onClick={() => removePhoto(idx)}
-                  aria-label="Remove photo"
-                  className="absolute -top-1.5 -right-1.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border-0 bg-[#12151F] text-white"
-                >
-                  <X size={12} />
-                </button>
+              <div key={`${src}-${idx}`} className="relative flex flex-col items-center gap-1">
+                <div className="relative h-20 w-20">
+                  <img
+                    src={src}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    className="h-20 w-20 rounded-2xl border border-[var(--line)] object-cover"
+                  />
+                  {idx === 0 && (
+                    <span className="absolute bottom-1 left-1 rounded-full bg-[#12151F]/80 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                      Main
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => removePhoto(idx)}
+                    aria-label="Remove photo"
+                    className="absolute -top-1.5 -right-1.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border-0 bg-[#12151F] text-white"
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+                {images.length > 1 && (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      onClick={() => movePhoto(idx, -1)}
+                      aria-label="Move photo left"
+                      className="flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border border-[var(--line)] bg-[var(--bg)] text-[var(--ink)] disabled:opacity-30"
+                    >
+                      <ChevronLeft size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === images.length - 1}
+                      onClick={() => movePhoto(idx, 1)}
+                      aria-label="Move photo right"
+                      className="flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border border-[var(--line)] bg-[var(--bg)] text-[var(--ink)] disabled:opacity-30"
+                    >
+                      <ChevronRight size={12} />
+                    </button>
+                  </div>
+                )}
               </div>
             ))
           )}
@@ -259,10 +391,10 @@ function ProductEditorCard({
               ) : (
                 <ImagePlus size={14} />
               )}
-              <span>{uploading ? 'Uploading…' : 'Add photo(s)'}</span>
+              <span>{uploadProgress || 'Add photo(s)'}</span>
               <input
                 type="file"
-                accept="image/jpeg,image/png,image/webp"
+                accept="image/jpeg,image/png,image/webp,image/*"
                 multiple
                 hidden
                 disabled={uploading}

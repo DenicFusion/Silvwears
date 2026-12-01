@@ -10,6 +10,23 @@ import type {
 
 export const CATEGORIES: Category[] = ['Women', 'Men', 'Kids', 'Accessories'];
 
+export const DEFAULT_CATEGORY_SIZES: Record<Category, string[]> = {
+  Women: ['XS', 'S', 'M', 'L', 'XL'],
+  Men: ['S', 'M', 'L', 'XL', 'XXL'],
+  Kids: ['2-3y', '4-5y', '6-7y', '8-9y', '10-11y'],
+  Accessories: [],
+};
+
+export function getProductSizes(product: {
+  cat: Category;
+  sizes?: string[] | null;
+}): string[] {
+  if (Array.isArray(product.sizes)) {
+    return product.sizes.map((s) => s.trim()).filter(Boolean);
+  }
+  return DEFAULT_CATEGORY_SIZES[product.cat] ?? [];
+}
+
 export const ORDER_STATUSES: OrderStatus[] = [
   'New',
   'Paid',

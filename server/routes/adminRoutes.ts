@@ -110,6 +110,7 @@ const productSchema = z.object({
   outOfStock: z.boolean().optional().default(false),
   images: z.array(httpUrlSchema).max(8).optional().default([]),
   description: z.string().trim().max(1000).optional().default(''),
+  sizes: z.array(z.string().trim().min(1).max(32)).max(20).nullable().optional(),
 });
 
 adminRouter.post('/products', async (req: AdminRequest, res: Response) => {
@@ -124,6 +125,10 @@ adminRouter.post('/products', async (req: AdminRequest, res: Response) => {
     const id = `sw-${crypto.randomBytes(5).toString('hex')}`;
     const existing = await listProducts();
     const minSort = existing.reduce((m, p) => Math.min(m, p.sortOrder ?? 0), 0);
+    const cleanSizes =
+      Array.isArray(parsed.data.sizes) && parsed.data.sizes.length > 0
+        ? Array.from(new Set(parsed.data.sizes))
+        : undefined;
 
     const product: Product = {
       id,
@@ -135,6 +140,7 @@ adminRouter.post('/products', async (req: AdminRequest, res: Response) => {
       outOfStock: parsed.data.outOfStock,
       images: parsed.data.images,
       description: parsed.data.description,
+      ...(cleanSizes ? { sizes: cleanSizes } : {}),
       sortOrder: minSort - 1,
       createdAt: now,
       updatedAt: now,
@@ -174,13 +180,22 @@ adminRouter.put('/products/:id', async (req: AdminRequest, res: Response) => {
     }
 
     const prev = snap.data() as Product;
+    const { sizes: incomingSizes, ...restData } = parsed.data;
     const updated: Product = {
       ...prev,
-      ...parsed.data,
+      ...restData,
       cat: (parsed.data.cat as Product['cat']) || prev.cat,
       id: productId,
       updatedAt: Date.now(),
     };
+
+    if (incomingSizes !== undefined) {
+      if (Array.isArray(incomingSizes) && incomingSizes.length > 0) {
+        updated.sizes = Array.from(new Set(incomingSizes));
+      } else {
+        delete updated.sizes;
+      }
+    }
 
     await docRef.set(updated);
     await recordActivity(
@@ -233,6 +248,7 @@ const manualOrderSchema = z.object({
     .array(
       z.object({
         productId: z.string().trim().min(1).max(64),
+        size: z.string().trim().max(32).optional(),
         qty: z.number().int().min(1).max(100),
       })
     )
@@ -259,43 +275,52 @@ adminRouter.post('/orders', async (req: AdminRequest, res: Response) => {
       const orderNo = `SW-${String(nextNum).padStart(4, '0')}`;
       const reference = `${orderNo}-MAN-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 
-      const pRefs = input.items.map((i) => adminDb.collection('products').doc(i.productId));
+      const qtyByPid = new Map<string, number>();
+      for (const it of input.items) {
+        qtyByPid.set(it.productId, (qtyByPid.get(it.productId) || 0) + it.qty);
+      }
+      const uniquePids = Array.from(qtyByPid.keys());
+      const pRefs = uniquePids.map((pid) => adminDb.collection('products').doc(pid));
       const pSnaps = await Promise.all(pRefs.map((r) => tx.get(r)));
+      const snapByPid = new Map<string, FirebaseFirestore.DocumentSnapshot>();
+      uniquePids.forEach((pid, idx) => snapByPid.set(pid, pSnaps[idx]));
 
       const orderItems: OrderItem[] = [];
       let totalCents = 0;
 
-      for (let i = 0; i < input.items.length; i++) {
-        const pSnap = pSnaps[i];
-        if (!pSnap.exists) {
+      for (const item of input.items) {
+        const pSnap = snapByPid.get(item.productId);
+        if (!pSnap || !pSnap.exists) {
           throw new Error('Selected product no longer exists.');
         }
         const prod = pSnap.data() as Product;
-        const qty = input.items[i].qty;
         const priceCents = Math.max(0, Math.round(prod.priceCents));
         const costCents = Math.max(0, Math.round(prod.costCents || 0));
-        totalCents += priceCents * qty;
+        totalCents += priceCents * item.qty;
+        const cleanSize = item.size?.trim() || undefined;
         orderItems.push({
           productId: pSnap.id,
           name: prod.name,
-          qty,
+          ...(cleanSize ? { size: cleanSize } : {}),
+          qty: item.qty,
           priceCents,
           costCents,
         });
       }
 
-      // Deduct tracked stock
-      pSnaps.forEach((pSnap, i) => {
+      // Deduct tracked stock once per unique product document
+      for (const pid of uniquePids) {
+        const pSnap = snapByPid.get(pid)!;
         const prod = pSnap.data() as Product;
         if (typeof prod.stockQty === 'number') {
-          const nextStock = Math.max(0, prod.stockQty - input.items[i].qty);
+          const nextStock = Math.max(0, prod.stockQty - (qtyByPid.get(pid) || 0));
           tx.update(pSnap.ref, {
             stockQty: nextStock,
             outOfStock: nextStock <= 0 ? true : prod.outOfStock,
             updatedAt: now,
           });
         }
-      });
+      }
 
       tx.set(counterRef, { value: nextNum, updatedAt: now }, { merge: true });
 
@@ -372,13 +397,18 @@ adminRouter.patch('/orders/:id/status', async (req: AdminRequest, res: Response)
 
       // Cancelling an order restocks tracked inventory (if not already released)
       if (newStatus === 'Cancelled' && order.stockReserved && !order.stockReleased) {
-        const pRefs = order.items.map((i) => adminDb.collection('products').doc(i.productId));
+        const qtyMap = new Map<string, number>();
+        for (const item of order.items) {
+          qtyMap.set(item.productId, (qtyMap.get(item.productId) || 0) + item.qty);
+        }
+        const pids = Array.from(qtyMap.keys());
+        const pRefs = pids.map((pid) => adminDb.collection('products').doc(pid));
         const pSnaps = await Promise.all(pRefs.map((r) => tx.get(r)));
         pSnaps.forEach((ps, idx) => {
           if (!ps.exists) return;
           const pData = ps.data() as Product;
           if (typeof pData.stockQty === 'number') {
-            const restored = pData.stockQty + order.items[idx].qty;
+            const restored = pData.stockQty + (qtyMap.get(pids[idx]) || 0);
             tx.update(ps.ref, {
               stockQty: restored,
               outOfStock: restored <= 0,
@@ -389,13 +419,18 @@ adminRouter.patch('/orders/:id/status', async (req: AdminRequest, res: Response)
         stockReleased = true;
       } else if (oldStatus === 'Cancelled' && newStatus !== 'Cancelled' && order.stockReleased) {
         // Restoring a cancelled order deducts stock again
-        const pRefs = order.items.map((i) => adminDb.collection('products').doc(i.productId));
+        const qtyMap = new Map<string, number>();
+        for (const item of order.items) {
+          qtyMap.set(item.productId, (qtyMap.get(item.productId) || 0) + item.qty);
+        }
+        const pids = Array.from(qtyMap.keys());
+        const pRefs = pids.map((pid) => adminDb.collection('products').doc(pid));
         const pSnaps = await Promise.all(pRefs.map((r) => tx.get(r)));
         pSnaps.forEach((ps, idx) => {
           if (!ps.exists) return;
           const pData = ps.data() as Product;
           if (typeof pData.stockQty === 'number') {
-            const nextStock = Math.max(0, pData.stockQty - order.items[idx].qty);
+            const nextStock = Math.max(0, pData.stockQty - (qtyMap.get(pids[idx]) || 0));
             tx.update(ps.ref, {
               stockQty: nextStock,
               outOfStock: nextStock <= 0 ? true : pData.outOfStock,
@@ -832,7 +867,9 @@ adminRouter.get('/export/:type', async (req: AdminRequest, res: Response) => {
           o.customerName,
           o.customerEmail,
           o.customerPhone,
-          o.items.map((i) => `${i.qty} x ${i.name}`).join('; '),
+          o.items
+            .map((i) => `${i.qty} x ${i.name}${i.size ? ` (Size: ${i.size})` : ''}`)
+            .join('; '),
           (o.totalCents / 100).toFixed(2),
           o.currency,
           o.paymentMethod,
@@ -907,11 +944,12 @@ adminRouter.get('/export/:type', async (req: AdminRequest, res: Response) => {
 
     if (type === 'products') {
       const rows = [
-        ['ID', 'Name', 'Category', 'Price', 'Cost', 'Stock', 'Sold Out', 'Photos'],
+        ['ID', 'Name', 'Category', 'Sizes', 'Price', 'Cost', 'Stock', 'Sold Out', 'Photos'],
         ...products.map((p) => [
           p.id,
           p.name,
           p.cat,
+          Array.isArray(p.sizes) && p.sizes.length > 0 ? p.sizes.join(' ') : 'Default',
           (p.priceCents / 100).toFixed(2),
           p.costCents != null ? (p.costCents / 100).toFixed(2) : '',
           p.stockQty != null ? p.stockQty : '',

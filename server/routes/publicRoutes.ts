@@ -4,6 +4,7 @@ import { z } from 'zod';
 import {
   buildSeedProducts,
   DEFAULT_SETTINGS,
+  getProductSizes,
 } from '../../src/shared/defaults.js';
 import {
   formatMoney,
@@ -63,6 +64,7 @@ const createOrderSchema = z.object({
     .array(
       z.object({
         productId: z.string().trim().min(1).max(64),
+        size: z.string().trim().max(32).optional(),
         qty: z.number().int().min(1).max(50),
       })
     )
@@ -74,10 +76,10 @@ function buildWhatsAppReceipt(
   storeName: string,
   order: Order
 ): string {
-  const lines = order.items.map(
-    (item) =>
-      `${item.qty} x ${item.name} (${formatMoney(item.priceCents * item.qty, order.currency)})`
-  );
+  const lines = order.items.map((item) => {
+    const sizeSuffix = item.size ? ` (Size: ${item.size})` : '';
+    return `${item.qty} x ${item.name}${sizeSuffix} (${formatMoney(item.priceCents * item.qty, order.currency)})`;
+  });
   const parts = [
     `Hi ${storeName}, I just placed order ${order.orderNo}:`,
     ...lines,
@@ -118,6 +120,7 @@ publicRouter.get('/storefront', async (_req: Request, res: Response) => {
       outOfStock: p.outOfStock || (typeof p.stockQty === 'number' && p.stockQty <= 0),
       images: p.images || [],
       description: p.description || '',
+      ...(Array.isArray(p.sizes) ? { sizes: p.sizes } : {}),
       sortOrder: p.sortOrder,
     }));
 
@@ -210,15 +213,33 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
       }
     }
 
-    // Merge duplicate productIds in cart
-    const qtyMap = new Map<string, number>();
+    // Merge duplicate (productId, size) pairs in cart
+    const lineMap = new Map<string, { productId: string; size?: string; qty: number }>();
     for (const item of input.items) {
-      qtyMap.set(item.productId, (qtyMap.get(item.productId) || 0) + item.qty);
+      const cleanSize = item.size?.trim() || undefined;
+      const key = cleanSize ? `${item.productId}::${cleanSize}` : item.productId;
+      const existing = lineMap.get(key);
+      if (existing) {
+        existing.qty += item.qty;
+      } else {
+        lineMap.set(key, {
+          productId: item.productId,
+          ...(cleanSize ? { size: cleanSize } : {}),
+          qty: item.qty,
+        });
+      }
     }
-    const mergedItems = Array.from(qtyMap.entries()).map(([productId, qty]) => ({
-      productId,
-      qty,
-    }));
+    const mergedItems = Array.from(lineMap.values());
+
+    // Unique productIds and aggregated quantities for atomic stock check/deduction
+    const qtyByProductId = new Map<string, number>();
+    for (const item of mergedItems) {
+      qtyByProductId.set(
+        item.productId,
+        (qtyByProductId.get(item.productId) || 0) + item.qty
+      );
+    }
+    const uniqueProductIds = Array.from(qtyByProductId.keys());
 
     const now = Date.now();
     const orderDocRef = adminDb.collection('orders').doc();
@@ -231,30 +252,44 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
       const orderNo = `SW-${String(nextNum).padStart(4, '0')}`;
       const reference = `${orderNo}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
 
-      const productRefs = mergedItems.map((i) =>
-        adminDb.collection('products').doc(i.productId)
+      const productRefs = uniqueProductIds.map((pid) =>
+        adminDb.collection('products').doc(pid)
       );
       const productSnaps = await Promise.all(productRefs.map((r) => tx.get(r)));
+      const productSnapById = new Map<string, FirebaseFirestore.DocumentSnapshot>();
+      uniqueProductIds.forEach((pid, idx) => {
+        productSnapById.set(pid, productSnaps[idx]);
+      });
 
-      const orderItems: OrderItem[] = [];
-      let totalCents = 0;
-
-      for (let idx = 0; idx < mergedItems.length; idx++) {
-        const reqItem = mergedItems[idx];
-        const pSnap = productSnaps[idx];
-        if (!pSnap.exists) {
-          throw new Error(`One of the items in your cart is no longer available.`);
+      // Validate stock across aggregated quantities per unique product
+      for (const pid of uniqueProductIds) {
+        const pSnap = productSnapById.get(pid);
+        if (!pSnap || !pSnap.exists) {
+          throw new Error('One of the items in your cart is no longer available.');
         }
         const prod = pSnap.data() as Product;
+        const neededQty = qtyByProductId.get(pid) || 0;
         if (prod.outOfStock) {
           throw new Error(`"${prod.name}" is currently sold out.`);
         }
-        if (typeof prod.stockQty === 'number' && prod.stockQty < reqItem.qty) {
+        if (typeof prod.stockQty === 'number' && prod.stockQty < neededQty) {
           throw new Error(
             prod.stockQty <= 0
               ? `"${prod.name}" is currently out of stock.`
               : `Only ${prod.stockQty} left of "${prod.name}".`
           );
+        }
+      }
+
+      const orderItems: OrderItem[] = [];
+      let totalCents = 0;
+
+      for (const reqItem of mergedItems) {
+        const pSnap = productSnapById.get(reqItem.productId)!;
+        const prod = pSnap.data() as Product;
+        const allowedSizes = getProductSizes(prod);
+        if (allowedSizes.length > 0 && !reqItem.size) {
+          throw new Error(`Please choose a size for "${prod.name}".`);
         }
 
         const priceCents = Math.max(0, Math.round(prod.priceCents));
@@ -264,6 +299,7 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
         orderItems.push({
           productId: pSnap.id,
           name: prod.name,
+          ...(reqItem.size ? { size: reqItem.size } : {}),
           qty: reqItem.qty,
           priceCents,
           costCents,
@@ -274,12 +310,12 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
         throw new Error('Order total must be greater than zero.');
       }
 
-      // Reserve tracked stock
-      for (let idx = 0; idx < mergedItems.length; idx++) {
-        const pSnap = productSnaps[idx];
+      // Reserve tracked stock once per unique product document
+      for (const pid of uniqueProductIds) {
+        const pSnap = productSnapById.get(pid)!;
         const prod = pSnap.data() as Product;
         if (typeof prod.stockQty === 'number') {
-          const remaining = prod.stockQty - mergedItems[idx].qty;
+          const remaining = prod.stockQty - (qtyByProductId.get(pid) || 0);
           tx.update(pSnap.ref, {
             stockQty: remaining,
             outOfStock: remaining <= 0 ? true : prod.outOfStock,
@@ -374,13 +410,18 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
         const fresh = oSnap.data() as Order;
         if (fresh.stockReleased) return;
 
-        const pRefs = fresh.items.map((i) => adminDb.collection('products').doc(i.productId));
+        const restoreMap = new Map<string, number>();
+        for (const item of fresh.items) {
+          restoreMap.set(item.productId, (restoreMap.get(item.productId) || 0) + item.qty);
+        }
+        const restoreIds = Array.from(restoreMap.keys());
+        const pRefs = restoreIds.map((pid) => adminDb.collection('products').doc(pid));
         const pSnaps = await Promise.all(pRefs.map((r) => tx.get(r)));
         pSnaps.forEach((ps, idx) => {
           if (!ps.exists) return;
           const pData = ps.data() as Product;
           if (typeof pData.stockQty === 'number') {
-            const restored = pData.stockQty + fresh.items[idx].qty;
+            const restored = pData.stockQty + (restoreMap.get(restoreIds[idx]) || 0);
             tx.update(ps.ref, {
               stockQty: restored,
               outOfStock: restored <= 0,
@@ -410,6 +451,10 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
       });
     }
   } catch (err) {
+    if (err instanceof Error && err.message.includes('Please choose a size')) {
+      res.status(400).json({ error: err.message });
+      return;
+    }
     if (err instanceof Error && (err.message.includes('sold out') || err.message.includes('out of stock') || err.message.includes('Only ') || err.message.includes('no longer available'))) {
       res.status(409).json({ error: err.message });
       return;
@@ -497,13 +542,18 @@ async function cancelOrderFromFailedPayment(
     }
 
     if (order.stockReserved && !order.stockReleased) {
-      const pRefs = order.items.map((i) => adminDb.collection('products').doc(i.productId));
+      const restoreMap = new Map<string, number>();
+      for (const item of order.items) {
+        restoreMap.set(item.productId, (restoreMap.get(item.productId) || 0) + item.qty);
+      }
+      const restoreIds = Array.from(restoreMap.keys());
+      const pRefs = restoreIds.map((pid) => adminDb.collection('products').doc(pid));
       const pSnaps = await Promise.all(pRefs.map((r) => tx.get(r)));
       pSnaps.forEach((ps, idx) => {
         if (!ps.exists) return;
         const pData = ps.data() as Product;
         if (typeof pData.stockQty === 'number') {
-          const restored = pData.stockQty + order.items[idx].qty;
+          const restored = pData.stockQty + (restoreMap.get(restoreIds[idx]) || 0);
           tx.update(ps.ref, {
             stockQty: restored,
             outOfStock: restored <= 0,
@@ -732,6 +782,7 @@ publicRouter.get('/checkout/verify', verifyRateLimit, async (req: Request, res: 
         customerName: order.customerName,
         items: order.items.map((i) => ({
           name: i.name,
+          ...(i.size ? { size: i.size } : {}),
           qty: i.qty,
           priceCents: i.priceCents,
         })),

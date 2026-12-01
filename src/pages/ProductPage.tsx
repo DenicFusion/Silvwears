@@ -1,0 +1,484 @@
+import { ArrowLeft, ChevronLeft, ChevronRight, ShoppingBag } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { ProductCard } from '../components/ProductCard';
+import { StoreHeader } from '../components/StoreHeader';
+import { useStore } from '../lib/StoreContext';
+import { useTheme } from '../lib/useTheme';
+import { CATEGORY_PATTERNS, getProductSizes } from '../shared/defaults';
+import { formatMoney, makeCartKey } from '../shared/types';
+
+const DEFAULT_TITLE = 'Silv Wears — Clothing & accessories for the whole family';
+
+export function ProductPage() {
+  const { id } = useParams<{ id: string }>();
+  const { theme, toggleTheme } = useTheme();
+  const {
+    settings,
+    products,
+    loading,
+    error,
+    refreshStorefront,
+    cartCount,
+    setDrawerOpen,
+    getLineQty,
+    getProductTotalQty,
+    addToCart,
+    adjustQty,
+  } = useStore();
+
+  const product = useMemo(
+    () => products.find((p) => p.id === id) || null,
+    [products, id]
+  );
+
+  const [photoIdx, setPhotoIdx] = useState(0);
+  const [selectedSize, setSelectedSize] = useState<string>('');
+  const [sizeError, setSizeError] = useState<string | null>(null);
+
+  // Reset local view state & scroll to top when navigating between products
+  useEffect(() => {
+    setPhotoIdx(0);
+    setSelectedSize('');
+    setSizeError(null);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, [id]);
+
+  // Update browser tab title to the product name
+  useEffect(() => {
+    if (product) {
+      document.title = `${product.name} — ${settings.storeName}`;
+    } else if (!loading) {
+      document.title = `Item not found — ${settings.storeName}`;
+    }
+    return () => {
+      document.title = DEFAULT_TITLE;
+    };
+  }, [product, loading, settings.storeName]);
+
+  const sizes = useMemo(
+    () => (product ? getProductSizes(product) : []),
+    [product]
+  );
+  const hasSizes = sizes.length > 0;
+
+  // Related products: 6 items, same category first, then others, excluding current
+  const relatedProducts = useMemo(() => {
+    if (!product) return [];
+    const others = products.filter((p) => p.id !== product.id);
+    const sameCat = others.filter((p) => p.cat === product.cat);
+    const otherCats = others.filter((p) => p.cat !== product.cat);
+    return [...sameCat, ...otherCats].slice(0, 6);
+  }, [products, product]);
+
+  const images = product?.images || [];
+  const safePhotoIdx = photoIdx < images.length ? photoIdx : 0;
+  const activeImg = images[safePhotoIdx] || images[0];
+
+  const activeCartKey = product
+    ? hasSizes
+      ? selectedSize
+        ? makeCartKey(product.id, selectedSize)
+        : null
+      : makeCartKey(product.id)
+    : null;
+
+  const activeQty =
+    product && activeCartKey
+      ? getLineQty(product.id, hasSizes ? selectedSize : undefined)
+      : 0;
+  const totalProductQty = product ? getProductTotalQty(product.id) : 0;
+  const atStockLimit =
+    product != null &&
+    typeof product.stockQty === 'number' &&
+    totalProductQty >= product.stockQty;
+
+  const handleAddClick = () => {
+    if (!product || product.outOfStock) return;
+    if (hasSizes && !selectedSize) {
+      setSizeError('Please choose a size first.');
+      return;
+    }
+    setSizeError(null);
+    addToCart(product.id, hasSizes ? selectedSize : undefined);
+  };
+
+  return (
+    <div id="top" className="min-h-screen">
+      <StoreHeader
+        storeName={settings.storeName}
+        cartCount={cartCount}
+        onOpenCart={() => setDrawerOpen(true)}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+      />
+
+      <main className="sw-wrap pt-5 pb-14">
+        <div className="mb-5">
+          <Link
+            to="/#shop"
+            className="inline-flex items-center gap-1.5 text-[14px] font-medium text-[var(--muted)] no-underline transition hover:text-[var(--ink)]"
+          >
+            <ArrowLeft size={16} />
+            <span>Back to shop</span>
+          </Link>
+        </div>
+
+        {loading && !product ? (
+          <div
+            className="grid grid-cols-1 gap-7 md:grid-cols-[1.05fr_1fr]"
+            aria-busy="true"
+          >
+            <div className="aspect-[4/5] w-full animate-pulse rounded-[34px] bg-[var(--line)]/50" />
+            <div className="space-y-4 pt-2">
+              <div className="h-6 w-24 animate-pulse rounded-full bg-[var(--line)]/60" />
+              <div className="h-10 w-3/4 animate-pulse rounded-full bg-[var(--line)]/60" />
+              <div className="h-8 w-1/3 animate-pulse rounded-full bg-[var(--line)]/50" />
+              <div className="h-20 w-full animate-pulse rounded-3xl bg-[var(--line)]/40" />
+            </div>
+          </div>
+        ) : error && !product ? (
+          <div className="rounded-[30px] border border-[var(--line)] bg-[var(--surface)] p-8 text-center">
+            <h1 className="font-display text-2xl font-extrabold">
+              Could not load this item
+            </h1>
+            <p className="mt-2 text-sm text-[var(--muted)]">{error}</p>
+            <div className="mt-5 flex flex-wrap justify-center gap-3">
+              <button
+                type="button"
+                onClick={refreshStorefront}
+                className="sw-btn-primary"
+              >
+                Try again
+              </button>
+              <Link to="/#shop" className="sw-btn-outline no-underline">
+                Back to shop
+              </Link>
+            </div>
+          </div>
+        ) : !product ? (
+          <div className="rounded-[30px] border border-[var(--line)] bg-[var(--surface)] p-8 text-center">
+            <h1 className="font-display text-3xl font-extrabold">
+              Product not found
+            </h1>
+            <p className="mt-2 text-[var(--muted)]">
+              This item may have been removed or the link may be out of date.
+            </p>
+            <div className="mt-5">
+              <Link to="/#shop" className="sw-btn-primary inline-block no-underline">
+                Back to shop
+              </Link>
+            </div>
+          </div>
+        ) : (
+          <>
+            <section className="grid grid-cols-1 gap-7 md:grid-cols-[1.05fr_1fr] md:items-start lg:gap-10">
+              {/* Photo Gallery */}
+              <div className="space-y-3">
+                <div
+                  className="relative aspect-[4/5] w-full overflow-hidden rounded-[34px] border border-[var(--line)]"
+                  style={{ background: CATEGORY_PATTERNS[product.cat] }}
+                >
+                  {activeImg ? (
+                    <img
+                      src={activeImg}
+                      alt={product.name}
+                      referrerPolicy="no-referrer"
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-full w-full items-end justify-end p-5">
+                      <span className="text-sm text-white opacity-85">
+                        Photo coming soon
+                      </span>
+                    </div>
+                  )}
+
+                  <span className="absolute bottom-3.5 left-3.5 z-10 rounded-full bg-[#080814]/70 px-3 py-1 text-xs font-medium text-white">
+                    {product.cat}
+                  </span>
+
+                  {product.outOfStock && (
+                    <span className="absolute top-3.5 left-3.5 z-10 rounded-full bg-[#12151F]/85 px-3 py-1 text-xs font-bold text-white">
+                      Sold out
+                    </span>
+                  )}
+
+                  {images.length > 1 && (
+                    <>
+                      <span className="absolute right-3.5 bottom-3.5 z-10 rounded-full bg-[#080814]/70 px-2.5 py-1 text-xs font-medium text-white">
+                        {safePhotoIdx + 1} / {images.length}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPhotoIdx(
+                            (safePhotoIdx - 1 + images.length) % images.length
+                          )
+                        }
+                        aria-label="Previous photo"
+                        className="absolute top-1/2 left-3 z-10 flex h-10 w-10 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-white/25 bg-[#080814]/55 text-white transition hover:bg-[#080814]/80"
+                      >
+                        <ChevronLeft size={20} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPhotoIdx((safePhotoIdx + 1) % images.length)
+                        }
+                        aria-label="Next photo"
+                        className="absolute top-1/2 right-3 z-10 flex h-10 w-10 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-white/25 bg-[#080814]/55 text-white transition hover:bg-[#080814]/80"
+                      >
+                        <ChevronRight size={20} />
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                {images.length > 1 && (
+                  <div
+                    className="flex gap-2.5 overflow-x-auto pb-1"
+                    role="list"
+                    aria-label="Product photos"
+                  >
+                    {images.map((src, idx) => (
+                      <button
+                        key={`${src}-${idx}`}
+                        type="button"
+                        onClick={() => setPhotoIdx(idx)}
+                        aria-label={`View photo ${idx + 1} of ${images.length}`}
+                        aria-current={idx === safePhotoIdx ? 'true' : undefined}
+                        className={`h-20 w-20 shrink-0 cursor-pointer overflow-hidden rounded-[20px] border-2 bg-[var(--surface)] p-0 transition ${
+                          idx === safePhotoIdx
+                            ? 'border-[var(--accent)] opacity-100'
+                            : 'border-[var(--line)] opacity-75 hover:opacity-100'
+                        }`}
+                      >
+                        <img
+                          src={src}
+                          alt=""
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-cover"
+                        />
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Product Details */}
+              <div className="rounded-[34px] border border-[var(--line)] bg-[var(--surface)] p-6 sm:p-7">
+                <span className="inline-block rounded-full border border-[var(--line)] bg-[var(--bg)] px-3 py-1 text-xs font-semibold text-[var(--muted)]">
+                  {product.cat}
+                </span>
+
+                <h1 className="font-display mt-3 text-[clamp(28px,4.5vw,44px)] font-extrabold leading-[1.06]">
+                  {product.name}
+                </h1>
+
+                <div className="mt-3 flex flex-wrap items-baseline gap-3">
+                  <span className="font-display text-[28px] font-extrabold">
+                    {formatMoney(product.priceCents, settings.currency)}
+                  </span>
+
+                  {product.outOfStock ? (
+                    <span className="rounded-full bg-[#D6453D]/15 px-3 py-1 text-xs font-bold text-[#D6453D]">
+                      Sold out
+                    </span>
+                  ) : typeof product.stockQty === 'number' ? (
+                    <span className="text-xs font-medium text-[var(--muted)]">
+                      {product.stockQty <= (settings.lowStockThreshold ?? 3)
+                        ? `Only ${product.stockQty} left in stock`
+                        : `${product.stockQty} available`}
+                    </span>
+                  ) : null}
+                </div>
+
+                {product.description && (
+                  <p className="mt-4 whitespace-pre-line text-[15px] leading-relaxed text-[var(--muted)]">
+                    {product.description}
+                  </p>
+                )}
+
+                {/* Sizes */}
+                {hasSizes ? (
+                  <div className="mt-6">
+                    <div className="mb-2.5 flex items-center justify-between">
+                      <span className="text-sm font-bold">
+                        Size
+                        {selectedSize ? (
+                          <span className="ml-1.5 font-normal text-[var(--muted)]">
+                            — {selectedSize}
+                          </span>
+                        ) : null}
+                      </span>
+                    </div>
+
+                    <div
+                      className="flex flex-wrap gap-2"
+                      role="group"
+                      aria-label="Choose a size"
+                    >
+                      {sizes.map((sz) => {
+                        const qtyInSize = getLineQty(product.id, sz);
+                        return (
+                          <button
+                            key={sz}
+                            type="button"
+                            disabled={product.outOfStock}
+                            aria-pressed={selectedSize === sz}
+                            onClick={() => {
+                              setSelectedSize(sz);
+                              setSizeError(null);
+                            }}
+                            className="sw-chip inline-flex items-center gap-1.5 disabled:cursor-not-allowed disabled:opacity-45"
+                          >
+                            <span>{sz}</span>
+                            {qtyInSize > 0 && (
+                              <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--accent)] px-1 text-[11px] font-bold text-[var(--aink)]">
+                                {qtyInSize}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {sizeError && (
+                      <p
+                        role="alert"
+                        className="mt-2.5 text-sm font-semibold text-[#D6453D]"
+                      >
+                        {sizeError}
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="mt-5 text-sm text-[var(--muted)]">One size</p>
+                )}
+
+                {/* Add-to-cart / Stepper / View cart */}
+                <div className="mt-6 flex flex-wrap items-center gap-3">
+                  {product.outOfStock ? (
+                    <button
+                      type="button"
+                      disabled
+                      className="sw-btn-primary w-full py-3.5 text-[15px]"
+                    >
+                      Sold out
+                    </button>
+                  ) : activeQty > 0 && activeCartKey ? (
+                    <div
+                      className="inline-flex flex-1 min-w-[170px] items-center justify-between rounded-full bg-[var(--accent)] p-1.5 text-[var(--aink)]"
+                      role="group"
+                      aria-label={`Quantity for ${product.name}${selectedSize ? ` (${selectedSize})` : ''}`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => adjustQty(activeCartKey, -1)}
+                        aria-label={`Remove one ${product.name}`}
+                        className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-xl font-bold text-inherit transition hover:bg-black/15"
+                      >
+                        −
+                      </button>
+                      <span className="px-3 text-[16px] font-extrabold">
+                        {activeQty}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={atStockLimit}
+                        onClick={() => adjustQty(activeCartKey, 1)}
+                        aria-label={`Add one ${product.name}`}
+                        className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-xl font-bold text-inherit transition hover:bg-black/15 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        +
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={atStockLimit}
+                      onClick={handleAddClick}
+                      className="sw-btn-primary flex-1 min-w-[170px] py-3.5 text-[15px] transition hover:brightness-110"
+                    >
+                      {atStockLimit ? 'Max stock in cart' : 'Add to cart'}
+                    </button>
+                  )}
+
+                  {(activeQty > 0 || totalProductQty > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => setDrawerOpen(true)}
+                      className="sw-btn-outline inline-flex flex-1 min-w-[150px] items-center justify-center gap-2 py-3.5 text-[15px]"
+                    >
+                      <ShoppingBag size={17} />
+                      <span>View cart</span>
+                    </button>
+                  )}
+                </div>
+
+                {hasSizes && totalProductQty > 0 && activeQty === 0 && (
+                  <p className="mt-3 text-xs text-[var(--muted)]">
+                    You have {totalProductQty}{' '}
+                    {totalProductQty === 1 ? 'item' : 'items'} of this product in
+                    your cart.
+                  </p>
+                )}
+              </div>
+            </section>
+
+            {/* More to explore */}
+            {relatedProducts.length > 0 && (
+              <section className="mt-14 border-t border-[var(--line)] pt-10">
+                <div className="mb-4 flex items-end justify-between gap-3">
+                  <h2 className="font-display text-[clamp(26px,4vw,38px)] font-extrabold">
+                    More to explore
+                  </h2>
+                  <Link
+                    to="/#shop"
+                    className="text-sm font-medium text-[var(--muted)] no-underline hover:text-[var(--ink)] hover:underline"
+                  >
+                    View all
+                  </Link>
+                </div>
+
+                <div className="grid grid-cols-2 gap-[10px] md:grid-cols-3">
+                  {relatedProducts.map((rel) => (
+                    <ProductCard
+                      key={rel.id}
+                      product={rel}
+                      currency={settings.currency}
+                      oneSizeQty={getLineQty(rel.id)}
+                      totalProductQty={getProductTotalQty(rel.id)}
+                      onAddOneSize={(pid) => addToCart(pid)}
+                      onAdjustOneSize={adjustQty}
+                    />
+                  ))}
+                </div>
+              </section>
+            )}
+          </>
+        )}
+      </main>
+
+      <footer className="border-t border-[var(--line)] pt-[22px] pb-8 text-[14px] text-[var(--muted)]">
+        <div className="sw-wrap flex flex-wrap items-center justify-between gap-3">
+          <span>
+            © {new Date().getFullYear()} {settings.storeName}
+          </span>
+          <div className="flex flex-wrap items-center gap-4">
+            <Link to="/privacy" className="text-inherit no-underline hover:underline">
+              Privacy
+            </Link>
+            <Link to="/terms" className="text-inherit no-underline hover:underline">
+              Terms
+            </Link>
+            <Link to="/refunds" className="text-inherit no-underline hover:underline">
+              Refunds
+            </Link>
+          </div>
+        </div>
+      </footer>
+    </div>
+  );
+}

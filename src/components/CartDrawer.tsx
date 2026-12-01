@@ -5,7 +5,11 @@ import {
   type CreateOrderResponse,
   type PublicProduct,
 } from '../lib/api';
-import { formatMoney, type StorePublicSettings } from '../shared/types';
+import {
+  formatMoney,
+  parseCartKey,
+  type StorePublicSettings,
+} from '../shared/types';
 
 interface CartDrawerProps {
   open: boolean;
@@ -13,7 +17,7 @@ interface CartDrawerProps {
   cart: Record<string, number>;
   products: PublicProduct[];
   settings: StorePublicSettings;
-  onAdjustQty: (productId: string, delta: number) => void;
+  onAdjustQty: (cartKey: string, delta: number) => void;
   onClearCart: () => void;
   onRefreshStorefront: () => void;
 }
@@ -52,11 +56,29 @@ export function CartDrawer({
   }, [open, onClose]);
 
   const entries = Object.entries(cart)
-    .map(([id, qty]) => {
-      const product = products.find((p) => p.id === id);
-      return product && qty > 0 ? { product, qty } : null;
+    .map(([key, qty]) => {
+      const { productId, size } = parseCartKey(key);
+      const product = products.find((p) => p.id === productId);
+      return product && qty > 0 ? { key, product, size, qty } : null;
     })
-    .filter((x): x is { product: PublicProduct; qty: number } => Boolean(x));
+    .filter(
+      (
+        x
+      ): x is {
+        key: string;
+        product: PublicProduct;
+        size: string | undefined;
+        qty: number;
+      } => x !== null
+    );
+
+  const totalQtyByProduct = new Map<string, number>();
+  for (const entry of entries) {
+    totalQtyByProduct.set(
+      entry.product.id,
+      (totalQtyByProduct.get(entry.product.id) || 0) + entry.qty
+    );
+  }
 
   const subtotalCents = entries.reduce(
     (sum, item) => sum + item.product.priceCents * item.qty,
@@ -90,7 +112,11 @@ export function CartDrawer({
         customerPhone: customerPhone.trim(),
         customerEmail: customerEmail.trim(),
         note: note.trim(),
-        items: entries.map((e) => ({ productId: e.product.id, qty: e.qty })),
+        items: entries.map((e) => ({
+          productId: e.product.id,
+          ...(e.size ? { size: e.size } : {}),
+          qty: e.qty,
+        })),
       });
 
       setCompletedOrder(response);
@@ -215,44 +241,50 @@ export function CartDrawer({
                 </p>
               ) : (
                 <>
-                  {entries.map(({ product, qty }) => (
-                    <div
-                      key={product.id}
-                      className="grid grid-cols-[1fr_auto] items-center gap-x-2.5 gap-y-1 border-b border-[var(--line)] py-3.5"
-                    >
-                      <div>
-                        <b className="block leading-snug">{product.name}</b>
-                        <span className="text-[13px] text-[var(--muted)]">
-                          {formatMoney(product.priceCents, settings.currency)} each
-                        </span>
+                  {entries.map(({ key, product, size, qty }) => {
+                    const productTotal =
+                      totalQtyByProduct.get(product.id) || qty;
+                    return (
+                      <div
+                        key={key}
+                        className="grid grid-cols-[1fr_auto] items-center gap-x-2.5 gap-y-1 border-b border-[var(--line)] py-3.5"
+                      >
+                        <div>
+                          <b className="block leading-snug">{product.name}</b>
+                          <span className="text-[13px] text-[var(--muted)]">
+                            {size ? `Size: ${size} · ` : ''}
+                            {formatMoney(product.priceCents, settings.currency)}{' '}
+                            each
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => onAdjustQty(key, -1)}
+                            aria-label={`Remove one ${product.name}${size ? ` (${size})` : ''}`}
+                            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border-[1.5px] border-[var(--line)] bg-transparent text-[var(--ink)]"
+                          >
+                            −
+                          </button>
+                          <span className="min-w-[18px] text-center font-semibold">
+                            {qty}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => onAdjustQty(key, 1)}
+                            disabled={
+                              typeof product.stockQty === 'number' &&
+                              productTotal >= product.stockQty
+                            }
+                            aria-label={`Add one ${product.name}${size ? ` (${size})` : ''}`}
+                            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border-[1.5px] border-[var(--line)] bg-transparent text-[var(--ink)] disabled:opacity-40"
+                          >
+                            +
+                          </button>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => onAdjustQty(product.id, -1)}
-                          aria-label={`Remove one ${product.name}`}
-                          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border-[1.5px] border-[var(--line)] bg-transparent text-[var(--ink)]"
-                        >
-                          −
-                        </button>
-                        <span className="min-w-[18px] text-center font-semibold">
-                          {qty}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => onAdjustQty(product.id, 1)}
-                          disabled={
-                            typeof product.stockQty === 'number' &&
-                            qty >= product.stockQty
-                          }
-                          aria-label={`Add one ${product.name}`}
-                          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border-[1.5px] border-[var(--line)] bg-transparent text-[var(--ink)] disabled:opacity-40"
-                        >
-                          +
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
 
                   <div className="mt-4 space-y-2.5 pb-4">
                     <p className="text-xs font-bold tracking-wide text-[var(--muted)] uppercase">

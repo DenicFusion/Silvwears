@@ -1,94 +1,45 @@
 import { AlertTriangle, RefreshCw } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { CartDrawer } from '../components/CartDrawer';
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import { HeroCarousel } from '../components/HeroCarousel';
-import { ProductModal } from '../components/ProductModal';
+import { ProductCard } from '../components/ProductCard';
 import { StoreHeader } from '../components/StoreHeader';
-import { fetchStorefront, type PublicProduct } from '../lib/api';
+import { useStore } from '../lib/StoreContext';
 import { useTheme } from '../lib/useTheme';
-import {
-  CATEGORIES,
-  CATEGORY_PATTERNS,
-  DEFAULT_SETTINGS,
-} from '../shared/defaults';
-import {
-  formatMoney,
-  sanitizeDigits,
-  type Category,
-  type StorePublicSettings,
-} from '../shared/types';
+import { CATEGORIES, CATEGORY_PATTERNS } from '../shared/defaults';
+import { sanitizeDigits, type Category } from '../shared/types';
 
 export function StorefrontPage() {
   const { theme, toggleTheme } = useTheme();
-  const [settings, setSettings] = useState<StorePublicSettings>(DEFAULT_SETTINGS);
-  const [products, setProducts] = useState<PublicProduct[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [dbNotice, setDbNotice] = useState<string | null>(null);
+  const location = useLocation();
+  const {
+    settings,
+    products,
+    loading,
+    error,
+    dbNotice,
+    refreshStorefront,
+    cartCount,
+    setDrawerOpen,
+    getLineQty,
+    getProductTotalQty,
+    addToCart,
+    adjustQty,
+  } = useStore();
 
   const [selectedCat, setSelectedCat] = useState<'All' | Category>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortOrder, setSortOrder] = useState<'' | 'lo' | 'hi'>('');
-  const [cart, setCart] = useState<Record<string, number>>(() => {
-    try {
-      const saved = window.localStorage.getItem('sw-cart');
-      return saved ? (JSON.parse(saved) as Record<string, number>) : {};
-    } catch {
-      return {};
-    }
-  });
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [recentlyAddedId, setRecentlyAddedId] = useState<string | null>(null);
-  const [activeProduct, setActiveProduct] = useState<PublicProduct | null>(null);
-
-  const loadStorefront = useCallback(async () => {
-    setError(null);
-    setDbNotice(null);
-    try {
-      const data = await fetchStorefront();
-      if (data && data.settings) {
-        setSettings({
-          ...DEFAULT_SETTINGS,
-          ...data.settings,
-          slides:
-            Array.isArray(data.settings.slides) && data.settings.slides.length > 0
-              ? data.settings.slides
-              : DEFAULT_SETTINGS.slides,
-          catImages: data.settings.catImages || {},
-        });
-      }
-      setProducts(Array.isArray(data?.products) ? data.products : []);
-      if (data?.dbStatus === 'iam_pending' && data.dbNotice) {
-        setDbNotice(data.dbNotice);
-      }
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Could not load the store catalog right now.'
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, []);
 
   useEffect(() => {
-    loadStorefront();
-  }, [loadStorefront]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem('sw-cart', JSON.stringify(cart));
-    } catch {
-      // ignore storage quota errors
+    if (location.hash) {
+      const targetId = location.hash.replace(/^#/, '');
+      const el = document.getElementById(targetId);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth' });
+      }
     }
-  }, [cart]);
-
-  const cartCount = useMemo(
-    () => Object.values(cart).reduce((sum, qty) => sum + qty, 0),
-    [cart]
-  );
+  }, [location.hash]);
 
   const filteredProducts = useMemo(() => {
     const safeProducts = Array.isArray(products) ? products : [];
@@ -106,34 +57,6 @@ export function StorefrontPage() {
     }
     return list;
   }, [products, selectedCat, searchQuery, sortOrder]);
-
-  const handleAddToCart = (productId: string) => {
-    const prod = products.find((p) => p.id === productId);
-    if (!prod || prod.outOfStock) return;
-    setCart((prev) => {
-      const currentQty = prev[productId] || 0;
-      if (typeof prod.stockQty === 'number' && currentQty >= prod.stockQty) {
-        return prev;
-      }
-      return { ...prev, [productId]: currentQty + 1 };
-    });
-    setRecentlyAddedId(productId);
-    window.setTimeout(() => {
-      setRecentlyAddedId((prev) => (prev === productId ? null : prev));
-    }, 900);
-  };
-
-  const handleAdjustQty = (productId: string, delta: number) => {
-    setCart((prev) => {
-      const next = (prev[productId] || 0) + delta;
-      if (next <= 0) {
-        const copy = { ...prev };
-        delete copy[productId];
-        return copy;
-      }
-      return { ...prev, [productId]: next };
-    });
-  };
 
   const selectCategoryAndScroll = (cat: Category) => {
     setSelectedCat(cat);
@@ -256,7 +179,7 @@ export function StorefrontPage() {
               <p className="m-0 text-[var(--muted)]">{dbNotice}</p>
               <button
                 type="button"
-                onClick={loadStorefront}
+                onClick={refreshStorefront}
                 className="sw-btn-outline flex shrink-0 items-center gap-1.5 text-xs"
               >
                 <RefreshCw size={14} />
@@ -279,7 +202,7 @@ export function StorefrontPage() {
               </div>
               <button
                 type="button"
-                onClick={loadStorefront}
+                onClick={refreshStorefront}
                 className="sw-btn-outline flex items-center gap-1.5"
               >
                 <RefreshCw size={15} />
@@ -309,104 +232,18 @@ export function StorefrontPage() {
             </div>
           ) : (
             <div className="sw-grid">
-              {filteredProducts.map((p, i) => {
-                const isFeatured = i % 5 === 2;
-                const primaryImg = p.images?.[0];
-                const isAdded = recentlyAddedId === p.id;
-                return (
-                  <article
-                    key={p.id}
-                    className={`sw-card ${isFeatured ? 'sw-card-feat' : ''}`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setActiveProduct(p)}
-                      className="sw-card-ph w-full cursor-pointer border-0 text-left"
-                      style={{ background: CATEGORY_PATTERNS[p.cat] }}
-                      aria-label={`View ${p.name}`}
-                    >
-                      {primaryImg && (
-                        <img
-                          src={primaryImg}
-                          alt={p.name}
-                          loading="lazy"
-                          referrerPolicy="no-referrer"
-                          className="absolute inset-0 h-full w-full object-cover"
-                        />
-                      )}
-                      <span className="relative z-10 rounded-full bg-[#080814]/65 px-[11px] py-1 text-[12px] font-medium text-white">
-                        {p.cat}
-                      </span>
-                      {primaryImg ? (
-                        p.images.length > 1 ? (
-                          <span className="relative z-10 rounded-full bg-[#080814]/65 px-2.5 py-0.5 text-[11px] text-white">
-                            {p.images.length} photos
-                          </span>
-                        ) : null
-                      ) : (
-                        <span className="relative z-10 text-right text-[12px] text-white opacity-85">
-                          Photo coming soon
-                        </span>
-                      )}
-                    </button>
-
-                    <div className="flex flex-1 flex-col gap-2 p-3">
-                      <button
-                        type="button"
-                        onClick={() => setActiveProduct(p)}
-                        className="cursor-pointer border-0 bg-transparent p-0 text-left text-inherit"
-                      >
-                        <h3
-                          className={`font-display font-bold leading-[1.15] tracking-[-0.01em] ${
-                            isFeatured
-                              ? 'text-[clamp(24px,5vw,34px)]'
-                              : 'text-[16px] md:text-[18px]'
-                          }`}
-                        >
-                          {p.name}
-                        </h3>
-                      </button>
-
-                      <div className="mt-auto flex items-center justify-between gap-2">
-                        <span
-                          className={`font-bold ${
-                            isFeatured ? 'text-[22px]' : 'text-[17px]'
-                          }`}
-                        >
-                          {formatMoney(p.priceCents, settings.currency)}
-                        </span>
-
-                        {p.outOfStock ? (
-                          <button
-                            type="button"
-                            disabled
-                            className={`rounded-full border-0 bg-[var(--accent)] font-bold text-[var(--aink)] opacity-50 ${
-                              isFeatured
-                                ? 'px-[22px] py-[11px] text-[14px]'
-                                : 'px-3.5 py-2 text-[14px]'
-                            }`}
-                          >
-                            Sold out
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => handleAddToCart(p.id)}
-                            aria-label={`Add ${p.name} to cart`}
-                            className={`cursor-pointer rounded-full border-0 bg-[var(--accent)] font-bold text-[var(--aink)] transition hover:brightness-110 ${
-                              isFeatured
-                                ? 'px-[22px] py-[11px] text-[14px]'
-                                : 'px-3.5 py-2 text-[14px]'
-                            }`}
-                          >
-                            {isAdded ? 'Added' : 'Add'}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </article>
-                );
-              })}
+              {filteredProducts.map((p, i) => (
+                <ProductCard
+                  key={p.id}
+                  product={p}
+                  currency={settings.currency}
+                  featured={i % 5 === 2}
+                  oneSizeQty={getLineQty(p.id)}
+                  totalProductQty={getProductTotalQty(p.id)}
+                  onAddOneSize={(pid) => addToCart(pid)}
+                  onAdjustOneSize={adjustQty}
+                />
+              ))}
             </div>
           )}
 
@@ -471,7 +308,9 @@ export function StorefrontPage() {
 
       <footer className="border-t border-[var(--line)] pt-[22px] pb-8 text-[14px] text-[var(--muted)]">
         <div className="sw-wrap flex flex-wrap items-center justify-between gap-3">
-          <span>© {new Date().getFullYear()} {settings.storeName}</span>
+          <span>
+            © {new Date().getFullYear()} {settings.storeName}
+          </span>
           <div className="flex flex-wrap items-center gap-4">
             <Link to="/privacy" className="text-inherit no-underline hover:underline">
               Privacy
@@ -485,24 +324,6 @@ export function StorefrontPage() {
           </div>
         </div>
       </footer>
-
-      <CartDrawer
-        open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        cart={cart}
-        products={products}
-        settings={settings}
-        onAdjustQty={handleAdjustQty}
-        onClearCart={() => setCart({})}
-        onRefreshStorefront={loadStorefront}
-      />
-
-      <ProductModal
-        product={activeProduct}
-        currency={settings.currency}
-        onClose={() => setActiveProduct(null)}
-        onAdd={handleAddToCart}
-      />
     </div>
   );
 }

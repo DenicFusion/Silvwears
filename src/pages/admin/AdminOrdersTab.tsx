@@ -5,7 +5,11 @@ import {
   adminRecordRefund,
   adminUpdateOrderStatus,
 } from '../../lib/api';
-import { MANUAL_PAYMENT_METHODS, ORDER_STATUSES } from '../../shared/defaults';
+import {
+  getProductSizes,
+  MANUAL_PAYMENT_METHODS,
+  ORDER_STATUSES,
+} from '../../shared/defaults';
 import {
   formatMoney,
   majorToCents,
@@ -35,7 +39,7 @@ function formatDate(ts: number): string {
 function buildReceiptText(storeName: string, o: Order): string {
   const lines = o.items.map(
     (i) =>
-      `${i.qty} x ${i.name} ${formatMoney(i.qty * i.priceCents, o.currency)}`
+      `${i.qty} x ${i.name}${i.size ? ` (Size: ${i.size})` : ''} ${formatMoney(i.qty * i.priceCents, o.currency)}`
   );
   return [
     `${storeName} receipt ${o.orderNo}`,
@@ -64,8 +68,11 @@ export function AdminOrdersTab({
   const [draftPhone, setDraftPhone] = useState('');
   const [draftPay, setDraftPay] = useState(MANUAL_PAYMENT_METHODS[0]);
   const [draftNote, setDraftNote] = useState('');
-  const [draftItems, setDraftItems] = useState<Array<{ productId: string; qty: number }>>([]);
+  const [draftItems, setDraftItems] = useState<
+    Array<{ productId: string; size?: string; qty: number }>
+  >([]);
   const [selectedProdId, setSelectedProdId] = useState(products[0]?.id || '');
+  const [selectedSize, setSelectedSize] = useState('');
   const [selectedQty, setSelectedQty] = useState(1);
   const [saving, setSaving] = useState(false);
 
@@ -74,16 +81,29 @@ export function AdminOrdersTab({
   const [refundAmountMajor, setRefundAmountMajor] = useState('');
   const [refundReason, setRefundReason] = useState('');
 
+  const selectedProduct = products.find(
+    (p) => p.id === (selectedProdId || products[0]?.id)
+  );
+  const selectedProductSizes = selectedProduct
+    ? getProductSizes(selectedProduct)
+    : [];
+
   const addDraftItem = () => {
     const pid = selectedProdId || products[0]?.id;
     if (!pid) return;
     const qty = Math.max(1, Number(selectedQty) || 1);
+    const size =
+      selectedProductSizes.length > 0
+        ? selectedSize || selectedProductSizes[0]
+        : undefined;
     setDraftItems((prev) => {
-      const existing = prev.find((x) => x.productId === pid);
+      const existing = prev.find((x) => x.productId === pid && x.size === size);
       if (existing) {
-        return prev.map((x) => (x.productId === pid ? { ...x, qty: x.qty + qty } : x));
+        return prev.map((x) =>
+          x.productId === pid && x.size === size ? { ...x, qty: x.qty + qty } : x
+        );
       }
-      return [...prev, { productId: pid, qty }];
+      return [...prev, { productId: pid, ...(size ? { size } : {}), qty }];
     });
   };
 
@@ -222,6 +242,7 @@ export function AdminOrdersTab({
             >
               <span>
                 {item.qty} × {prod?.name || item.productId}
+                {item.size ? ` (Size: ${item.size})` : ''}
               </span>
               <div className="flex items-center gap-3">
                 <b>
@@ -247,7 +268,10 @@ export function AdminOrdersTab({
               Product
               <select
                 value={selectedProdId || products[0]?.id || ''}
-                onChange={(e) => setSelectedProdId(e.target.value)}
+                onChange={(e) => {
+                  setSelectedProdId(e.target.value);
+                  setSelectedSize('');
+                }}
                 className="sw-admin-input mt-1"
               >
                 {products.map((p) => (
@@ -268,6 +292,22 @@ export function AdminOrdersTab({
               />
             </label>
           </div>
+          {selectedProductSizes.length > 0 && (
+            <label className="block text-[13px] text-[var(--muted)]">
+              Size
+              <select
+                value={selectedSize || selectedProductSizes[0]}
+                onChange={(e) => setSelectedSize(e.target.value)}
+                className="sw-admin-input mt-1"
+              >
+                {selectedProductSizes.map((sz) => (
+                  <option key={sz} value={sz}>
+                    {sz}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <button type="button" onClick={addDraftItem} className="sw-btn-outline">
             Add item
           </button>
@@ -384,7 +424,9 @@ export function AdminOrdersTab({
                 </div>
 
                 <div className="text-xs text-[var(--muted)]">
-                  {o.items.map((i) => `${i.qty} × ${i.name}`).join(', ')}
+                  {o.items
+                    .map((i) => `${i.qty} × ${i.name}${i.size ? ` (${i.size})` : ''}`)
+                    .join(', ')}
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 text-sm">

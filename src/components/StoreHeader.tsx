@@ -37,18 +37,18 @@ export function StoreHeader({
         <nav className="flex items-center gap-4 sm:gap-5" aria-label="Primary">
           {showNavLinks && (
             <>
-              <a
-                href="/#shop"
+              <Link
+                to="/#shop"
                 className="hidden text-[15px] font-medium text-inherit no-underline hover:opacity-80 sm:inline"
               >
                 Shop
-              </a>
-              <a
-                href="/#about"
+              </Link>
+              <Link
+                to="/#about"
                 className="hidden text-[15px] font-medium text-inherit no-underline hover:opacity-80 sm:inline"
               >
                 About
-              </a>
+              </Link>
             </>
           )}
 

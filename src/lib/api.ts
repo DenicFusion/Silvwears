@@ -159,6 +159,27 @@ export async function verifyCheckoutReference(
 
 // -------- Admin API --------
 
+export async function fetchAdminSetupStatus(): Promise<{
+  canClaim: boolean;
+  claimed: boolean;
+  defaultEmail?: string;
+}> {
+  const res = await fetch('/api/admin-setup/status', { cache: 'no-store' });
+  return parseResponse(res);
+}
+
+export async function claimAdminAccount(
+  email: string,
+  password: string
+): Promise<{ ok: boolean; email: string }> {
+  const res = await fetch('/api/admin-setup/claim', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  });
+  return parseResponse(res);
+}
+
 export async function verifyAdminSession(): Promise<{
   authenticated: boolean;
   email: string;

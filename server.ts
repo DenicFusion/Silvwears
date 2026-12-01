@@ -2,8 +2,8 @@ import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
 import fs from 'fs';
 import path from 'path';
-import { createApiApp } from './server/app';
-import { releaseExpiredOrders } from './server/storeService';
+import { createApiApp } from './server/app.js';
+import { releaseExpiredOrders } from './server/storeService.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';

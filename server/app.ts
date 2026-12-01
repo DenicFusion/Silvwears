@@ -1,8 +1,9 @@
 import 'dotenv/config';
 import express, { type Express, type Request, type Response } from 'express';
-import { securityHeaders } from './middleware';
-import { adminRouter } from './routes/adminRoutes';
-import { publicRouter } from './routes/publicRoutes';
+import { getFirebaseInitError } from './firebaseAdmin.js';
+import { securityHeaders } from './middleware.js';
+import { adminRouter } from './routes/adminRoutes.js';
+import { publicRouter } from './routes/publicRoutes.js';
 
 export function createApiApp(): Express {
   const app = express();
@@ -28,7 +29,13 @@ export function createApiApp(): Express {
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ ok: true, service: 'silv-wears' });
+    const firebaseError = getFirebaseInitError();
+    res.json({
+      ok: true,
+      service: 'silv-wears',
+      firebaseConfigured: !firebaseError,
+      ...(firebaseError ? { firebaseError } : {}),
+    });
   });
 
   app.use('/api', publicRouter);

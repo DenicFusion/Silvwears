@@ -4,22 +4,27 @@ import { z } from 'zod';
 import {
   buildSeedProducts,
   DEFAULT_SETTINGS,
-} from '../../src/shared/defaults';
+} from '../../src/shared/defaults.js';
 import {
   formatMoney,
   sanitizeDigits,
   type Order,
   type OrderItem,
   type Product,
-} from '../../src/shared/types';
-import { verifyKorapayWebhookSignature } from '../crypto';
+} from '../../src/shared/types.js';
+import { verifyKorapayWebhookSignature } from '../crypto.js';
 import {
+  adminAuth,
   adminDb,
   isFirestoreIamError,
   isVercelMissingCredentialsError,
-} from '../firebaseAdmin';
-import { initializeKorapayCharge, verifyKorapayCharge } from '../korapay';
-import { createRateLimiter, handleServerError } from '../middleware';
+} from '../firebaseAdmin.js';
+import { initializeKorapayCharge, verifyKorapayCharge } from '../korapay.js';
+import {
+  createRateLimiter,
+  getAdminAllowlist,
+  handleServerError,
+} from '../middleware.js';
 import {
   getDecryptedKorapaySecret,
   getPublicSettings,
@@ -28,7 +33,7 @@ import {
   listProducts,
   recordActivity,
   releaseExpiredOrders,
-} from '../storeService';
+} from '../storeService.js';
 
 export const publicRouter = Router();
 
@@ -758,3 +763,145 @@ publicRouter.post('/cron/cleanup', async (req: Request, res: Response) => {
     handleServerError(res, err, 'Cleanup failed.');
   }
 });
+
+const adminClaimRateLimit = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  keyPrefix: 'admin-claim',
+});
+
+const adminClaimSchema = z.object({
+  email: z.string().trim().email('Enter a valid admin email address.').max(160),
+  password: z
+    .string()
+    .min(6, 'Password must be at least 6 characters.')
+    .max(128, 'Password is too long.'),
+});
+
+// GET /api/admin-setup/status — checks whether first-time admin account creation is available
+publicRouter.get('/admin-setup/status', async (_req: Request, res: Response) => {
+  try {
+    const bootstrapSnap = await adminDb
+      .collection('settings')
+      .doc('admin_bootstrap')
+      .get();
+
+    if (bootstrapSnap.exists && bootstrapSnap.data()?.claimed) {
+      res.json({ canClaim: false, claimed: true });
+      return;
+    }
+
+    const allowlist = getAdminAllowlist();
+    const primaryEmail =
+      allowlist.find((e) => e === 'admin@silvwears.com') || allowlist[0] || '';
+
+    if (!primaryEmail) {
+      res.json({ canClaim: false, claimed: false });
+      return;
+    }
+
+    try {
+      await adminAuth.getUserByEmail(primaryEmail);
+      await adminDb.collection('settings').doc('admin_bootstrap').set({
+        claimed: true,
+        email: primaryEmail,
+        claimedAt: Date.now(),
+      });
+      res.json({ canClaim: false, claimed: true });
+    } catch (authErr) {
+      const code = (authErr as { code?: string })?.code || '';
+      if (code === 'auth/user-not-found') {
+        res.json({
+          canClaim: true,
+          claimed: false,
+          defaultEmail: primaryEmail,
+        });
+        return;
+      }
+      res.json({ canClaim: false, claimed: false });
+    }
+  } catch {
+    res.json({ canClaim: false, claimed: false });
+  }
+});
+
+// POST /api/admin-setup/claim — one-time creation of the allowlisted admin user in Firebase Auth
+publicRouter.post(
+  '/admin-setup/claim',
+  adminClaimRateLimit,
+  async (req: Request, res: Response) => {
+    const parsed = adminClaimSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Invalid admin credentials.',
+      });
+      return;
+    }
+
+    const email = parsed.data.email.toLowerCase();
+    const allowlist = getAdminAllowlist();
+    if (!allowlist.includes(email)) {
+      res.status(401).json({
+        error: 'Only allowlisted administrator emails can be created here.',
+      });
+      return;
+    }
+
+    try {
+      const bootstrapRef = adminDb.collection('settings').doc('admin_bootstrap');
+      const bootstrapSnap = await bootstrapRef.get();
+      if (bootstrapSnap.exists && bootstrapSnap.data()?.claimed) {
+        res.status(409).json({
+          error: 'Admin setup is already complete. Sign in with your password.',
+        });
+        return;
+      }
+
+      try {
+        await adminAuth.getUserByEmail(email);
+        await bootstrapRef.set({
+          claimed: true,
+          email,
+          claimedAt: Date.now(),
+        });
+        res.status(409).json({
+          error:
+            'This admin account already exists in Firebase Authentication. Sign in with your password.',
+        });
+        return;
+      } catch (lookupErr) {
+        const code = (lookupErr as { code?: string })?.code || '';
+        if (code !== 'auth/user-not-found') {
+          throw lookupErr;
+        }
+      }
+
+      await adminAuth.createUser({
+        email,
+        password: parsed.data.password,
+        emailVerified: true,
+        displayName: 'Silv Wears Admin',
+      });
+
+      await bootstrapRef.set({
+        claimed: true,
+        email,
+        claimedAt: Date.now(),
+      });
+
+      await recordActivity(
+        email,
+        'admin.account_created',
+        `Created primary Firebase Auth admin account (${email}) via first-run setup`
+      );
+
+      res.status(201).json({ ok: true, email });
+    } catch (err) {
+      handleServerError(
+        res,
+        err,
+        'Could not create the admin account automatically.'
+      );
+    }
+  }
+);

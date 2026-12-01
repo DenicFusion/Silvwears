@@ -1,5 +1,6 @@
-import { AlertCircle, Loader2, Lock } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { AlertCircle, CheckCircle2, Loader2, Lock } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { claimAdminAccount, fetchAdminSetupStatus } from '../../lib/api';
 import {
   auth,
   googleProvider,
@@ -16,6 +17,27 @@ export function AdminLoginView({ externalError }: AdminLoginViewProps) {
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState<'password' | 'google' | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [canClaim, setCanClaim] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetchAdminSetupStatus()
+      .then((status) => {
+        if (!active) return;
+        if (status.canClaim) {
+          setCanClaim(true);
+          if (status.defaultEmail) {
+            setEmail(status.defaultEmail);
+          }
+        }
+      })
+      .catch(() => {
+        // Non-blocking: standard sign-in remains available
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const mapAuthError = (err: unknown): string => {
     const code = (err as { code?: string })?.code || '';
@@ -28,6 +50,9 @@ export function AdminLoginView({ externalError }: AdminLoginViewProps) {
     }
     if (code === 'auth/operation-not-allowed') {
       return 'Email/Password sign-in is not enabled yet in Firebase Console → Authentication → Sign-in method.';
+    }
+    if (code === 'auth/unauthorized-domain') {
+      return `Add "${window.location.hostname}" in Firebase Console → Authentication → Settings → Authorized domains.`;
     }
     if (code === 'auth/too-many-requests') {
       return 'Too many failed attempts. Wait a few minutes and try again.';
@@ -47,6 +72,19 @@ export function AdminLoginView({ externalError }: AdminLoginViewProps) {
     }
     setLoading('password');
     try {
+      if (canClaim) {
+        try {
+          await claimAdminAccount(email.trim(), password);
+          setCanClaim(false);
+        } catch (claimErr) {
+          // If already claimed/exists (409), proceed directly to sign-in
+          const status = (claimErr as { status?: number })?.status;
+          if (status !== 409) {
+            throw claimErr;
+          }
+          setCanClaim(false);
+        }
+      }
       await signInWithEmailAndPassword(auth, email.trim(), password);
     } catch (err) {
       setError(mapAuthError(err));
@@ -86,6 +124,17 @@ export function AdminLoginView({ externalError }: AdminLoginViewProps) {
           </div>
         </div>
 
+        {canClaim && !displayError && (
+          <div className="mb-4 flex items-start gap-2.5 rounded-2xl border border-[#2D8A56]/40 bg-[#2D8A56]/10 p-3.5 text-sm text-[#2D8A56]">
+            <CheckCircle2 size={18} className="mt-0.5 shrink-0" />
+            <span>
+              First-time admin setup ready: enter your password for{' '}
+              <b>{email}</b> below to create the admin account and sign in
+              automatically.
+            </span>
+          </div>
+        )}
+
         {displayError && (
           <div
             role="alert"
@@ -115,10 +164,10 @@ export function AdminLoginView({ externalError }: AdminLoginViewProps) {
             <input
               type="password"
               required
-              autoComplete="current-password"
+              autoComplete={canClaim ? 'new-password' : 'current-password'}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="Enter password"
+              placeholder={canClaim ? 'Choose admin password' : 'Enter password'}
               className="sw-admin-input mt-1"
             />
           </label>
@@ -129,7 +178,7 @@ export function AdminLoginView({ externalError }: AdminLoginViewProps) {
             className="sw-btn-primary flex w-full items-center justify-center gap-2 py-3 text-[15px]"
           >
             {loading === 'password' && <Loader2 size={16} className="animate-spin" />}
-            <span>Sign in</span>
+            <span>{canClaim ? 'Create Admin & Sign in' : 'Sign in'}</span>
           </button>
         </form>
 

@@ -6,7 +6,7 @@ import type {
   OrderStatus,
   Product,
   StorePublicSettings,
-} from './types';
+} from './types.js';
 
 export const CATEGORIES: Category[] = ['Women', 'Men', 'Kids', 'Accessories'];
 

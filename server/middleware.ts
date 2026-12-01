@@ -3,7 +3,7 @@ import {
   adminAuth,
   isFirestoreIamError,
   isVercelMissingCredentialsError,
-} from './firebaseAdmin';
+} from './firebaseAdmin.js';
 
 export interface AdminRequest extends Request {
   adminEmail?: string;

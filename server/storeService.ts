@@ -1,7 +1,7 @@
 import {
   buildSeedProducts,
   DEFAULT_SETTINGS,
-} from '../src/shared/defaults';
+} from '../src/shared/defaults.js';
 import type {
   ActivityLog,
   AdminPaymentSecretSummary,
@@ -9,14 +9,14 @@ import type {
   Order,
   Product,
   StorePublicSettings,
-} from '../src/shared/types';
+} from '../src/shared/types.js';
 import {
   decryptSecret,
   encryptSecret,
   isUsingEphemeralEncryptionKey,
   maskSecretKey,
-} from './crypto';
-import { adminDb } from './firebaseAdmin';
+} from './crypto.js';
+import { adminDb } from './firebaseAdmin.js';
 
 const THIRTY_MINUTES_MS = 30 * 60 * 1000;
 

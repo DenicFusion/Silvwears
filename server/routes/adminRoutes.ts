@@ -6,7 +6,7 @@ import {
   EXPENSE_CATEGORIES,
   ORDER_STATUSES,
   SUPPORTED_CURRENCIES,
-} from '../../src/shared/defaults';
+} from '../../src/shared/defaults.js';
 import {
   formatMoney,
   sanitizeDigits,
@@ -14,14 +14,14 @@ import {
   type OrderItem,
   type Product,
   type RefundRecord,
-} from '../../src/shared/types';
-import { adminDb, adminStorage, firebaseStorageBucket } from '../firebaseAdmin';
-import { testKorapayConnection } from '../korapay';
+} from '../../src/shared/types.js';
+import { adminDb, adminStorage, firebaseStorageBucket } from '../firebaseAdmin.js';
+import { testKorapayConnection } from '../korapay.js';
 import {
   handleServerError,
   requireAdmin,
   type AdminRequest,
-} from '../middleware';
+} from '../middleware.js';
 import {
   getDecryptedKorapaySecret,
   getPublicSettings,
@@ -34,7 +34,7 @@ import {
   recordActivity,
   releaseExpiredOrders,
   saveKorapaySecretKey,
-} from '../storeService';
+} from '../storeService.js';
 
 export const adminRouter = Router();
 

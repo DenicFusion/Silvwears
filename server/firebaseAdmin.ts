@@ -12,10 +12,25 @@ interface AppletFirebaseConfig {
 }
 
 function loadAppletConfig(): AppletFirebaseConfig {
-  const candidates = [
+  const candidates: string[] = [
     path.resolve(process.cwd(), 'firebase-applet-config.json'),
-    new URL('../firebase-applet-config.json', import.meta.url).pathname,
   ];
+  try {
+    if (typeof __dirname !== 'undefined') {
+      candidates.push(path.resolve(__dirname, '../firebase-applet-config.json'));
+    }
+  } catch {
+    // Ignore in pure ESM
+  }
+  try {
+    const metaUrl = import.meta?.url;
+    if (typeof metaUrl === 'string' && metaUrl) {
+      candidates.push(new URL('../firebase-applet-config.json', metaUrl).pathname);
+    }
+  } catch {
+    // Ignore in CJS
+  }
+
   for (const configPath of candidates) {
     try {
       if (fs.existsSync(configPath)) {

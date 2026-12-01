@@ -129,7 +129,6 @@ export function AdminPanelPage() {
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
-      setAuthError(null);
 
       if (!user) {
         setAuthorizedEmail(null);
@@ -138,6 +137,7 @@ export function AdminPanelPage() {
         return;
       }
 
+      setAuthError(null);
       try {
         const verified = await verifyAdminSession();
         setAuthorizedEmail(verified.email);

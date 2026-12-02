@@ -942,7 +942,19 @@ adminRouter.post(
 
       res.json(result);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
+      let msg = err instanceof Error ? err.message : '';
+      if (msg.trim().startsWith('{')) {
+        try {
+          const parsedErr = JSON.parse(msg) as {
+            error?: { message?: string; status?: string; code?: number };
+          };
+          if (parsedErr.error?.message) {
+            msg = `${parsedErr.error.status || ''} ${parsedErr.error.message}`.trim();
+          }
+        } catch {
+          // keep original msg
+        }
+      }
       if (msg.includes('GEMINI_API_KEY')) {
         res.status(500).json({
           error: 'GEMINI_API_KEY is not configured on the server.',
@@ -951,7 +963,13 @@ adminRouter.post(
       }
       if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
         res.status(429).json({
-          error: 'Gemini quota limit reached. Please try again in a moment.',
+          error: 'AI quota limit reached. Please try again in a moment.',
+        });
+        return;
+      }
+      if (msg.includes('UNAVAILABLE') || msg.includes('high demand') || msg.includes('503')) {
+        res.status(503).json({
+          error: 'AI service is temporarily busy. Please try again in a few seconds.',
         });
         return;
       }

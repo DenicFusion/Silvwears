@@ -19,6 +19,13 @@ export interface SynthesizeProductResult {
   sizes: string[];
 }
 
+const FALLBACK_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-4-hydrogen',
+] as const;
+
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
@@ -34,11 +41,42 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
+function getErrorStatus(err: unknown): number | undefined {
+  if (!err || typeof err !== 'object') return undefined;
+  const e = err as { status?: unknown; code?: unknown };
+  if (typeof e.status === 'number') return e.status;
+  if (typeof e.code === 'number') return e.code;
+  return undefined;
+}
+
+function isRetryableModelError(err: unknown): boolean {
+  const status = getErrorStatus(err);
+  if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504 || status === 404) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return (
+    msg.includes('503') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('high demand') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('429') ||
+    msg.includes('NOT_FOUND') ||
+    msg.includes('overloaded') ||
+    msg.includes('try again')
+  );
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export async function synthesizeProductFromImage(
   input: SynthesizeProductInput
 ): Promise<SynthesizeProductResult> {
   const ai = getGeminiClient();
-  const model = process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
+  const preferredModel = process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash';
+  const modelQueue = Array.from(new Set([preferredModel, ...FALLBACK_MODELS]));
 
   const cats = input.categories.slice(0, 30).map(String).filter(Boolean);
   const known = input.brands.slice(0, 100).map(String).filter(Boolean);
@@ -52,59 +90,87 @@ Rules:
 - base_price: your estimate of the raw cost / market value as a number in ${input.currency || 'NGN'}. It is only a starting point for the owner to review.
 - size_type: "clothing", "shoes" or "none". sizes: sensible default sizes for that type (empty array for none).`;
 
-  const response = await ai.models.generateContent({
-    model,
-    contents: {
-      parts: [
-        { text: prompt },
-        {
-          inlineData: {
-            mimeType: input.mimeType,
-            data: input.imageBase64,
-          },
+  const requestConfig = {
+    responseMimeType: 'application/json',
+    responseSchema: {
+      type: Type.OBJECT,
+      properties: {
+        name: { type: Type.STRING },
+        brand: { type: Type.STRING },
+        category: cats.length
+          ? { type: Type.STRING, enum: cats }
+          : { type: Type.STRING },
+        description: { type: Type.STRING },
+        base_price: { type: Type.NUMBER },
+        size_type: {
+          type: Type.STRING,
+          enum: ['clothing', 'shoes', 'none'],
         },
+        sizes: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+        },
+      },
+      required: [
+        'name',
+        'brand',
+        'category',
+        'description',
+        'base_price',
+        'size_type',
+        'sizes',
       ],
     },
-    config: {
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          name: { type: Type.STRING },
-          brand: { type: Type.STRING },
-          category: cats.length
-            ? { type: Type.STRING, enum: cats }
-            : { type: Type.STRING },
-          description: { type: Type.STRING },
-          base_price: { type: Type.NUMBER },
-          size_type: {
-            type: Type.STRING,
-            enum: ['clothing', 'shoes', 'none'],
-          },
-          sizes: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-          },
-        },
-        required: [
-          'name',
-          'brand',
-          'category',
-          'description',
-          'base_price',
-          'size_type',
-          'sizes',
-        ],
-      },
-    },
-  });
+  };
 
-  const text = response.text?.trim();
-  if (!text) {
-    throw new Error('Empty response from Gemini. Please try again.');
+  const contents = {
+    parts: [
+      { text: prompt },
+      {
+        inlineData: {
+          mimeType: input.mimeType,
+          data: input.imageBase64,
+        },
+      },
+    ],
+  };
+
+  let responseText = '';
+  let lastError: unknown = null;
+
+  for (let i = 0; i < modelQueue.length; i++) {
+    const model = modelQueue[i];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const response = await ai.models.generateContent({
+          model,
+          contents,
+          config: requestConfig,
+        });
+        const text = response.text?.trim() || '';
+        if (!text) {
+          throw new Error('Empty response from Gemini.');
+        }
+        responseText = text;
+        break;
+      } catch (err) {
+        lastError = err;
+        if (!isRetryableModelError(err)) {
+          throw err;
+        }
+        if (attempt === 0) {
+          await sleep(600);
+        }
+      }
+    }
+    if (responseText) break;
   }
 
-  const parsed = JSON.parse(text) as Partial<SynthesizeProductResult>;
+  if (!responseText) {
+    throw lastError || new Error('Empty response from Gemini. Please try again.');
+  }
+
+  const parsed = JSON.parse(responseText) as Partial<SynthesizeProductResult>;
   const sizeType =
     parsed.size_type === 'clothing' ||
     parsed.size_type === 'shoes' ||

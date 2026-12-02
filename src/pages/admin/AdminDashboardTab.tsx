@@ -87,7 +87,10 @@ export function AdminDashboardTab({
 
   const lowThreshold = settings.lowStockThreshold ?? 3;
   const lowStock = products.filter(
-    (p) => typeof p.stockQty === 'number' && p.stockQty <= lowThreshold
+    (p) =>
+      p.status !== 'draft' &&
+      typeof p.stockQty === 'number' &&
+      p.stockQty <= lowThreshold
   );
 
   const kpis = [

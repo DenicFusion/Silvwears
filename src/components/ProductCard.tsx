@@ -25,7 +25,7 @@ export function ProductCard({
   const primaryImg = product.images?.[0];
   const sizes = getProductSizes(product);
   const hasSizes = sizes.length > 0;
-  const productUrl = `/product/${encodeURIComponent(product.id)}`;
+  const productUrl = `/product/${encodeURIComponent(product.slug || product.id)}`;
   const atStockLimit =
     typeof product.stockQty === 'number' && totalProductQty >= product.stockQty;
 

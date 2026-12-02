@@ -6,6 +6,7 @@ import type {
   OrderStatus,
   Product,
   StorePublicSettings,
+  WelcomeModalSettings,
 } from './types.js';
 
 export const CATEGORIES: Category[] = ['Women', 'Men', 'Kids', 'Accessories'];
@@ -17,12 +18,35 @@ export const DEFAULT_CATEGORY_SIZES: Record<Category, string[]> = {
   Accessories: [],
 };
 
+export const SIZE_TYPE_DEFAULTS = {
+  clothing: ['XS', 'S', 'M', 'L', 'XL'],
+  shoes: ['36', '37', '38', '39', '40', '41', '42', '43', '44', '45'],
+  none: [] as string[],
+};
+
+export function slugifyProductName(input: string): string {
+  return String(input || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+}
+
 export function getProductSizes(product: {
   cat: Category;
   sizes?: string[] | null;
+  sizeType?: 'clothing' | 'shoes' | 'none';
 }): string[] {
   if (Array.isArray(product.sizes)) {
     return product.sizes.map((s) => s.trim()).filter(Boolean);
+  }
+  if (product.sizeType === 'none') {
+    return [];
+  }
+  if (product.sizeType === 'shoes') {
+    return SIZE_TYPE_DEFAULTS.shoes;
   }
   return DEFAULT_CATEGORY_SIZES[product.cat] ?? [];
 }
@@ -108,6 +132,18 @@ export const DEFAULT_SLIDES: BannerSlide[] = [
   },
 ];
 
+export const DEFAULT_AI_TONE =
+  'Warm, confident and stylish. Speak to everyday shoppers; no hype or slang.';
+
+export const DEFAULT_WELCOME_MODAL: WelcomeModalSettings = {
+  enabled: true,
+  title: 'Welcome to Silv Wears',
+  message:
+    'Everyday clothing and accessories for women, men and kids. Browse the collection, choose your size and pay online with Korapay or order via WhatsApp.',
+  buttonText: 'Start shopping',
+  image: '',
+};
+
 export const DEFAULT_SETTINGS: StorePublicSettings = {
   storeName: 'Silv Wears',
   currency: 'NGN',
@@ -117,6 +153,11 @@ export const DEFAULT_SETTINGS: StorePublicSettings = {
   korapayMode: 'test',
   korapayPublicKey: '',
   lowStockThreshold: 3,
+  defaultMarkupPercent: 50,
+  aiTone: DEFAULT_AI_TONE,
+  knownBrands: [],
+  aboutBgImage: '',
+  welcomeModal: DEFAULT_WELCOME_MODAL,
   slides: DEFAULT_SLIDES,
   catImages: {
     Women: EDITORIAL_IMAGES.womenLinen,

@@ -19,7 +19,12 @@ import {
   adminTestKorapayConnection,
   adminUploadImage,
 } from '../../lib/api';
-import { CATEGORIES, SUPPORTED_CURRENCIES } from '../../shared/defaults';
+import {
+  CATEGORIES,
+  DEFAULT_AI_TONE,
+  DEFAULT_WELCOME_MODAL,
+  SUPPORTED_CURRENCIES,
+} from '../../shared/defaults';
 import type {
   AdminPaymentSecretSummary,
   BannerSlide,
@@ -27,12 +32,14 @@ import type {
   CurrencyCode,
   StorePublicSettings,
 } from '../../shared/types';
+import type { AdminToastTone } from './AdminProductsTab';
 
 interface AdminSettingsTabProps {
   settings: StorePublicSettings;
   secretSummary: AdminPaymentSecretSummary;
   onRefresh: () => Promise<void>;
   onMessage: (msg: string) => void;
+  onToast?: (msg: string, tone?: AdminToastTone) => void;
 }
 
 export function AdminSettingsTab({
@@ -40,7 +47,12 @@ export function AdminSettingsTab({
   secretSummary,
   onRefresh,
   onMessage,
+  onToast,
 }: AdminSettingsTabProps) {
+  const notify = (msg: string, tone: AdminToastTone = 'info') => {
+    onMessage(msg);
+    onToast?.(msg, tone);
+  };
   const [storeName, setStoreName] = useState(settings.storeName);
   const [currency, setCurrency] = useState<CurrencyCode>(settings.currency);
   const [lowStockThreshold, setLowStockThreshold] = useState(
@@ -54,6 +66,29 @@ export function AdminSettingsTab({
   );
   const [korapayPublicKey, setKorapayPublicKey] = useState(
     settings.korapayPublicKey || ''
+  );
+  const [defaultMarkupPercent, setDefaultMarkupPercent] = useState(
+    String(settings.defaultMarkupPercent ?? 50)
+  );
+  const [aiTone, setAiTone] = useState(settings.aiTone || DEFAULT_AI_TONE);
+  const [knownBrandsText, setKnownBrandsText] = useState(
+    (settings.knownBrands || []).join(', ')
+  );
+  const [aboutBgImage, setAboutBgImage] = useState(settings.aboutBgImage || '');
+  const [welcomeEnabled, setWelcomeEnabled] = useState(
+    settings.welcomeModal?.enabled ?? DEFAULT_WELCOME_MODAL.enabled
+  );
+  const [welcomeTitle, setWelcomeTitle] = useState(
+    settings.welcomeModal?.title ?? DEFAULT_WELCOME_MODAL.title
+  );
+  const [welcomeMessage, setWelcomeMessage] = useState(
+    settings.welcomeModal?.message ?? DEFAULT_WELCOME_MODAL.message
+  );
+  const [welcomeButtonText, setWelcomeButtonText] = useState(
+    settings.welcomeModal?.buttonText ?? DEFAULT_WELCOME_MODAL.buttonText
+  );
+  const [welcomeImage, setWelcomeImage] = useState(
+    settings.welcomeModal?.image || ''
   );
   const [slides, setSlides] = useState<BannerSlide[]>(settings.slides);
   const [catImages, setCatImages] = useState<Partial<Record<Category, string>>>(
@@ -75,10 +110,30 @@ export function AdminSettingsTab({
   const handleSaveSettings = async () => {
     setSavingAll(true);
     try {
+      const parsedBrands = Array.from(
+        new Set(
+          knownBrandsText
+            .split(',')
+            .map((b) => b.trim())
+            .filter(Boolean)
+        )
+      ).slice(0, 100);
+
       await adminSaveSettings({
         storeName: storeName.trim() || 'Silv Wears',
         currency,
         lowStockThreshold: Math.max(0, Number(lowStockThreshold) || 3),
+        defaultMarkupPercent: Math.max(0, Number(defaultMarkupPercent) || 0),
+        aiTone: aiTone.trim() || DEFAULT_AI_TONE,
+        knownBrands: parsedBrands,
+        aboutBgImage,
+        welcomeModal: {
+          enabled: welcomeEnabled,
+          title: welcomeTitle.trim(),
+          message: welcomeMessage.trim(),
+          buttonText: welcomeButtonText.trim() || 'Start shopping',
+          image: welcomeImage,
+        },
         whatsappEnabled,
         whatsappNumber,
         korapayEnabled,
@@ -87,10 +142,13 @@ export function AdminSettingsTab({
         slides,
         catImages,
       });
-      onMessage('Store and payment settings saved.');
+      notify('Store and payment settings saved.', 'ok');
       await onRefresh();
     } catch (err) {
-      onMessage(err instanceof Error ? err.message : 'Could not save settings.');
+      notify(
+        err instanceof Error ? err.message : 'Could not save settings.',
+        'err'
+      );
     } finally {
       setSavingAll(false);
     }
@@ -98,7 +156,7 @@ export function AdminSettingsTab({
 
   const handleSaveSecretKey = async () => {
     if (!newSecretKey.trim()) {
-      onMessage('Paste your Korapay secret key (sk_test_... or sk_live_...).');
+      notify('Paste your Korapay secret key (sk_test_... or sk_live_...).', 'err');
       return;
     }
     setSavingSecret(true);
@@ -107,10 +165,16 @@ export function AdminSettingsTab({
       const res = await adminSaveKorapaySecret(newSecretKey.trim());
       setNewSecretKey('');
       setReplacingSecret(false);
-      onMessage(`Korapay secret key encrypted and stored (${res.secretKeyMasked}).`);
+      notify(
+        `Korapay secret key encrypted and stored (${res.secretKeyMasked}).`,
+        'ok'
+      );
       await onRefresh();
     } catch (err) {
-      onMessage(err instanceof Error ? err.message : 'Could not save secret key.');
+      notify(
+        err instanceof Error ? err.message : 'Could not save secret key.',
+        'err'
+      );
     } finally {
       setSavingSecret(false);
     }
@@ -167,12 +231,97 @@ export function AdminSettingsTab({
       const next = { ...catImages, [cat]: url };
       setCatImages(next);
       await adminSaveSettings({ catImages: next });
-      onMessage(`Uploaded category photo for ${cat}.`);
+      notify(`Uploaded category photo for ${cat}.`, 'ok');
       await onRefresh();
     } catch (err) {
-      onMessage(err instanceof Error ? err.message : 'Category upload failed.');
+      notify(
+        err instanceof Error ? err.message : 'Category upload failed.',
+        'err'
+      );
     } finally {
       setUploadingKey(null);
+    }
+  };
+
+  const uploadAboutBgPhoto = async (file: File | undefined) => {
+    if (!file) return;
+    setUploadingKey('about-bg');
+    try {
+      const url = await adminUploadImage(file, 'branding');
+      setAboutBgImage(url);
+      await adminSaveSettings({ aboutBgImage: url });
+      notify('Uploaded About section background photo.', 'ok');
+      await onRefresh();
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : 'Background photo upload failed.',
+        'err'
+      );
+    } finally {
+      setUploadingKey(null);
+    }
+  };
+
+  const removeAboutBgPhoto = async () => {
+    setAboutBgImage('');
+    try {
+      await adminSaveSettings({ aboutBgImage: '' });
+      notify('Removed About section background photo.', 'ok');
+      await onRefresh();
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : 'Could not remove background photo.',
+        'err'
+      );
+    }
+  };
+
+  const uploadWelcomeModalPhoto = async (file: File | undefined) => {
+    if (!file) return;
+    setUploadingKey('welcome-img');
+    try {
+      const url = await adminUploadImage(file, 'branding');
+      setWelcomeImage(url);
+      await adminSaveSettings({
+        welcomeModal: {
+          enabled: welcomeEnabled,
+          title: welcomeTitle.trim(),
+          message: welcomeMessage.trim(),
+          buttonText: welcomeButtonText.trim() || 'Start shopping',
+          image: url,
+        },
+      });
+      notify('Uploaded welcome modal photo.', 'ok');
+      await onRefresh();
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : 'Welcome modal upload failed.',
+        'err'
+      );
+    } finally {
+      setUploadingKey(null);
+    }
+  };
+
+  const removeWelcomeModalPhoto = async () => {
+    setWelcomeImage('');
+    try {
+      await adminSaveSettings({
+        welcomeModal: {
+          enabled: welcomeEnabled,
+          title: welcomeTitle.trim(),
+          message: welcomeMessage.trim(),
+          buttonText: welcomeButtonText.trim() || 'Start shopping',
+          image: '',
+        },
+      });
+      notify('Removed welcome modal photo.', 'ok');
+      await onRefresh();
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : 'Could not remove modal photo.',
+        'err'
+      );
     }
   };
 
@@ -412,6 +561,203 @@ export function AdminSettingsTab({
               className="sw-admin-input mt-1"
             />
           </label>
+        </div>
+      </section>
+
+      {/* AI & Pricing Defaults */}
+      <section className="space-y-3">
+        <h3 className="font-display text-2xl font-extrabold">
+          AI &amp; pricing defaults
+        </h3>
+        <div className="sw-card-surface space-y-3 p-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="block text-[13px] text-[var(--muted)]">
+              Default markup (%)
+              <input
+                type="number"
+                min="0"
+                step="1"
+                value={defaultMarkupPercent}
+                onChange={(e) => setDefaultMarkupPercent(e.target.value)}
+                className="sw-admin-input mt-1"
+              />
+            </label>
+
+            <label className="block text-[13px] text-[var(--muted)]">
+              Known brands (comma-separated)
+              <input
+                value={knownBrandsText}
+                onChange={(e) => setKnownBrandsText(e.target.value)}
+                placeholder="Zara, Nike, Adidas, Silv"
+                className="sw-admin-input mt-1"
+              />
+            </label>
+          </div>
+
+          <label className="block text-[13px] text-[var(--muted)]">
+            Store tone for AI product descriptions
+            <textarea
+              rows={3}
+              value={aiTone}
+              onChange={(e) => setAiTone(e.target.value)}
+              placeholder={DEFAULT_AI_TONE}
+              className="mt-1 w-full rounded-[20px] border-[1.5px] border-[var(--line)] bg-[var(--bg)] px-3.5 py-2.5 text-[14px] text-[var(--ink)]"
+            />
+          </label>
+        </div>
+      </section>
+
+      {/* Welcome Popup Modal */}
+      <section className="space-y-3">
+        <h3 className="font-display text-2xl font-extrabold">
+          Welcome message modal
+        </h3>
+        <div className="sw-card-surface space-y-3.5 p-4">
+          <label className="flex cursor-pointer items-center justify-between gap-2 text-sm">
+            <span>Show welcome modal overlay on every site visit</span>
+            <input
+              type="checkbox"
+              checked={welcomeEnabled}
+              onChange={(e) => setWelcomeEnabled(e.target.checked)}
+              className="h-4 w-4 accent-[var(--accent)]"
+            />
+          </label>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="block text-[13px] text-[var(--muted)]">
+              Headline
+              <input
+                value={welcomeTitle}
+                onChange={(e) => setWelcomeTitle(e.target.value)}
+                placeholder="Welcome to Silv Wears"
+                className="sw-admin-input mt-1"
+              />
+            </label>
+
+            <label className="block text-[13px] text-[var(--muted)]">
+              Button text
+              <input
+                value={welcomeButtonText}
+                onChange={(e) => setWelcomeButtonText(e.target.value)}
+                placeholder="Start shopping"
+                className="sw-admin-input mt-1"
+              />
+            </label>
+          </div>
+
+          <label className="block text-[13px] text-[var(--muted)]">
+            Message
+            <textarea
+              rows={3}
+              value={welcomeMessage}
+              onChange={(e) => setWelcomeMessage(e.target.value)}
+              placeholder="Write a short greeting, promo note, or store update…"
+              className="mt-1 w-full rounded-[20px] border-[1.5px] border-[var(--line)] bg-[var(--bg)] px-3.5 py-2.5 text-[14px] text-[var(--ink)]"
+            />
+          </label>
+
+          <div className="space-y-2 border-t border-[var(--line)] pt-3">
+            <span className="block text-[13px] text-[var(--muted)]">
+              Modal image (optional — leave empty for text-only popup)
+            </span>
+            <div className="flex flex-wrap items-center gap-2.5">
+              {welcomeImage ? (
+                <img
+                  src={welcomeImage}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  className="h-16 w-24 rounded-2xl border border-[var(--line)] object-cover"
+                />
+              ) : (
+                <span className="flex h-16 w-24 items-center justify-center rounded-2xl bg-[var(--bg)] text-[11px] text-[var(--muted)]">
+                  No image
+                </span>
+              )}
+              <label className="sw-btn-outline inline-flex cursor-pointer items-center gap-1.5 text-xs">
+                {uploadingKey === 'welcome-img' ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : (
+                  <ImagePlus size={14} />
+                )}
+                <span>{welcomeImage ? 'Replace image' : 'Add image'}</span>
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  hidden
+                  onChange={(e) => {
+                    uploadWelcomeModalPhoto(e.target.files?.[0]);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+              {welcomeImage && (
+                <button
+                  type="button"
+                  onClick={removeWelcomeModalPhoto}
+                  className="sw-btn-outline inline-flex items-center gap-1 text-xs"
+                >
+                  <X size={14} />
+                  <span>Remove</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* About Section Background */}
+      <section className="space-y-3">
+        <h3 className="font-display text-2xl font-extrabold">
+          About section background
+        </h3>
+        <div className="sw-card-surface space-y-2.5 p-4">
+          <p className="m-0 text-xs text-[var(--muted)]">
+            Optional photo for the &ldquo;Made to be worn&rdquo; section
+            background. Leave empty to use the clean solid card background.
+          </p>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {aboutBgImage ? (
+              <img
+                src={aboutBgImage}
+                alt=""
+                referrerPolicy="no-referrer"
+                className="h-16 w-24 rounded-2xl border border-[var(--line)] object-cover"
+              />
+            ) : (
+              <span className="flex h-16 w-24 items-center justify-center rounded-2xl bg-[var(--bg)] text-[11px] text-[var(--muted)]">
+                Solid card
+              </span>
+            )}
+            <label className="sw-btn-outline inline-flex cursor-pointer items-center gap-1.5 text-xs">
+              {uploadingKey === 'about-bg' ? (
+                <Loader2 size={14} className="animate-spin" />
+              ) : (
+                <ImagePlus size={14} />
+              )}
+              <span>
+                {aboutBgImage ? 'Replace background' : 'Upload background'}
+              </span>
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                hidden
+                onChange={(e) => {
+                  uploadAboutBgPhoto(e.target.files?.[0]);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+            {aboutBgImage && (
+              <button
+                type="button"
+                onClick={removeAboutBgPhoto}
+                className="sw-btn-outline inline-flex items-center gap-1 text-xs"
+              >
+                <X size={14} />
+                <span>Use solid background</span>
+              </button>
+            )}
+          </div>
         </div>
       </section>
 

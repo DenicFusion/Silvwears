@@ -1,10 +1,12 @@
 import type {
   ActivityLog,
   AdminPaymentSecretSummary,
+  Category,
   Expense,
   Order,
   OrderStatus,
   Product,
+  SizeType,
   StorePublicSettings,
 } from '../shared/types';
 import { auth } from './firebaseClient';
@@ -12,14 +14,27 @@ import { auth } from './firebaseClient';
 export interface PublicProduct {
   id: string;
   name: string;
+  brand?: string;
+  slug?: string;
   cat: Product['cat'];
   priceCents: number;
   stockQty: number | null;
   outOfStock: boolean;
   images: string[];
   description?: string;
+  sizeType?: SizeType;
   sizes?: string[];
   sortOrder: number;
+}
+
+export interface SynthesizeProductResult {
+  name: string;
+  brand: string;
+  category: Category;
+  description: string;
+  base_price: number;
+  size_type: SizeType;
+  sizes: string[];
 }
 
 export interface StorefrontPayload {
@@ -357,16 +372,39 @@ export async function resizeImageToDataUrl(
   }
 }
 
-export async function adminUploadImage(
+export async function adminUploadImageWithDataUrl(
   file: File,
-  folder: 'products' | 'slides' | 'categories'
-): Promise<string> {
+  folder: 'products' | 'slides' | 'categories' | 'branding'
+): Promise<{ url: string; dataUrl: string }> {
   const dataUrl = await resizeImageToDataUrl(file);
   const res = await adminFetch<{ url: string }>('/api/admin/upload', {
     method: 'POST',
     body: JSON.stringify({ dataUrl, folder }),
   });
-  return res.url;
+  return { url: res.url, dataUrl };
+}
+
+export async function adminUploadImage(
+  file: File,
+  folder: 'products' | 'slides' | 'categories' | 'branding'
+): Promise<string> {
+  const { url } = await adminUploadImageWithDataUrl(file, folder);
+  return url;
+}
+
+export async function adminSynthesizeProduct(payload: {
+  image?: string;
+  imageUrl?: string;
+  mime?: 'image/jpeg' | 'image/png' | 'image/webp';
+  brands?: string[];
+  categories?: string[];
+  tone?: string;
+  currency?: string;
+}): Promise<SynthesizeProductResult> {
+  return adminFetch<SynthesizeProductResult>('/api/admin/synthesize', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function adminDownloadExport(

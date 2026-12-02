@@ -34,8 +34,14 @@ import {
 import { AdminDashboardTab } from './AdminDashboardTab';
 import { AdminLoginView } from './AdminLoginView';
 import { AdminOrdersTab } from './AdminOrdersTab';
-import { AdminProductsTab } from './AdminProductsTab';
+import { AdminProductsTab, type AdminToastTone } from './AdminProductsTab';
 import { AdminSettingsTab } from './AdminSettingsTab';
+
+interface AdminToast {
+  id: number;
+  text: string;
+  tone: AdminToastTone;
+}
 
 const ADMIN_TABS = [
   'Dashboard',
@@ -73,7 +79,20 @@ export function AdminPanelPage() {
   const [statusMessage, setStatusMessage] = useState<string>(
     'All changes save live to Firestore and are logged automatically.'
   );
+  const [toasts, setToasts] = useState<AdminToast[]>([]);
   const [releasing, setReleasing] = useState(false);
+
+  const showToast = useCallback(
+    (text: string, tone: AdminToastTone = 'info') => {
+      setStatusMessage(text);
+      const id = Date.now() + Math.floor(Math.random() * 10000);
+      setToasts((prev) => [...prev.slice(-2), { id, text, tone }]);
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, 4200);
+    },
+    []
+  );
 
   // Customers search & Expenses form state
   const [customerSearch, setCustomerSearch] = useState('');
@@ -201,15 +220,17 @@ export function AdminPanelPage() {
     setReleasing(true);
     try {
       const res = await adminReleaseExpiredOrders();
-      setStatusMessage(
+      showToast(
         res.released > 0
           ? `Released ${res.released} expired unpaid reservation(s) and restored stock.`
-          : 'No expired unpaid reservations found.'
+          : 'No expired unpaid reservations found.',
+        'ok'
       );
       await loadBootstrap();
     } catch (err) {
-      setStatusMessage(
-        err instanceof Error ? err.message : 'Could not run cleanup.'
+      showToast(
+        err instanceof Error ? err.message : 'Could not run cleanup.',
+        'err'
       );
     } finally {
       setReleasing(false);
@@ -219,7 +240,7 @@ export function AdminPanelPage() {
   const handleAddExpense = async () => {
     const cents = majorToCents(Number(expAmt));
     if (cents <= 0) {
-      setStatusMessage('Enter an expense amount greater than zero.');
+      showToast('Enter an expense amount greater than zero.', 'err');
       return;
     }
     try {
@@ -230,11 +251,12 @@ export function AdminPanelPage() {
       });
       setExpAmt('');
       setExpNote('');
-      setStatusMessage('Expense recorded.');
+      showToast('Expense recorded.', 'ok');
       await loadBootstrap();
     } catch (err) {
-      setStatusMessage(
-        err instanceof Error ? err.message : 'Could not record expense.'
+      showToast(
+        err instanceof Error ? err.message : 'Could not record expense.',
+        'err'
       );
     }
   };
@@ -247,11 +269,12 @@ export function AdminPanelPage() {
     try {
       await adminDeleteExpense(id);
       setConfirmDelExp(null);
-      setStatusMessage('Expense deleted.');
+      showToast('Expense deleted.', 'ok');
       await loadBootstrap();
     } catch (err) {
-      setStatusMessage(
-        err instanceof Error ? err.message : 'Could not delete expense.'
+      showToast(
+        err instanceof Error ? err.message : 'Could not delete expense.',
+        'err'
       );
     }
   };
@@ -383,7 +406,7 @@ export function AdminPanelPage() {
                 products={data.products}
                 settings={data.settings}
                 onRefresh={loadBootstrap}
-                onMessage={setStatusMessage}
+                onMessage={(msg) => showToast(msg, 'info')}
               />
             )}
 
@@ -393,6 +416,7 @@ export function AdminPanelPage() {
                 settings={data.settings}
                 onRefresh={loadBootstrap}
                 onMessage={setStatusMessage}
+                onToast={showToast}
               />
             )}
 
@@ -565,11 +589,39 @@ export function AdminPanelPage() {
                 secretSummary={data.secretSummary}
                 onRefresh={loadBootstrap}
                 onMessage={setStatusMessage}
+                onToast={showToast}
               />
             )}
           </main>
         ) : null}
       </div>
+
+      {/* Floating Toast Notifications */}
+      {toasts.length > 0 && (
+        <div
+          aria-live="polite"
+          className="pointer-events-none fixed right-4 bottom-5 left-4 z-50 flex flex-col items-center gap-2"
+        >
+          {toasts.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() =>
+                setToasts((prev) => prev.filter((item) => item.id !== t.id))
+              }
+              className={`pointer-events-auto max-w-[440px] cursor-pointer rounded-full border-0 px-4 py-2.5 text-sm font-semibold shadow-lg transition ${
+                t.tone === 'ok'
+                  ? 'bg-[#2E9E6B] text-white'
+                  : t.tone === 'err'
+                    ? 'bg-[#D6453D] text-white'
+                    : 'bg-[var(--ink)] text-[var(--bg)]'
+              }`}
+            >
+              {t.text}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

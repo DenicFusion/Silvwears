@@ -6,6 +6,7 @@ import {
   Route,
   Routes,
 } from 'react-router-dom';
+import { WelcomeModal } from './components/WelcomeModal';
 import { StoreProvider } from './lib/StoreContext';
 import { AdminPanelPage } from './pages/admin/AdminPanelPage';
 import {
@@ -19,6 +20,7 @@ import { StorefrontPage } from './pages/StorefrontPage';
 function StoreShell() {
   return (
     <StoreProvider>
+      <WelcomeModal />
       <Outlet />
     </StoreProvider>
   );

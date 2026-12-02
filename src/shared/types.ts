@@ -11,16 +11,25 @@ export type ExpenseCategory =
 
 export type CurrencyCode = 'NGN' | 'USD' | 'GHS' | 'KES' | 'ZAR' | 'GBP';
 
+export type ProductStatus = 'draft' | 'published';
+
+export type SizeType = 'clothing' | 'shoes' | 'none';
+
 export interface Product {
   id: string;
   name: string;
+  brand?: string;
+  slug?: string;
+  status?: ProductStatus;
   cat: Category;
   priceCents: number;
   costCents: number | null;
+  markupPercent?: number | null;
   stockQty: number | null;
   outOfStock: boolean;
   images: string[];
   description?: string;
+  sizeType?: SizeType;
   sizes?: string[];
   sortOrder: number;
   createdAt: number;
@@ -92,6 +101,14 @@ export interface BannerSlide {
   img?: string;
 }
 
+export interface WelcomeModalSettings {
+  enabled: boolean;
+  title: string;
+  message: string;
+  buttonText: string;
+  image?: string;
+}
+
 export interface StorePublicSettings {
   storeName: string;
   currency: CurrencyCode;
@@ -101,6 +118,11 @@ export interface StorePublicSettings {
   korapayMode: 'test' | 'live';
   korapayPublicKey: string;
   lowStockThreshold: number;
+  defaultMarkupPercent?: number;
+  aiTone?: string;
+  knownBrands?: string[];
+  aboutBgImage?: string;
+  welcomeModal?: WelcomeModalSettings;
   slides: BannerSlide[];
   catImages: Partial<Record<Category, string>>;
   updatedAt: number;

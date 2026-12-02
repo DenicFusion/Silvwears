@@ -28,7 +28,9 @@ export function ProductPage() {
   } = useStore();
 
   const product = useMemo(
-    () => products.find((p) => p.id === id) || null,
+    () =>
+      products.find((p) => p.id === id || (Boolean(p.slug) && p.slug === id)) ||
+      null,
     [products, id]
   );
 
@@ -268,9 +270,16 @@ export function ProductPage() {
 
               {/* Product Details */}
               <div className="rounded-[34px] border border-[var(--line)] bg-[var(--surface)] p-6 sm:p-7">
-                <span className="inline-block rounded-full border border-[var(--line)] bg-[var(--bg)] px-3 py-1 text-xs font-semibold text-[var(--muted)]">
-                  {product.cat}
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-block rounded-full border border-[var(--line)] bg-[var(--bg)] px-3 py-1 text-xs font-semibold text-[var(--muted)]">
+                    {product.cat}
+                  </span>
+                  {product.brand && (
+                    <span className="text-xs font-semibold tracking-wide text-[var(--muted)]">
+                      {product.brand}
+                    </span>
+                  )}
+                </div>
 
                 <h1 className="font-display mt-3 text-[clamp(28px,4.5vw,44px)] font-extrabold leading-[1.06]">
                   {product.name}

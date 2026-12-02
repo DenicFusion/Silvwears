@@ -1,4 +1,10 @@
-import { AlertTriangle, RefreshCw } from 'lucide-react';
+import {
+  AlertTriangle,
+  CreditCard,
+  MessageSquare,
+  RefreshCw,
+  Tag,
+} from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { HeroCarousel } from '../components/HeroCarousel';
@@ -47,7 +53,7 @@ export function StorefrontPage() {
     const list = safeProducts.filter(
       (p) =>
         (selectedCat === 'All' || p.cat === selectedCat) &&
-        p.name.toLowerCase().includes(q)
+        `${p.name} ${p.brand || ''}`.toLowerCase().includes(q)
     );
     if (sortOrder === 'lo') {
       return [...list].sort((a, b) => a.priceCents - b.priceCents);
@@ -247,62 +253,161 @@ export function StorefrontPage() {
             </div>
           )}
 
-          {/* Perks strip */}
-          <div className="mt-11 grid grid-cols-1 border-t-2 border-[var(--ink)] md:grid-cols-3 md:gap-7">
-            <div className="border-b border-[var(--line)] py-[18px] md:border-b-0">
-              <h3 className="font-display mb-1.5 text-[22px] font-extrabold">
-                For the whole family
+          {/* Perks cards */}
+          <div className="mt-10 grid grid-cols-1 gap-3.5 md:grid-cols-3">
+            <div className="rounded-[32px] border border-[var(--line)] bg-[var(--surface)] p-6">
+              <div className="mb-5 flex h-12 w-12 items-center justify-center rounded-full bg-[var(--ink)] text-[var(--bg)]">
+                <Tag size={21} strokeWidth={2.1} />
+              </div>
+              <h3 className="font-display mb-2 text-[22px] font-extrabold">
+                Style for everyone
               </h3>
-              <p className="m-0 text-[var(--muted)]">
-                Clothing for women, men and children, plus accessories to finish
-                the look.
+              <p className="m-0 text-[15px] leading-relaxed text-[var(--muted)]">
+                Women, men and kids, plus the accessories that finish the look.
               </p>
             </div>
-            <div className="border-b border-[var(--line)] py-[18px] md:border-b-0">
-              <h3 className="font-display mb-1.5 text-[22px] font-extrabold">
-                Pay online or via WhatsApp
+
+            <div className="rounded-[32px] border border-[var(--line)] bg-[var(--surface)] p-6">
+              <div className="mb-5 flex h-12 w-12 items-center justify-center rounded-full bg-[var(--ink)] text-[var(--bg)]">
+                <CreditCard size={21} strokeWidth={2.1} />
+              </div>
+              <h3 className="font-display mb-2 text-[22px] font-extrabold">
+                Pay your way
               </h3>
-              <p className="m-0 text-[var(--muted)]">
-                Check out instantly with Korapay card &amp; bank transfer, or send
-                your order straight to us on WhatsApp.
+              <p className="m-0 text-[15px] leading-relaxed text-[var(--muted)]">
+                Check out with Korapay by card or bank transfer, or send your
+                order on WhatsApp.
               </p>
             </div>
-            <div className="py-[18px]">
-              <h3 className="font-display mb-1.5 text-[22px] font-extrabold">
-                Ask about sizes and colors
+
+            <div className="rounded-[32px] border border-[var(--line)] bg-[var(--surface)] p-6">
+              <div className="mb-5 flex h-12 w-12 items-center justify-center rounded-full bg-[var(--ink)] text-[var(--bg)]">
+                <MessageSquare size={21} strokeWidth={2.1} />
+              </div>
+              <h3 className="font-display mb-2 text-[22px] font-extrabold">
+                Ask us anything
               </h3>
-              <p className="m-0 text-[var(--muted)]">
-                Every order reserves your items immediately and receives a verified
-                order number.
+              <p className="m-0 text-[15px] leading-relaxed text-[var(--muted)]">
+                Not sure about a size or color? Message us and we&rsquo;ll
+                confirm what&rsquo;s in stock.
               </p>
             </div>
           </div>
         </section>
 
-        {/* About section */}
-        <section className="sw-wrap pt-11 pb-14" id="about">
-          <div className="grid grid-cols-1 gap-7 rounded-[44px] bg-[var(--ink)] p-[clamp(26px,6vw,60px)] text-[var(--bg)] md:grid-cols-[1.2fr_1fr]">
-            <h2 className="font-display text-[clamp(30px,5vw,54px)] font-extrabold">
-              Made to be worn, not kept in a drawer.
-            </h2>
-            <div>
-              <p className="mb-3.5 opacity-90">
-                {settings.storeName} is a family-run shop for everyday clothing
-                and the accessories that finish an outfit.
-              </p>
-              <p className="mb-4 opacity-90">
-                Ask about sizes, colors or new arrivals. We reply on WhatsApp.
-              </p>
-              <a
-                href={waHref}
-                target={waDigits ? '_blank' : undefined}
-                rel={waDigits ? 'noopener noreferrer' : undefined}
-                className="inline-block rounded-full bg-[var(--bg)] px-[22px] py-[11px] font-bold text-[var(--ink)] no-underline transition hover:opacity-90"
+        {/* About & How it works section (supports optional admin background image) */}
+        <section className="sw-wrap pt-10 pb-14" id="about">
+          {(() => {
+            const aboutBg = settings.aboutBgImage?.trim() || '';
+            const hasBgImg = Boolean(aboutBg);
+            const steps = [
+              {
+                num: '1',
+                title: 'Choose your pieces',
+                body: 'Browse by category and pick your size.',
+              },
+              {
+                num: '2',
+                title: 'Pay online or on WhatsApp',
+                body: 'Card or bank transfer with Korapay, or send the order to us.',
+              },
+              {
+                num: '3',
+                title: 'Get your order number',
+                body: 'Every order is confirmed and recorded.',
+              },
+            ];
+
+            return (
+              <div
+                className={`relative overflow-hidden rounded-[40px] p-[clamp(26px,5.5vw,56px)] ${
+                  hasBgImg
+                    ? 'bg-[#0e111d] text-white'
+                    : 'bg-[var(--ink)] text-[var(--bg)]'
+                }`}
               >
-                Chat with us
-              </a>
-            </div>
-          </div>
+                {hasBgImg && (
+                  <>
+                    <img
+                      src={aboutBg}
+                      alt=""
+                      aria-hidden="true"
+                      referrerPolicy="no-referrer"
+                      className="absolute inset-0 h-full w-full object-cover"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-0 bg-gradient-to-br from-[#0b0e18]/80 via-[#0b0e18]/72 to-[#0b0e18]/88"
+                    />
+                  </>
+                )}
+
+                <div className="relative z-10 grid grid-cols-1 gap-8 md:grid-cols-[1.05fr_1fr] md:items-center md:gap-10">
+                  <div>
+                    <h2 className="font-display text-[clamp(32px,5.5vw,54px)] font-extrabold leading-[1.03] [text-wrap:balance]">
+                      Made to be worn, not kept in a drawer.
+                    </h2>
+                    <p
+                      className={`mt-4 mb-6 text-[16px] leading-relaxed ${
+                        hasBgImg ? 'text-white/90' : 'opacity-85'
+                      }`}
+                    >
+                      {settings.storeName} is an online store for everyday
+                      clothing and accessories. Pick your pieces, choose your
+                      size and order in minutes.
+                    </p>
+                    <a
+                      href={waHref}
+                      target={waDigits ? '_blank' : undefined}
+                      rel={waDigits ? 'noopener noreferrer' : undefined}
+                      className={`inline-flex items-center justify-center rounded-full px-7 py-3.5 text-[15px] font-bold no-underline transition hover:opacity-90 ${
+                        hasBgImg
+                          ? 'bg-white text-[#12151f]'
+                          : 'bg-[var(--bg)] text-[var(--ink)]'
+                      }`}
+                    >
+                      Chat with us
+                    </a>
+                  </div>
+
+                  <div className="space-y-3.5">
+                    {steps.map((step) => (
+                      <div
+                        key={step.num}
+                        className={`flex items-start gap-4 rounded-[28px] p-5 ${
+                          hasBgImg
+                            ? 'border border-white/15 bg-[#0b0e18]/55 backdrop-blur-md'
+                            : 'border border-[var(--bg)]/10 bg-[var(--bg)]/[0.05]'
+                        }`}
+                      >
+                        <span
+                          className={`font-display flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-[18px] font-extrabold ${
+                            hasBgImg
+                              ? 'bg-white text-[#12151f]'
+                              : 'bg-[var(--bg)] text-[var(--ink)]'
+                          }`}
+                        >
+                          {step.num}
+                        </span>
+                        <div className="min-w-0 pt-0.5">
+                          <h3 className="font-display text-[19px] font-extrabold leading-snug">
+                            {step.title}
+                          </h3>
+                          <p
+                            className={`mt-1 mb-0 text-[14px] leading-relaxed ${
+                              hasBgImg ? 'text-white/80' : 'opacity-75'
+                            }`}
+                          >
+                            {step.body}
+                          </p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
         </section>
       </main>
 
@@ -312,6 +417,7 @@ export function StorefrontPage() {
             © {new Date().getFullYear()} {settings.storeName}
           </span>
           <div className="flex flex-wrap items-center gap-4">
+            <span>Clothing &amp; accessories</span>
             <Link to="/privacy" className="text-inherit no-underline hover:underline">
               Privacy
             </Link>

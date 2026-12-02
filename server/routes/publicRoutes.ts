@@ -110,19 +110,24 @@ publicRouter.get('/storefront', async (_req: Request, res: Response) => {
       listProducts(),
     ]);
 
-    // Strip internal costCents from public storefront payload
-    const publicProducts = products.map((p) => ({
-      id: p.id,
-      name: p.name,
-      cat: p.cat,
-      priceCents: p.priceCents,
-      stockQty: p.stockQty,
-      outOfStock: p.outOfStock || (typeof p.stockQty === 'number' && p.stockQty <= 0),
-      images: p.images || [],
-      description: p.description || '',
-      ...(Array.isArray(p.sizes) ? { sizes: p.sizes } : {}),
-      sortOrder: p.sortOrder,
-    }));
+    // Strip internal costCents and hide draft listings from public storefront payload
+    const publicProducts = products
+      .filter((p) => p.status !== 'draft')
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        ...(p.brand ? { brand: p.brand } : {}),
+        ...(p.slug ? { slug: p.slug } : {}),
+        cat: p.cat,
+        priceCents: p.priceCents,
+        stockQty: p.stockQty,
+        outOfStock: p.outOfStock || (typeof p.stockQty === 'number' && p.stockQty <= 0),
+        images: p.images || [],
+        description: p.description || '',
+        ...(p.sizeType ? { sizeType: p.sizeType } : {}),
+        ...(Array.isArray(p.sizes) ? { sizes: p.sizes } : {}),
+        sortOrder: p.sortOrder,
+      }));
 
     res.json({ settings, products: publicProducts, dbStatus: 'connected' });
   } catch (err) {

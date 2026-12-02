@@ -1,10 +1,14 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import {
   CATEGORIES,
+  DEFAULT_AI_TONE,
   EXPENSE_CATEGORIES,
   ORDER_STATUSES,
+  slugifyProductName,
   SUPPORTED_CURRENCIES,
 } from '../../src/shared/defaults.js';
 import {
@@ -16,8 +20,10 @@ import {
   type RefundRecord,
 } from '../../src/shared/types.js';
 import { adminDb, adminStorage, firebaseStorageBucket } from '../firebaseAdmin.js';
+import { synthesizeProductFromImage } from '../gemini.js';
 import { testKorapayConnection } from '../korapay.js';
 import {
+  createRateLimiter,
   handleServerError,
   requireAdmin,
   type AdminRequest,
@@ -103,15 +109,37 @@ const httpUrlSchema = z
 
 const productSchema = z.object({
   name: z.string().trim().min(1, 'Product name is required').max(160),
+  brand: z.string().trim().max(80).optional().default(''),
+  slug: z.string().trim().max(80).optional(),
+  status: z.enum(['draft', 'published']).optional().default('published'),
   cat: z.enum(CATEGORIES as [string, ...string[]]),
   priceCents: z.number().int().min(0).max(1_000_000_000),
   costCents: z.number().int().min(0).max(1_000_000_000).nullable().optional(),
+  markupPercent: z.number().min(0).max(10000).nullable().optional(),
   stockQty: z.number().int().min(0).max(1_000_000).nullable().optional(),
   outOfStock: z.boolean().optional().default(false),
   images: z.array(httpUrlSchema).max(8).optional().default([]),
-  description: z.string().trim().max(1000).optional().default(''),
+  description: z.string().trim().max(2000).optional().default(''),
+  sizeType: z.enum(['clothing', 'shoes', 'none']).optional(),
   sizes: z.array(z.string().trim().min(1).max(32)).max(20).nullable().optional(),
 });
+
+function buildUniqueSlug(
+  rawSlug: string | undefined,
+  name: string,
+  existing: Product[],
+  selfId?: string
+): string {
+  const base = slugifyProductName(rawSlug || name) || 'product';
+  let candidate = base;
+  let counter = 2;
+  while (
+    existing.some((p) => p.slug === candidate && (!selfId || p.id !== selfId))
+  ) {
+    candidate = `${base}-${counter++}`;
+  }
+  return candidate;
+}
 
 adminRouter.post('/products', async (req: AdminRequest, res: Response) => {
   const parsed = productSchema.safeParse(req.body);
@@ -129,17 +157,25 @@ adminRouter.post('/products', async (req: AdminRequest, res: Response) => {
       Array.isArray(parsed.data.sizes) && parsed.data.sizes.length > 0
         ? Array.from(new Set(parsed.data.sizes))
         : undefined;
+    const slug = buildUniqueSlug(parsed.data.slug, parsed.data.name, existing, id);
 
     const product: Product = {
       id,
       name: parsed.data.name,
+      ...(parsed.data.brand ? { brand: parsed.data.brand } : {}),
+      slug,
+      status: parsed.data.status,
       cat: parsed.data.cat as Product['cat'],
       priceCents: parsed.data.priceCents,
       costCents: parsed.data.costCents ?? null,
+      ...(parsed.data.markupPercent !== undefined
+        ? { markupPercent: parsed.data.markupPercent }
+        : {}),
       stockQty: parsed.data.stockQty ?? null,
       outOfStock: parsed.data.outOfStock,
       images: parsed.data.images,
       description: parsed.data.description,
+      ...(parsed.data.sizeType ? { sizeType: parsed.data.sizeType } : {}),
       ...(cleanSizes ? { sizes: cleanSizes } : {}),
       sortOrder: minSort - 1,
       createdAt: now,
@@ -150,7 +186,7 @@ adminRouter.post('/products', async (req: AdminRequest, res: Response) => {
     await recordActivity(
       req.adminEmail!,
       'product.created',
-      `Added product "${product.name}" (${product.cat})`
+      `Added product "${product.name}" (${product.cat}, ${product.status || 'published'})`
     );
     res.status(201).json({ product });
   } catch (err) {
@@ -180,7 +216,7 @@ adminRouter.put('/products/:id', async (req: AdminRequest, res: Response) => {
     }
 
     const prev = snap.data() as Product;
-    const { sizes: incomingSizes, ...restData } = parsed.data;
+    const { sizes: incomingSizes, slug: incomingSlug, brand: incomingBrand, ...restData } = parsed.data;
     const updated: Product = {
       ...prev,
       ...restData,
@@ -188,6 +224,24 @@ adminRouter.put('/products/:id', async (req: AdminRequest, res: Response) => {
       id: productId,
       updatedAt: Date.now(),
     };
+
+    if (incomingBrand !== undefined) {
+      if (incomingBrand) {
+        updated.brand = incomingBrand;
+      } else {
+        delete updated.brand;
+      }
+    }
+
+    if (incomingSlug !== undefined) {
+      const existing = await listProducts();
+      updated.slug = buildUniqueSlug(
+        incomingSlug,
+        updated.name,
+        existing,
+        productId
+      );
+    }
 
     if (incomingSizes !== undefined) {
       if (Array.isArray(incomingSizes) && incomingSizes.length > 0) {
@@ -201,7 +255,7 @@ adminRouter.put('/products/:id', async (req: AdminRequest, res: Response) => {
     await recordActivity(
       req.adminEmail!,
       'product.updated',
-      `Updated "${updated.name}" (stock: ${updated.stockQty ?? 'untracked'})`
+      `Updated "${updated.name}" (${updated.status || 'published'}, stock: ${updated.stockQty ?? 'untracked'})`
     );
     res.json({ product: updated });
   } catch (err) {
@@ -613,6 +667,14 @@ const slideSchema = z.object({
   img: httpUrlSchema.optional().or(z.literal('')),
 });
 
+const welcomeModalSchema = z.object({
+  enabled: z.boolean(),
+  title: z.string().trim().max(120).optional().default(''),
+  message: z.string().trim().max(800).optional().default(''),
+  buttonText: z.string().trim().max(60).optional().default('Start shopping'),
+  image: httpUrlSchema.optional().or(z.literal('')),
+});
+
 const publicSettingsSchema = z.object({
   storeName: z.string().trim().min(1).max(80).optional(),
   currency: z.enum(SUPPORTED_CURRENCIES as [string, ...string[]]).optional(),
@@ -622,6 +684,11 @@ const publicSettingsSchema = z.object({
   korapayMode: z.enum(['test', 'live']).optional(),
   korapayPublicKey: z.string().trim().max(200).optional(),
   lowStockThreshold: z.number().int().min(0).max(500).optional(),
+  defaultMarkupPercent: z.number().min(0).max(10000).optional(),
+  aiTone: z.string().trim().max(400).optional(),
+  knownBrands: z.array(z.string().trim().min(1).max(60)).max(100).optional(),
+  aboutBgImage: httpUrlSchema.optional().or(z.literal('')),
+  welcomeModal: welcomeModalSchema.optional(),
   slides: z.array(slideSchema).min(1).max(8).optional(),
   catImages: z.record(z.string(), httpUrlSchema.or(z.literal(''))).optional(),
 });
@@ -651,6 +718,18 @@ adminRouter.put('/settings', async (req: AdminRequest, res: Response) => {
         d.whatsappNumber !== undefined
           ? sanitizeDigits(d.whatsappNumber)
           : current.whatsappNumber,
+      aboutBgImage:
+        d.aboutBgImage !== undefined ? d.aboutBgImage : current.aboutBgImage || '',
+      welcomeModal:
+        d.welcomeModal !== undefined
+          ? {
+              enabled: d.welcomeModal.enabled,
+              title: d.welcomeModal.title,
+              message: d.welcomeModal.message,
+              buttonText: d.welcomeModal.buttonText || 'Start shopping',
+              image: d.welcomeModal.image || '',
+            }
+          : current.welcomeModal,
       slides: d.slides
         ? d.slides.map((s) => ({
             c: s.c,
@@ -731,7 +810,7 @@ adminRouter.post('/settings/test-korapay', async (req: AdminRequest, res: Respon
 
 const uploadSchema = z.object({
   dataUrl: z.string().min(30).max(7_000_000),
-  folder: z.enum(['products', 'slides', 'categories']).default('products'),
+  folder: z.enum(['products', 'slides', 'categories', 'branding']).default('products'),
 });
 
 adminRouter.post('/upload', async (req: AdminRequest, res: Response) => {
@@ -812,6 +891,157 @@ adminRouter.post('/upload', async (req: AdminRequest, res: Response) => {
     handleServerError(res, err, 'Could not upload photo to Firebase Storage.');
   }
 });
+
+// ---------------- AI PRODUCT SYNTHESIS (Gemini) ----------------
+
+const synthesizeRateLimit = createRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  max: 25,
+  keyPrefix: 'ai-synthesize',
+});
+
+const synthesizeSchema = z.object({
+  image: z.string().max(6_500_000).optional(),
+  imageUrl: z.string().trim().max(1500).optional(),
+  mime: z
+    .enum(['image/jpeg', 'image/png', 'image/webp'])
+    .optional()
+    .default('image/jpeg'),
+  brands: z.array(z.string().trim().max(80)).max(100).optional(),
+  categories: z.array(z.string().trim().max(60)).max(30).optional(),
+  tone: z.string().trim().max(400).optional(),
+  currency: z.string().trim().max(12).optional(),
+});
+
+adminRouter.post(
+  '/synthesize',
+  synthesizeRateLimit,
+  async (req: AdminRequest, res: Response) => {
+    const parsed = synthesizeSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Invalid synthesis request.',
+      });
+      return;
+    }
+
+    const input = parsed.data;
+    let imageBase64 = '';
+    let mimeType: 'image/jpeg' | 'image/png' | 'image/webp' = input.mime;
+
+    try {
+      if (input.image && input.image.trim().length > 20) {
+        const raw = input.image.trim();
+        const dataUrlMatch = raw.match(
+          /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/
+        );
+        if (dataUrlMatch) {
+          mimeType = dataUrlMatch[1] as 'image/jpeg' | 'image/png' | 'image/webp';
+          imageBase64 = dataUrlMatch[2].replace(/\s+/g, '');
+        } else {
+          imageBase64 = raw.replace(/\s+/g, '');
+        }
+      } else if (input.imageUrl) {
+        const url = input.imageUrl;
+        const localAssetMatch = url.match(
+          /^\/src\/assets\/images\/([a-zA-Z0-9_\-.]+)$/
+        );
+        if (localAssetMatch) {
+          const fileName = localAssetMatch[1];
+          const candidates = [
+            path.resolve(process.cwd(), 'src/assets/images', fileName),
+            path.resolve(process.cwd(), 'dist/src/assets/images', fileName),
+          ];
+          const found = candidates.find((p) => fs.existsSync(p));
+          if (!found) {
+            res.status(400).json({ error: 'Could not locate product image on server.' });
+            return;
+          }
+          const buf = fs.readFileSync(found);
+          imageBase64 = buf.toString('base64');
+          mimeType = fileName.endsWith('.png')
+            ? 'image/png'
+            : fileName.endsWith('.webp')
+              ? 'image/webp'
+              : 'image/jpeg';
+        } else if (
+          url.startsWith('https://firebasestorage.googleapis.com/') ||
+          url.startsWith('https://storage.googleapis.com/')
+        ) {
+          const imgRes = await fetch(url);
+          if (!imgRes.ok) {
+            res.status(400).json({ error: 'Could not load stored product photo for analysis.' });
+            return;
+          }
+          const ct = (imgRes.headers.get('content-type') || '').toLowerCase();
+          if (ct.includes('png')) mimeType = 'image/png';
+          else if (ct.includes('webp')) mimeType = 'image/webp';
+          else mimeType = 'image/jpeg';
+          const buf = Buffer.from(await imgRes.arrayBuffer());
+          if (buf.length > 5 * 1024 * 1024) {
+            res.status(413).json({ error: 'Image is too large for AI analysis.' });
+            return;
+          }
+          imageBase64 = buf.toString('base64');
+        } else {
+          res.status(400).json({
+            error: 'Upload a product image first, then tap AI Synthesize.',
+          });
+          return;
+        }
+      } else {
+        res.status(400).json({
+          error: 'Upload a product image first, then tap AI Synthesize.',
+        });
+        return;
+      }
+
+      const settings = await getPublicSettings();
+      const result = await synthesizeProductFromImage({
+        imageBase64,
+        mimeType,
+        brands: input.brands ?? settings.knownBrands ?? [],
+        categories:
+          input.categories && input.categories.length > 0
+            ? input.categories
+            : CATEGORIES,
+        tone: input.tone || settings.aiTone || DEFAULT_AI_TONE,
+        currency: input.currency || settings.currency || 'NGN',
+      });
+
+      await recordActivity(
+        req.adminEmail!,
+        'product.ai_synthesized',
+        `AI synthesized listing details for "${result.name || 'product'}" (${result.category})`
+      );
+
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('GEMINI_API_KEY')) {
+        res.status(500).json({
+          error: 'GEMINI_API_KEY is not configured on the server.',
+        });
+        return;
+      }
+      if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
+        res.status(429).json({
+          error: 'Gemini quota limit reached. Please try again in a moment.',
+        });
+        return;
+      }
+      if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED')) {
+        res.status(502).json({
+          error: 'Gemini API key was rejected. Check GEMINI_API_KEY in your server environment.',
+        });
+        return;
+      }
+      res.status(502).json({
+        error: msg || 'Could not analyze the product image. Try again.',
+      });
+    }
+  }
+);
 
 // ---------------- CSV EXPORTS & JSON BACKUP ----------------
 

@@ -1,6 +1,7 @@
 import {
   buildSeedProducts,
   DEFAULT_SETTINGS,
+  DEFAULT_WELCOME_MODAL,
 } from '../src/shared/defaults.js';
 import type {
   ActivityLog,
@@ -69,6 +70,13 @@ export async function getPublicSettings(): Promise<StorePublicSettings> {
   return {
     ...DEFAULT_SETTINGS,
     ...data,
+    aboutBgImage: typeof data.aboutBgImage === 'string' ? data.aboutBgImage : '',
+    welcomeModal: {
+      ...DEFAULT_WELCOME_MODAL,
+      ...(data.welcomeModal && typeof data.welcomeModal === 'object'
+        ? data.welcomeModal
+        : {}),
+    },
     slides: Array.isArray(data.slides) && data.slides.length > 0 ? data.slides : DEFAULT_SETTINGS.slides,
     catImages: data.catImages || {},
   };

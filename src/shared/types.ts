@@ -15,6 +15,25 @@ export type ProductStatus = 'draft' | 'published';
 
 export type SizeType = 'clothing' | 'shoes' | 'none';
 
+export interface ProductImage {
+  url: string;
+  publicId?: string;
+}
+
+export type ProductImageEntry = string | ProductImage;
+
+export function getImageUrl(entry: ProductImageEntry | null | undefined): string {
+  if (!entry) return '';
+  return typeof entry === 'string' ? entry : entry.url || '';
+}
+
+export function getImagePublicId(
+  entry: ProductImageEntry | null | undefined
+): string | undefined {
+  if (!entry || typeof entry === 'string') return undefined;
+  return entry.publicId || undefined;
+}
+
 export interface Product {
   id: string;
   name: string;
@@ -27,7 +46,7 @@ export interface Product {
   markupPercent?: number | null;
   stockQty: number | null;
   outOfStock: boolean;
-  images: string[];
+  images: ProductImageEntry[];
   description?: string;
   sizeType?: SizeType;
   sizes?: string[];

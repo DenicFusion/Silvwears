@@ -1,14 +1,12 @@
 import { cert, getApp, getApps, initializeApp, type App } from 'firebase-admin/app';
 import { getAuth, type Auth } from 'firebase-admin/auth';
 import { getFirestore, type Firestore } from 'firebase-admin/firestore';
-import { getStorage, type Storage } from 'firebase-admin/storage';
 import fs from 'fs';
 import path from 'path';
 
 interface AppletFirebaseConfig {
   projectId: string;
   firestoreDatabaseId?: string;
-  storageBucket?: string;
 }
 
 function loadAppletConfig(): AppletFirebaseConfig {
@@ -44,7 +42,6 @@ function loadAppletConfig(): AppletFirebaseConfig {
   return {
     projectId: process.env.VITE_FIREBASE_PROJECT_ID || '',
     firestoreDatabaseId: process.env.FIRESTORE_DATABASE_ID || '(default)',
-    storageBucket: process.env.VITE_FIREBASE_STORAGE_BUCKET || '',
   };
 }
 
@@ -94,7 +91,6 @@ const appletConfig = loadAppletConfig();
 let cachedApp: App | null = null;
 let cachedDb: Firestore | null = null;
 let cachedAuth: Auth | null = null;
-let cachedStorage: Storage | null = null;
 let initError: Error | null = null;
 
 function ensureAdminApp(): App {
@@ -121,8 +117,6 @@ function ensureAdminApp(): App {
       cachedApp = initializeApp({
         credential: cert(parsed),
         projectId: parsed.project_id || appletConfig.projectId,
-        storageBucket:
-          appletConfig.storageBucket || `${parsed.project_id}.firebasestorage.app`,
       });
       return cachedApp;
     }
@@ -136,7 +130,6 @@ function ensureAdminApp(): App {
     // Application Default Credentials (AI Studio preview / GCP runtime)
     cachedApp = initializeApp({
       projectId: appletConfig.projectId,
-      storageBucket: appletConfig.storageBucket,
     });
     return cachedApp;
   } catch (err) {
@@ -163,12 +156,6 @@ function getAuthInstance(): Auth {
   return cachedAuth;
 }
 
-function getStorageInstance(): Storage {
-  if (cachedStorage) return cachedStorage;
-  cachedStorage = getStorage(ensureAdminApp());
-  return cachedStorage;
-}
-
 function createLazyProxy<T extends object>(getter: () => T): T {
   return new Proxy({} as T, {
     get(_target, prop) {
@@ -181,9 +168,7 @@ function createLazyProxy<T extends object>(getter: () => T): T {
 
 export const adminDb: Firestore = createLazyProxy(getDbInstance);
 export const adminAuth: Auth = createLazyProxy(getAuthInstance);
-export const adminStorage: Storage = createLazyProxy(getStorageInstance);
 export const firebaseProjectId = appletConfig.projectId;
-export const firebaseStorageBucket = appletConfig.storageBucket || '';
 
 export function getFirebaseInitError(): string | null {
   try {

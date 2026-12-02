@@ -22,8 +22,7 @@ export function createApiApp(): Express {
     })
   );
 
-  // Higher JSON limit strictly for resized image upload and AI synthesis routes
-  app.use('/api/admin/upload', express.json({ limit: '8mb' }));
+  // Higher JSON limit strictly for AI synthesis route
   app.use('/api/admin/synthesize', express.json({ limit: '8mb' }));
 
   // Standard JSON limit for all other API routes

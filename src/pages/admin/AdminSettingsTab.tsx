@@ -17,8 +17,8 @@ import {
   adminSaveKorapaySecret,
   adminSaveSettings,
   adminTestKorapayConnection,
-  adminUploadImage,
 } from '../../lib/api';
+import { uploadToCloudinary } from '../../lib/cloudinary';
 import {
   CATEGORIES,
   DEFAULT_AI_TONE,
@@ -210,14 +210,19 @@ export function AdminSettingsTab({
     if (!file) return;
     setUploadingKey(`slide-${idx}`);
     try {
-      const url = await adminUploadImage(file, 'slides');
+      const { url } = await uploadToCloudinary(file, {
+        folder: 'silvwears/products',
+      });
       const next = slides.map((s, i) => (i === idx ? { ...s, img: url } : s));
       setSlides(next);
       await adminSaveSettings({ slides: next });
-      onMessage(`Uploaded banner photo for ${slides[idx].c}.`);
+      notify(`Uploaded banner photo for ${slides[idx].c}.`, 'ok');
       await onRefresh();
     } catch (err) {
-      onMessage(err instanceof Error ? err.message : 'Banner upload failed.');
+      notify(
+        err instanceof Error ? err.message : 'Banner upload failed.',
+        'err'
+      );
     } finally {
       setUploadingKey(null);
     }
@@ -227,7 +232,9 @@ export function AdminSettingsTab({
     if (!file) return;
     setUploadingKey(`cat-${cat}`);
     try {
-      const url = await adminUploadImage(file, 'categories');
+      const { url } = await uploadToCloudinary(file, {
+        folder: 'silvwears/products',
+      });
       const next = { ...catImages, [cat]: url };
       setCatImages(next);
       await adminSaveSettings({ catImages: next });
@@ -247,7 +254,9 @@ export function AdminSettingsTab({
     if (!file) return;
     setUploadingKey('about-bg');
     try {
-      const url = await adminUploadImage(file, 'branding');
+      const { url } = await uploadToCloudinary(file, {
+        folder: 'silvwears/products',
+      });
       setAboutBgImage(url);
       await adminSaveSettings({ aboutBgImage: url });
       notify('Uploaded About section background photo.', 'ok');
@@ -280,7 +289,9 @@ export function AdminSettingsTab({
     if (!file) return;
     setUploadingKey('welcome-img');
     try {
-      const url = await adminUploadImage(file, 'branding');
+      const { url } = await uploadToCloudinary(file, {
+        folder: 'silvwears/products',
+      });
       setWelcomeImage(url);
       await adminSaveSettings({
         welcomeModal: {

@@ -18,8 +18,8 @@ import {
   adminDeleteProduct,
   adminSynthesizeProduct,
   adminUpdateProduct,
-  adminUploadImageWithDataUrl,
 } from '../../lib/api';
+import { uploadToCloudinary } from '../../lib/cloudinary';
 import {
   CATEGORIES,
   DEFAULT_AI_TONE,
@@ -30,9 +30,11 @@ import {
 import {
   centsToMajor,
   formatMoney,
+  getImageUrl,
   majorToCents,
   type Category,
   type Product,
+  type ProductImageEntry,
   type ProductStatus,
   type SizeType,
   type StorePublicSettings,
@@ -64,7 +66,7 @@ interface EditorDraft {
   sizeType: SizeType;
   sizesText: string;
   outOfStock: boolean;
-  images: string[];
+  images: ProductImageEntry[];
 }
 
 function parseSizesInput(raw: string): string[] {
@@ -279,21 +281,29 @@ export function AdminProductsTab({
 
     setUploadProgress(`Uploading 1/${batch.length}…`);
     try {
-      const uploadedUrls: string[] = [];
+      const uploadedEntries: ProductImageEntry[] = [];
       for (let i = 0; i < batch.length; i++) {
+        let previewDataUrl = '';
         setUploadProgress(`Uploading ${i + 1}/${batch.length}…`);
-        const { url, dataUrl } = await adminUploadImageWithDataUrl(
-          batch[i],
-          'products'
-        );
-        dataUrlCacheRef.current.set(url, dataUrl);
-        uploadedUrls.push(url);
+        const { url, publicId } = await uploadToCloudinary(batch[i], {
+          folder: 'silvwears/products',
+          onPreviewReady: (dataUrl) => {
+            previewDataUrl = dataUrl;
+          },
+          onProgress: (pct) => {
+            setUploadProgress(`Uploading ${i + 1}/${batch.length} (${pct}%)…`);
+          },
+        });
+        if (previewDataUrl) {
+          dataUrlCacheRef.current.set(url, previewDataUrl);
+        }
+        uploadedEntries.push({ url, publicId });
       }
       setDraft((prev) =>
-        prev ? { ...prev, images: [...prev.images, ...uploadedUrls] } : prev
+        prev ? { ...prev, images: [...prev.images, ...uploadedEntries] } : prev
       );
       notify(
-        `Uploaded ${uploadedUrls.length} photo${uploadedUrls.length === 1 ? '' : 's'}.`,
+        `Uploaded ${uploadedEntries.length} photo${uploadedEntries.length === 1 ? '' : 's'}.`,
         'ok'
       );
     } catch (err) {
@@ -326,18 +336,18 @@ export function AdminProductsTab({
 
   const handleSynthesize = async () => {
     if (!draft) return;
-    const mainPhoto = draft.images[0];
-    if (!mainPhoto) {
+    const mainPhotoUrl = getImageUrl(draft.images[0]);
+    if (!mainPhotoUrl) {
       notify('Upload a main photo first.', 'err');
       return;
     }
 
     setSynthesizing(true);
     try {
-      const cachedDataUrl = dataUrlCacheRef.current.get(mainPhoto);
+      const cachedDataUrl = dataUrlCacheRef.current.get(mainPhotoUrl);
       const result = await adminSynthesizeProduct({
         image: cachedDataUrl,
-        imageUrl: cachedDataUrl ? undefined : mainPhoto,
+        imageUrl: cachedDataUrl ? undefined : mainPhotoUrl,
         brands: knownBrands,
         categories: CATEGORIES,
         tone: settings.aiTone || DEFAULT_AI_TONE,
@@ -592,18 +602,20 @@ export function AdminProductsTab({
                 No photo
               </span>
             ) : (
-              draft.images.map((src, idx) => (
-                <div
-                  key={`${src}-${idx}`}
-                  className="relative flex flex-col items-center gap-1"
-                >
-                  <div className="relative h-20 w-20">
-                    <img
-                      src={src}
-                      alt=""
-                      referrerPolicy="no-referrer"
-                      className="h-20 w-20 rounded-2xl border border-[var(--line)] object-cover"
-                    />
+              draft.images.map((entry, idx) => {
+                const src = getImageUrl(entry);
+                return (
+                  <div
+                    key={`${src}-${idx}`}
+                    className="relative flex flex-col items-center gap-1"
+                  >
+                    <div className="relative h-20 w-20">
+                      <img
+                        src={src}
+                        alt=""
+                        referrerPolicy="no-referrer"
+                        className="h-20 w-20 rounded-2xl border border-[var(--line)] object-cover"
+                      />
                     {idx === 0 && (
                       <span className="absolute bottom-1 left-1 rounded-full bg-[#12151F]/80 px-1.5 py-0.5 text-[9px] font-bold text-white">
                         Main
@@ -641,7 +653,8 @@ export function AdminProductsTab({
                     </div>
                   )}
                 </div>
-              ))
+                );
+              })
             )}
 
             {draft.images.length < 8 && (
@@ -964,7 +977,7 @@ export function AdminProductsTab({
       ) : (
         <div className="space-y-2">
           {filteredProducts.map((p) => {
-            const thumb = p.images?.[0];
+            const thumb = getImageUrl(p.images?.[0]);
             const isDraft = p.status === 'draft';
             return (
               <div

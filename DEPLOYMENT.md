@@ -2,15 +2,14 @@
 
 ## 1. AI Studio Preview Setup (Your Owned Firebase Project: `desl-store`)
 
-Because server-side Firestore and Storage operations run via `firebase-admin` using Application Default Credentials in AI Studio preview:
+Because server-side Firestore operations run via `firebase-admin` using Application Default Credentials in AI Studio preview:
 
 1. **Grant IAM Role to the Preview Service Account**:
    - Open [Google Cloud Console → IAM](https://console.cloud.google.com/iam-admin/iam?project=desl-store).
    - Click **Grant Access** and add principal:
      `ais-sandbox@ais-europe-west1-267b82424c7c4.iam.gserviceaccount.com`
-   - Assign **only** the required least-privilege roles:
+   - Assign **only** the required least-privilege role:
      - `Cloud Datastore User` (`roles/datastore.user`) — required for server-side Firestore reads/writes.
-     - `Storage Object Admin` (`roles/storage.objectAdmin`) — required for product/banner photo uploads to Firebase Storage.
    - *(Note: This service account is shared by your AI Studio preview apps and covers preview only. You can revoke it in IAM at any time.)*
 2. **Enable Email/Password Auth & Create the Admin User**:
    - Open [Firebase Console → Authentication → Sign-in method](https://console.firebase.google.com/project/desl-store/authentication/providers).
@@ -18,8 +17,8 @@ Because server-side Firestore and Storage operations run via `firebase-admin` us
    - Go to **Authentication → Users** → **Add user**:
      - Email: `admin@silvwears.com`
      - Password: set your chosen admin password (e.g., `Admin@123`, and change it to a strong passphrase before going live).
-3. **Enable Firebase Storage**:
-   - Open **Firebase Console → Storage** and click **Get started** if not already initialized.
+3. **Configure Cloudinary Unsigned Uploads**:
+   - Set `VITE_CLOUDINARY_CLOUD_NAME` and `VITE_CLOUDINARY_UPLOAD_PRESET` in `.env` / Vercel Environment Variables (configure an unsigned upload preset in Cloudinary restricted to image formats, max file size, and folder `silvwears/products`).
 4. **Configure Secrets in AI Studio**:
    - Set `ENCRYPTION_KEY` (generate 64 hex chars via `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`)
    - Set `ADMIN_EMAILS="admin@silvwears.com,samdenic01@gmail.com"`
@@ -35,9 +34,11 @@ Because server-side Firestore and Storage operations run via `firebase-admin` us
    - In Firebase Console (`desl-store`) → **Authentication → Settings → Authorized domains**, add your Vercel domain (e.g., `silvwears.vercel.app`) so `/admin` sign-in works on Vercel.
    - Deploy `firestore.rules` (already denies all direct client access) via `firebase deploy --only firestore:rules`.
 2. **Vercel Environment Variables** (Vercel Project → **Settings → Environment Variables**, then **Redeploy**):
-   - **Required (1 variable only)**:
+   - **Required**:
      - `FIREBASE_SERVICE_ACCOUNT`: single-line JSON string (or base64-encoded JSON) of the downloaded Firebase service account key.
-   - **Everything else is configured automatically** (Firebase Web config & database ID are bundled from `firebase-applet-config.json`, `ADMIN_EMAILS` defaults to `admin@silvwears.com,samdenic01@gmail.com`, `SITE_URL` auto-detects your Vercel domain, and the Korapay vault key is automatically derived from `FIREBASE_SERVICE_ACCOUNT`). Optional overrides: `ENCRYPTION_KEY`, `ADMIN_EMAILS`, `SITE_URL`, `CRON_SECRET`.
+     - `VITE_CLOUDINARY_CLOUD_NAME`: your Cloudinary cloud name.
+     - `VITE_CLOUDINARY_UPLOAD_PRESET`: your unsigned Cloudinary upload preset name.
+   - **Everything else is configured automatically** (Firebase Web config & database ID are bundled from `firebase-applet-config.json`, `ADMIN_EMAILS` defaults to `admin@silvwears.com,samdenic01@gmail.com`, `SITE_URL` auto-detects your Vercel domain, and the Korapay vault key is automatically derived from `FIREBASE_SERVICE_ACCOUNT`). Optional overrides: `ENCRYPTION_KEY`, `ADMIN_EMAILS`, `SITE_URL`, `CRON_SECRET`, `GEMINI_API_KEY`.
 3. **Deploy**:
    - **Vercel**: Push/sync to GitHub — Vercel automatically reads `vercel.json` (`npm run build` → `dist/` + `api/index.ts` serverless API).
    - **Cloud Run / Node host**: Build with `npm run build` and start with `npm run start` (`tsx server.ts`).

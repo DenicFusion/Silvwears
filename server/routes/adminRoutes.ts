@@ -19,7 +19,7 @@ import {
   type Product,
   type RefundRecord,
 } from '../../src/shared/types.js';
-import { adminDb, adminStorage, firebaseStorageBucket } from '../firebaseAdmin.js';
+import { adminDb } from '../firebaseAdmin.js';
 import { synthesizeProductFromImage } from '../gemini.js';
 import { testKorapayConnection } from '../korapay.js';
 import {
@@ -107,6 +107,14 @@ const httpUrlSchema = z
     'Only http://, https://, or built-in asset image paths are allowed'
   );
 
+const productImageSchema = z.union([
+  httpUrlSchema,
+  z.object({
+    url: httpUrlSchema,
+    publicId: z.string().trim().max(300).optional(),
+  }),
+]);
+
 const productSchema = z.object({
   name: z.string().trim().min(1, 'Product name is required').max(160),
   brand: z.string().trim().max(80).optional().default(''),
@@ -118,7 +126,7 @@ const productSchema = z.object({
   markupPercent: z.number().min(0).max(10000).nullable().optional(),
   stockQty: z.number().int().min(0).max(1_000_000).nullable().optional(),
   outOfStock: z.boolean().optional().default(false),
-  images: z.array(httpUrlSchema).max(8).optional().default([]),
+  images: z.array(productImageSchema).max(8).optional().default([]),
   description: z.string().trim().max(2000).optional().default(''),
   sizeType: z.enum(['clothing', 'shoes', 'none']).optional(),
   sizes: z.array(z.string().trim().min(1).max(32)).max(20).nullable().optional(),
@@ -806,91 +814,7 @@ adminRouter.post('/settings/test-korapay', async (req: AdminRequest, res: Respon
   }
 });
 
-// ---------------- IMAGE UPLOAD (Firebase Storage) ----------------
-
-const uploadSchema = z.object({
-  dataUrl: z.string().min(30).max(7_000_000),
-  folder: z.enum(['products', 'slides', 'categories', 'branding']).default('products'),
-});
-
-adminRouter.post('/upload', async (req: AdminRequest, res: Response) => {
-  const parsed = uploadSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid image payload.' });
-    return;
-  }
-
-  const match = parsed.data.dataUrl.match(
-    /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/
-  );
-  if (!match) {
-    res.status(400).json({ error: 'Only JPEG, PNG, and WebP images are supported.' });
-    return;
-  }
-
-  const mimeType = match[1];
-  const buffer = Buffer.from(match[2], 'base64');
-  if (buffer.length > 4 * 1024 * 1024) {
-    res.status(413).json({ error: 'Image is too large (max 4 MB after resizing).' });
-    return;
-  }
-
-  // Verify file magic bytes
-  const isJpeg = buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
-  const isPng =
-    buffer[0] === 0x89 &&
-    buffer[1] === 0x50 &&
-    buffer[2] === 0x4e &&
-    buffer[3] === 0x47;
-  const isWebp =
-    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
-    buffer.subarray(8, 12).toString('ascii') === 'WEBP';
-
-  if (
-    (mimeType === 'image/jpeg' && !isJpeg) ||
-    (mimeType === 'image/png' && !isPng) ||
-    (mimeType === 'image/webp' && !isWebp)
-  ) {
-    res.status(400).json({ error: 'Image file signature does not match declared type.' });
-    return;
-  }
-
-  const ext = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
-  const filePath = `${parsed.data.folder}/${Date.now()}-${crypto.randomBytes(6).toString('hex')}.${ext}`;
-  const downloadToken = crypto.randomUUID();
-
-  try {
-    const bucket = firebaseStorageBucket
-      ? adminStorage.bucket(firebaseStorageBucket)
-      : adminStorage.bucket();
-
-    const file = bucket.file(filePath);
-    await file.save(buffer, {
-      resumable: false,
-      metadata: {
-        contentType: mimeType,
-        cacheControl: 'public, max-age=31536000, immutable',
-        metadata: {
-          firebaseStorageDownloadTokens: downloadToken,
-        },
-      },
-    });
-
-    const encodedPath = encodeURIComponent(filePath);
-    const url = `https://firebasestorage.googleapis.com/v0/b/${bucket.name}/o/${encodedPath}?alt=media&token=${downloadToken}`;
-    res.status(201).json({ url });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : '';
-    if (msg.includes('does not exist') || msg.includes('PERMISSION_DENIED') || msg.includes('403')) {
-      res.status(500).json({
-        error:
-          'Firebase Storage upload requires Storage to be enabled in Firebase Console and roles/storage.objectAdmin on the preview service account.',
-      });
-      return;
-    }
-    handleServerError(res, err, 'Could not upload photo to Firebase Storage.');
-  }
-});
+// (Image uploads are handled client-side directly to Cloudinary.)
 
 // ---------------- AI PRODUCT SYNTHESIS (Gemini) ----------------
 
@@ -965,6 +889,7 @@ adminRouter.post(
               ? 'image/webp'
               : 'image/jpeg';
         } else if (
+          url.startsWith('https://res.cloudinary.com/') ||
           url.startsWith('https://firebasestorage.googleapis.com/') ||
           url.startsWith('https://storage.googleapis.com/')
         ) {

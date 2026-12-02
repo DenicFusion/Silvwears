@@ -8,6 +8,7 @@ import {
 } from '../../src/shared/defaults.js';
 import {
   formatMoney,
+  getImageUrl,
   sanitizeDigits,
   type Order,
   type OrderItem,
@@ -122,7 +123,7 @@ publicRouter.get('/storefront', async (_req: Request, res: Response) => {
         priceCents: p.priceCents,
         stockQty: p.stockQty,
         outOfStock: p.outOfStock || (typeof p.stockQty === 'number' && p.stockQty <= 0),
-        images: p.images || [],
+        images: (p.images || []).map(getImageUrl).filter(Boolean),
         description: p.description || '',
         ...(p.sizeType ? { sizeType: p.sizeType } : {}),
         ...(Array.isArray(p.sizes) ? { sizes: p.sizes } : {}),
@@ -139,7 +140,7 @@ publicRouter.get('/storefront', async (_req: Request, res: Response) => {
         priceCents: p.priceCents,
         stockQty: p.stockQty,
         outOfStock: p.outOfStock,
-        images: p.images,
+        images: (p.images || []).map(getImageUrl).filter(Boolean),
         description: p.description || '',
         sortOrder: p.sortOrder,
       }));
@@ -160,7 +161,7 @@ publicRouter.get('/storefront', async (_req: Request, res: Response) => {
         priceCents: p.priceCents,
         stockQty: p.stockQty,
         outOfStock: p.outOfStock,
-        images: p.images,
+        images: (p.images || []).map(getImageUrl).filter(Boolean),
         description: p.description || '',
         sortOrder: p.sortOrder,
       }));

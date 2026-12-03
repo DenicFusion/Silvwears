@@ -137,11 +137,11 @@ export function ProductPage() {
         onToggleSeasonal={setSeasonalEnabled}
       />
 
-      <main className="sw-wrap pt-5 pb-14">
+      <main className="sw-wrap pt-6 pb-14">
         <div className="mb-5">
           <Link
             to="/#shop"
-            className="inline-flex items-center gap-1.5 text-[14px] font-medium text-[var(--muted)] no-underline transition hover:text-[var(--ink)]"
+            className="inline-flex items-center gap-2 rounded-full border border-[var(--line)] bg-[var(--surface)] px-4 py-2 text-[14px] font-bold text-[var(--ink)] no-underline transition hover:border-[var(--ink)]"
           >
             <ArrowLeft size={16} />
             <span>Back to shop</span>

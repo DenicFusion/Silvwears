@@ -60,69 +60,71 @@ export function StoreHeader({
   }, [menuOpen]);
 
   return (
-    <header className="sw-header">
-      <div className="sw-pill-bar">
-        <Link
-          to="/"
-          className="sw-logo"
-          aria-label={`${storeName} home`}
-        >
-          <BrandMark
-            seasonalTheme={seasonalEnabled ? seasonalTheme : 'off'}
-            decorHeaderFooter={decorHeaderFooter}
-          />
-          <span>
-            {firstWord}
-            <span className="sw-logo-accent">{restWords}</span>
-          </span>
-        </Link>
-
-        <nav className="flex items-center gap-2" aria-label="Primary">
-          {showNavLinks && (
-            <>
-              <Link
-                to="/#shop"
-                className="mr-1.5 hidden text-[15px] font-medium text-inherit no-underline hover:opacity-75 sm:inline"
-              >
-                Shop
-              </Link>
-              <Link
-                to="/#about"
-                className="mr-1.5 hidden text-[15px] font-medium text-inherit no-underline hover:opacity-75 sm:inline"
-              >
-                About
-              </Link>
-            </>
-          )}
-
-          <button
-            type="button"
-            onClick={onOpenCart}
-            aria-label={`Open cart, ${cartCount} items`}
-            className="sw-ib"
+    <>
+      <header className="sw-header">
+        <div className="sw-pill-bar">
+          <Link
+            to="/"
+            className="sw-logo"
+            aria-label={`${storeName} home`}
           >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M5 8h14l-1 12H6z" />
-              <path d="M9 8V6a3 3 0 0 1 6 0v2" />
-            </svg>
-            <b>{cartCount}</b>
-          </button>
+            <BrandMark
+              seasonalTheme={seasonalEnabled ? seasonalTheme : 'off'}
+              decorHeaderFooter={decorHeaderFooter}
+            />
+            <span>
+              {firstWord}
+              <span className="sw-logo-accent">{restWords}</span>
+            </span>
+          </Link>
 
-          <button
-            type="button"
-            onClick={() => setMenuOpen(true)}
-            aria-label="Open menu"
-            aria-expanded={menuOpen}
-            className="sw-ib"
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M4 7h16M4 12h16M4 17h16" />
-            </svg>
-          </button>
-        </nav>
-      </div>
+          <nav className="flex items-center gap-2" aria-label="Primary">
+            {showNavLinks && (
+              <>
+                <Link
+                  to="/#shop"
+                  className="mr-1.5 hidden text-[15px] font-medium text-inherit no-underline hover:opacity-75 sm:inline"
+                >
+                  Shop
+                </Link>
+                <Link
+                  to="/#about"
+                  className="mr-1.5 hidden text-[15px] font-medium text-inherit no-underline hover:opacity-75 sm:inline"
+                >
+                  About
+                </Link>
+              </>
+            )}
 
-      {/* Left Slide-in Navigation Drawer */}
+            <button
+              type="button"
+              onClick={onOpenCart}
+              aria-label={`Open cart, ${cartCount} items`}
+              className="sw-ib"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M5 8h14l-1 12H6z" />
+                <path d="M9 8V6a3 3 0 0 1 6 0v2" />
+              </svg>
+              <b>{cartCount}</b>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMenuOpen(true)}
+              aria-label="Open menu"
+              aria-expanded={menuOpen}
+              className="sw-ib"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4 7h16M4 12h16M4 17h16" />
+              </svg>
+            </button>
+          </nav>
+        </div>
+      </header>
+
+      {/* Left Slide-in Navigation Drawer (root stacking context above sticky header & page content) */}
       <div
         className={`sw-mscrim ${menuOpen ? 'open' : ''}`}
         onClick={() => setMenuOpen(false)}
@@ -223,6 +225,6 @@ export function StoreHeader({
 
         <SocialIconsRow whatsappNumber={whatsappNumber} social={social} />
       </aside>
-    </header>
+    </>
   );
 }

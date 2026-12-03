@@ -88,17 +88,17 @@ export function HeroCarousel({
           )}
         </div>
 
-        <div className="sw-wrap relative z-10 w-full pt-[56px] pb-[88px]">
-          <HeadingTag className="font-display max-w-[12ch] text-[clamp(44px,9vw,104px)] font-extrabold leading-none tracking-[-0.025em] text-white">
+        <div className="sw-wrap relative z-[1] w-full px-14 pt-10 pb-16 sm:px-20">
+          <HeadingTag className="font-display max-w-[12ch] text-[clamp(36px,8.5vw,96px)] font-extrabold leading-none tracking-[-0.025em] text-white">
             {active.t}
           </HeadingTag>
-          <p className="mt-3.5 max-w-[38ch] text-[18px] text-[#DADCEB]">
+          <p className="mt-3.5 max-w-[38ch] text-[17px] text-[#DADCEB] sm:text-[18px]">
             {active.d}
           </p>
           <button
             type="button"
             onClick={() => onSelectCategory(ctaDestination)}
-            className="sw-banner-cta mt-[18px] cursor-pointer rounded-full border-0 bg-[#E0B84A] px-[22px] py-[11px] text-[15px] font-bold text-[#1B1405] transition hover:brightness-95"
+            className="sw-banner-cta mt-[18px] inline-flex cursor-pointer items-center justify-center rounded-full border-0 bg-[#E0B84A] px-[22px] py-[11px] text-[15px] font-bold text-[#1B1405] transition hover:brightness-95"
           >
             {ctaLabel}
           </button>
@@ -111,7 +111,7 @@ export function HeroCarousel({
             type="button"
             onClick={() => go(safeIndex - 1)}
             aria-label="Previous slide"
-            className="absolute top-[42%] left-3 z-20 flex h-11 w-11 cursor-pointer items-center justify-center rounded-full border border-white/40 bg-[#0E0B1C]/50 text-[26px] leading-none text-white transition hover:bg-[#0E0B1C]/80"
+            className="absolute top-1/2 left-2.5 z-[2] flex h-9 w-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-white/40 bg-[#0E0B1C]/50 text-[22px] leading-none text-white transition hover:bg-[#0E0B1C]/80 sm:left-4 sm:h-11 sm:w-11 sm:text-[26px]"
           >
             ‹
           </button>
@@ -119,11 +119,11 @@ export function HeroCarousel({
             type="button"
             onClick={() => go(safeIndex + 1)}
             aria-label="Next slide"
-            className="absolute top-[42%] right-3 z-20 flex h-11 w-11 cursor-pointer items-center justify-center rounded-full border border-white/40 bg-[#0E0B1C]/50 text-[26px] leading-none text-white transition hover:bg-[#0E0B1C]/80"
+            className="absolute top-1/2 right-2.5 z-[2] flex h-9 w-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-white/40 bg-[#0E0B1C]/50 text-[22px] leading-none text-white transition hover:bg-[#0E0B1C]/80 sm:right-4 sm:h-11 sm:w-11 sm:text-[26px]"
           >
             ›
           </button>
-          <div className="absolute right-0 bottom-[18px] left-0 z-20 flex justify-center gap-2">
+          <div className="absolute right-0 bottom-[18px] left-0 z-[2] flex justify-center gap-2">
             {combinedSlides.map((s, i) => {
               const isCurrent = i === safeIndex;
               return (

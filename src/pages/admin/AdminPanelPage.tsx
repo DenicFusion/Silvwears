@@ -77,7 +77,7 @@ export function AdminPanelPage() {
   const [loadingData, setLoadingData] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string>(
-    'All changes save live to Firestore and are logged automatically.'
+    'Orders, stock and expenses save live to Firestore and are logged automatically.'
   );
   const [toasts, setToasts] = useState<AdminToast[]>([]);
   const [releasing, setReleasing] = useState(false);
@@ -89,7 +89,7 @@ export function AdminPanelPage() {
       setToasts((prev) => [...prev.slice(-2), { id, text, tone }]);
       window.setTimeout(() => {
         setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, 4200);
+      }, 4500);
     },
     []
   );
@@ -103,7 +103,6 @@ export function AdminPanelPage() {
 
   const activeTab = tabFromSlug(section);
 
-  // Set noindex meta tag whenever inside /admin*
   useEffect(() => {
     const prevRobots = document.querySelector('meta[name="robots"]');
     const meta = prevRobots || document.createElement('meta');
@@ -113,7 +112,7 @@ export function AdminPanelPage() {
       document.head.appendChild(meta);
     }
     const prevTitle = document.title;
-    document.title = `Admin — Silv Wears`;
+    document.title = 'Silv Wears Admin';
     return () => {
       document.title = prevTitle;
       if (!prevRobots) {
@@ -195,7 +194,8 @@ export function AdminPanelPage() {
       .slice()
       .reverse()
       .forEach((o) => {
-        const key = o.customerEmail || sanitizeDigits(o.customerPhone) || o.customerName;
+        const key =
+          o.customerEmail || sanitizeDigits(o.customerPhone) || o.customerName;
         const curr = map.get(key) || {
           name: o.customerName,
           phone: o.customerPhone,
@@ -240,7 +240,7 @@ export function AdminPanelPage() {
   const handleAddExpense = async () => {
     const cents = majorToCents(Number(expAmt));
     if (cents <= 0) {
-      showToast('Enter an expense amount greater than zero.', 'err');
+      showToast('Enter an amount.', 'err');
       return;
     }
     try {
@@ -298,97 +298,101 @@ export function AdminPanelPage() {
     return <AdminLoginView externalError={authError} />;
   }
 
+  const isDarkEffective =
+    theme === 'dark' ||
+    (theme === 'system' &&
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches);
+
   return (
-    <div className="min-h-screen px-4 pt-3.5 pb-12">
-      <div className="mx-auto max-w-[780px]">
-        {/* Sticky Admin Top Bar */}
-        <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2.5 bg-[var(--bg)] py-2.5">
-          <div>
-            <h1 className="font-display text-[30px] font-extrabold">Admin</h1>
-            <p className="text-xs text-[var(--muted)]">{authorizedEmail}</p>
-          </div>
+    <div className="sw-adm">
+      {/* Compact Sticky Surface Top Bar */}
+      <header className="sw-admbar">
+        <div className="flex min-w-0 items-baseline gap-2.5">
+          <h1>Silv Wears Admin</h1>
+          <span className="hidden truncate text-xs text-[var(--muted)] sm:inline">
+            {authorizedEmail}
+          </span>
+        </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={toggleTheme}
-              aria-label="Toggle color mode"
-              className="sw-btn-outline flex h-9 w-9 items-center justify-center p-0"
-            >
-              {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
-            </button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-label="Toggle color mode"
+            className="sw-admx px-2!"
+          >
+            {isDarkEffective ? <Sun size={14} /> : <Moon size={14} />}
+          </button>
 
-            <button
-              type="button"
-              onClick={loadBootstrap}
-              disabled={loadingData}
-              className="sw-btn-outline inline-flex items-center gap-1.5 text-xs"
-            >
-              <RefreshCw size={14} className={loadingData ? 'animate-spin' : ''} />
-              <span>Refresh</span>
-            </button>
+          <button
+            type="button"
+            onClick={loadBootstrap}
+            disabled={loadingData}
+            className="sw-admx"
+          >
+            <RefreshCw size={13} className={loadingData ? 'animate-spin' : ''} />
+            <span className="hidden sm:inline">Refresh</span>
+          </button>
 
-            <Link
-              to="/"
-              className="sw-btn-outline inline-flex items-center gap-1.5 text-xs no-underline"
-            >
-              <span>Storefront</span>
-              <ExternalLink size={13} />
-            </Link>
+          <Link to="/" className="sw-admx">
+            <span>Storefront</span>
+            <ExternalLink size={12} />
+          </Link>
 
-            <button
-              type="button"
-              onClick={handleSignOut}
-              className="sw-btn-primary inline-flex items-center gap-1.5 text-xs"
-            >
-              <LogOut size={14} />
-              <span>Sign out</span>
-            </button>
-          </div>
-        </header>
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className="sw-admp"
+          >
+            <LogOut size={13} />
+            <span className="hidden sm:inline">Sign out</span>
+          </button>
+        </div>
+      </header>
 
-        {/* Pill Tabs */}
-        <nav
-          aria-label="Admin sections"
-          className="mb-3 flex gap-1.5 overflow-x-auto pb-1"
-        >
-          {ADMIN_TABS.map((t) => (
-            <button
-              key={t}
-              type="button"
-              aria-pressed={activeTab === t}
-              onClick={() => navigate(`/admin/${t.toLowerCase()}`)}
-              className="sw-chip"
-            >
-              {t}
-            </button>
-          ))}
-        </nav>
+      {/* Flush Underline Tab Strip */}
+      <nav aria-label="Admin sections" className="sw-atabs">
+        {ADMIN_TABS.map((t) => (
+          <button
+            key={t}
+            type="button"
+            aria-pressed={activeTab === t}
+            onClick={() => navigate(`/admin/${t.toLowerCase()}`)}
+            className="sw-achip"
+          >
+            {t}
+          </button>
+        ))}
+      </nav>
 
-        <p role="status" className="mb-4 text-sm text-[var(--muted)]">
-          {statusMessage}
-        </p>
+      <p role="status" className="sw-admmsg">
+        {statusMessage}
+      </p>
 
+      <main className="sw-admbody">
         {loadError && (
           <div
             role="alert"
-            className="mb-4 flex items-start gap-3 rounded-3xl border border-[#D6453D]/40 bg-[var(--surface)] p-4 text-sm"
+            className="sw-arow border-[#D6453D]/40! text-sm"
           >
-            <AlertTriangle size={20} className="mt-0.5 shrink-0 text-[#D6453D]" />
-            <div className="space-y-1">
-              <p className="font-bold text-[#D6453D]">Could not load Firestore data</p>
-              <p className="text-[var(--muted)]">{loadError}</p>
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle size={18} className="mt-0.5 shrink-0 text-[#D6453D]" />
+              <div className="space-y-1">
+                <b className="text-[#D6453D]">Could not load Firestore data</b>
+                <p className="m-0 text-xs text-[var(--muted)]">{loadError}</p>
+              </div>
             </div>
           </div>
         )}
 
         {!data && loadingData ? (
           <div className="flex items-center justify-center gap-2 py-16 text-[var(--muted)]">
-            <Loader2 size={20} className="animate-spin" />
+            <Loader2 size={18} className="animate-spin" />
             <span>Loading store data…</span>
           </div>
         ) : data ? (
-          <main>
+          <>
             {activeTab === 'Dashboard' && (
               <AdminDashboardTab
                 orders={data.orders}
@@ -421,18 +425,18 @@ export function AdminPanelPage() {
             )}
 
             {activeTab === 'Customers' && (
-              <div className="space-y-3">
+              <div>
                 <input
                   type="search"
                   value={customerSearch}
                   onChange={(e) => setCustomerSearch(e.target.value)}
-                  placeholder="Search customers by name, email, or phone"
-                  className="sw-admin-input"
+                  placeholder="Search customers"
+                  className="sw-si mb-2.5"
                 />
 
                 {customers.length === 0 ? (
-                  <p className="py-4 text-sm text-[var(--muted)]">
-                    Customers appear automatically from non-cancelled orders.
+                  <p className="sw-admmsg px-0!">
+                    Customers are added automatically when you log an order.
                   </p>
                 ) : (
                   customers.map((c) => {
@@ -440,7 +444,7 @@ export function AdminPanelPage() {
                     return (
                       <div
                         key={`${c.email}-${c.phone}-${c.name}`}
-                        className="sw-card-surface space-y-1.5 p-4"
+                        className="sw-arow"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <b>{c.name}</b>
@@ -453,14 +457,16 @@ export function AdminPanelPage() {
                           {new Date(c.lastTs).toLocaleDateString()}
                         </div>
                         {waDigits && (
-                          <a
-                            href={`https://wa.me/${waDigits}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="sw-btn-outline mt-1 inline-block text-xs no-underline"
-                          >
-                            Message on WhatsApp
-                          </a>
+                          <div>
+                            <a
+                              href={`https://wa.me/${waDigits}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="sw-admx"
+                            >
+                              Message on WhatsApp
+                            </a>
+                          </div>
                         )}
                       </div>
                     );
@@ -470,15 +476,14 @@ export function AdminPanelPage() {
             )}
 
             {activeTab === 'Expenses' && (
-              <div className="space-y-4">
-                <div className="sw-card-surface space-y-3 p-4">
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <label className="block text-[13px] text-[var(--muted)]">
+              <div>
+                <div className="sw-arow">
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <label className="sw-f">
                       Category
                       <select
                         value={expCat}
                         onChange={(e) => setExpCat(e.target.value as ExpenseCategory)}
-                        className="sw-admin-input mt-1"
                       >
                         {EXPENSE_CATEGORIES.map((c) => (
                           <option key={c} value={c}>
@@ -487,7 +492,7 @@ export function AdminPanelPage() {
                         ))}
                       </select>
                     </label>
-                    <label className="block text-[13px] text-[var(--muted)]">
+                    <label className="sw-f">
                       Amount ({data.settings.currency})
                       <input
                         type="number"
@@ -495,31 +500,29 @@ export function AdminPanelPage() {
                         step="0.01"
                         value={expAmt}
                         onChange={(e) => setExpAmt(e.target.value)}
-                        className="sw-admin-input mt-1"
                       />
                     </label>
                   </div>
 
-                  <label className="block text-[13px] text-[var(--muted)]">
+                  <label className="sw-f">
                     Note
                     <input
                       value={expNote}
                       onChange={(e) => setExpNote(e.target.value)}
                       placeholder="Supplier invoice, packaging, rider fee..."
-                      className="sw-admin-input mt-1"
                     />
                   </label>
 
                   <button
                     type="button"
                     onClick={handleAddExpense}
-                    className="sw-btn-primary w-full py-2.5"
+                    className="sw-admp w-full"
                   >
                     Record expense
                   </button>
                 </div>
 
-                <h3 className="font-display text-2xl font-extrabold">
+                <h3>
                   Total{' '}
                   {formatMoney(
                     data.expenses.reduce((s, x) => s + x.amountCents, 0),
@@ -528,51 +531,47 @@ export function AdminPanelPage() {
                 </h3>
 
                 {data.expenses.length === 0 ? (
-                  <p className="text-sm text-[var(--muted)]">
-                    No expenses recorded yet.
-                  </p>
+                  <p className="sw-admmsg px-0!">No expenses recorded yet.</p>
                 ) : (
-                  <div className="space-y-2">
-                    {data.expenses.map((x) => (
-                      <div
-                        key={x.id}
-                        className="sw-card-surface flex flex-wrap items-center justify-between gap-2 px-4 py-3"
-                      >
-                        <span className="text-sm">
-                          {new Date(x.ts).toLocaleDateString()} · <b>{x.cat}</b>
-                          {x.note ? ` · ${x.note}` : ''}
-                        </span>
-                        <div className="flex items-center gap-3">
-                          <b>
-                            {formatMoney(x.amountCents, data.settings.currency)}
-                          </b>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteExpense(x.id)}
-                            onBlur={() => setConfirmDelExp(null)}
-                            className="sw-btn-outline px-3 py-1 text-xs"
-                          >
-                            {confirmDelExp === x.id ? 'Tap again' : 'Delete'}
-                          </button>
-                        </div>
+                  data.expenses.map((x) => (
+                    <div
+                      key={x.id}
+                      className="sw-arow flex! flex-wrap items-center justify-between gap-2"
+                    >
+                      <span>
+                        {new Date(x.ts).toLocaleDateString()} · {x.cat}
+                        {x.note ? ` · ${x.note}` : ''}
+                      </span>
+                      <div className="flex items-center gap-2.5">
+                        <b>
+                          {formatMoney(x.amountCents, data.settings.currency)}
+                        </b>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteExpense(x.id)}
+                          onBlur={() => setConfirmDelExp(null)}
+                          className="sw-admx"
+                        >
+                          {confirmDelExp === x.id ? 'Tap again' : 'Delete'}
+                        </button>
                       </div>
-                    ))}
-                  </div>
+                    </div>
+                  ))
                 )}
               </div>
             )}
 
             {activeTab === 'Activity' && (
-              <div className="space-y-2">
+              <div>
                 {data.logs.length === 0 ? (
-                  <p className="text-sm text-[var(--muted)]">
-                    Every order, payment verification, status change, refund,
-                    product edit, and settings update appears here.
+                  <p className="sw-admmsg px-0!">
+                    Every order, status change, stock edit and expense is recorded
+                    here.
                   </p>
                 ) : (
                   data.logs.map((l) => (
-                    <div key={l.id} className="sw-card-surface space-y-1 p-4">
-                      <div className="text-sm font-medium">{l.text}</div>
+                    <div key={l.id} className="sw-arow">
+                      <div>{l.text}</div>
                       <div className="text-xs text-[var(--muted)]">
                         {new Date(l.ts).toLocaleString()} · {l.who} · {l.action}
                       </div>
@@ -592,15 +591,15 @@ export function AdminPanelPage() {
                 onToast={showToast}
               />
             )}
-          </main>
+          </>
         ) : null}
-      </div>
+      </main>
 
-      {/* Floating Toast Notifications */}
+      {/* Bottom Toast Stack */}
       {toasts.length > 0 && (
         <div
           aria-live="polite"
-          className="pointer-events-none fixed right-4 bottom-5 left-4 z-50 flex flex-col items-center gap-2"
+          className="pointer-events-none fixed right-0 bottom-[calc(env(safe-area-inset-bottom,0px)+16px)] left-0 z-[100] grid justify-items-center gap-2 px-4"
         >
           {toasts.map((t) => (
             <button
@@ -609,13 +608,7 @@ export function AdminPanelPage() {
               onClick={() =>
                 setToasts((prev) => prev.filter((item) => item.id !== t.id))
               }
-              className={`pointer-events-auto max-w-[440px] cursor-pointer rounded-full border-0 px-4 py-2.5 text-sm font-semibold shadow-lg transition ${
-                t.tone === 'ok'
-                  ? 'bg-[#2E9E6B] text-white'
-                  : t.tone === 'err'
-                    ? 'bg-[#D6453D] text-white'
-                    : 'bg-[var(--ink)] text-[var(--bg)]'
-              }`}
+              className={`pointer-events-auto sw-toast ${t.tone === 'ok' ? 'ok' : t.tone === 'err' ? 'err' : ''}`}
             >
               {t.text}
             </button>

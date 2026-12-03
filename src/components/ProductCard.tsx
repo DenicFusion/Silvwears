@@ -26,6 +26,7 @@ export function ProductCard({
   const sizes = getProductSizes(product);
   const hasSizes = sizes.length > 0;
   const productUrl = `/product/${encodeURIComponent(product.slug || product.id)}`;
+  const displayTitle = product.shortName?.trim() || product.name;
   const atStockLimit =
     typeof product.stockQty === 'number' && totalProductQty >= product.stockQty;
 
@@ -62,55 +63,32 @@ export function ProductCard({
         )}
       </Link>
 
-      <div className="flex flex-1 flex-col gap-2 p-3">
+      <div className="sw-card-info">
         <Link
           to={productUrl}
           className="text-left text-inherit no-underline hover:underline"
         >
-          <h3
-            className={`font-display font-bold leading-[1.15] tracking-[-0.01em] ${
-              featured
-                ? 'text-[clamp(24px,5vw,34px)]'
-                : 'text-[16px] md:text-[18px]'
-            }`}
-          >
-            {product.name}
-          </h3>
+          <h3 className="sw-card-title">{displayTitle}</h3>
         </Link>
 
-        <div className="mt-auto flex items-center justify-between gap-2">
+        <div className="sw-card-row">
           <span
-            className={`font-bold ${featured ? 'text-[22px]' : 'text-[17px]'}`}
+            className={`font-bold ${featured ? 'text-[20px]' : 'text-[17px]'}`}
           >
             {formatMoney(product.priceCents, currency)}
           </span>
 
           {product.outOfStock ? (
-            <button
-              type="button"
-              disabled
-              className={`rounded-full border-0 bg-[var(--accent)] font-bold text-[var(--aink)] opacity-50 ${
-                featured
-                  ? 'px-[22px] py-[11px] text-[14px]'
-                  : 'px-3.5 py-2 text-[14px]'
-              }`}
-            >
+            <button type="button" disabled className="sw-card-add">
               Sold out
             </button>
           ) : hasSizes ? (
-            <Link
-              to={productUrl}
-              className={`inline-flex shrink-0 items-center justify-center rounded-full border-0 bg-[var(--accent)] font-bold text-[var(--aink)] no-underline transition hover:brightness-110 ${
-                featured
-                  ? 'px-[20px] py-[11px] text-[14px]'
-                  : 'px-3.5 py-2 text-[13px]'
-              }`}
-            >
+            <Link to={productUrl} className="sw-card-add transition hover:brightness-110">
               Select size
             </Link>
           ) : oneSizeQty > 0 ? (
             <div
-              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--accent)] p-1 text-[var(--aink)]"
+              className="sw-stp sw-card-stp"
               role="group"
               aria-label={`Quantity for ${product.name}`}
             >
@@ -118,19 +96,15 @@ export function ProductCard({
                 type="button"
                 onClick={() => onAdjustOneSize(makeCartKey(product.id), -1)}
                 aria-label={`Remove one ${product.name}`}
-                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-[16px] font-bold text-inherit transition hover:bg-black/15"
               >
                 −
               </button>
-              <span className="min-w-[18px] text-center text-[14px] font-bold">
-                {oneSizeQty}
-              </span>
+              <b>{oneSizeQty}</b>
               <button
                 type="button"
                 disabled={atStockLimit}
                 onClick={() => onAdjustOneSize(makeCartKey(product.id), 1)}
                 aria-label={`Add one ${product.name}`}
-                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-[16px] font-bold text-inherit transition hover:bg-black/15 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 +
               </button>
@@ -140,11 +114,7 @@ export function ProductCard({
               type="button"
               onClick={() => onAddOneSize(product.id)}
               aria-label={`Add ${product.name} to cart`}
-              className={`cursor-pointer rounded-full border-0 bg-[var(--accent)] font-bold text-[var(--aink)] transition hover:brightness-110 ${
-                featured
-                  ? 'px-[22px] py-[11px] text-[14px]'
-                  : 'px-3.5 py-2 text-[14px]'
-              }`}
+              className="sw-card-add transition hover:brightness-110"
             >
               Add
             </button>

@@ -5,6 +5,7 @@ import type {
   ExpenseCategory,
   OrderStatus,
   Product,
+  SocialLinks,
   StorePublicSettings,
   WelcomeModalSettings,
 } from './types.js';
@@ -144,6 +145,13 @@ export const DEFAULT_WELCOME_MODAL: WelcomeModalSettings = {
   image: '',
 };
 
+export const DEFAULT_SOCIAL_LINKS: SocialLinks = {
+  facebook: '',
+  instagram: '',
+  tiktok: '',
+  x: '',
+};
+
 export const DEFAULT_SETTINGS: StorePublicSettings = {
   storeName: 'Silv Wears',
   currency: 'NGN',
@@ -158,6 +166,7 @@ export const DEFAULT_SETTINGS: StorePublicSettings = {
   knownBrands: [],
   aboutBgImage: '',
   welcomeModal: DEFAULT_WELCOME_MODAL,
+  social: DEFAULT_SOCIAL_LINKS,
   slides: DEFAULT_SLIDES,
   catImages: {
     Women: EDITORIAL_IMAGES.womenLinen,

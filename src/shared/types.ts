@@ -37,6 +37,7 @@ export function getImagePublicId(
 export interface Product {
   id: string;
   name: string;
+  shortName?: string;
   brand?: string;
   slug?: string;
   status?: ProductStatus;
@@ -128,6 +129,13 @@ export interface WelcomeModalSettings {
   image?: string;
 }
 
+export interface SocialLinks {
+  facebook?: string;
+  instagram?: string;
+  tiktok?: string;
+  x?: string;
+}
+
 export interface StorePublicSettings {
   storeName: string;
   currency: CurrencyCode;
@@ -142,6 +150,7 @@ export interface StorePublicSettings {
   knownBrands?: string[];
   aboutBgImage?: string;
   welcomeModal?: WelcomeModalSettings;
+  social?: SocialLinks;
   slides: BannerSlide[];
   catImages: Partial<Record<Category, string>>;
   updatedAt: number;
@@ -209,4 +218,18 @@ export function centsToMajor(cents: number): number {
 
 export function sanitizeDigits(input: string): string {
   return String(input || '').replace(/[^0-9]/g, '');
+}
+
+export function safeHttpUrl(input: string | null | undefined): string | null {
+  const trimmed = String(input || '').trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }

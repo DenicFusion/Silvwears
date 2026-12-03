@@ -54,7 +54,6 @@ export function AdminDashboardTab({
     (o) => o.status === 'New' || o.status === 'Paid' || o.status === 'Packed'
   ).length;
 
-  // 7-day daily revenue chart
   const days: Array<{ label: string; cents: number }> = [];
   let maxDayCents = 1;
   for (let i = 6; i >= 0; i--) {
@@ -74,7 +73,6 @@ export function AdminDashboardTab({
     });
   }
 
-  // Best sellers (30d)
   const sellerMap = new Map<string, number>();
   liveOrders30.forEach((o) => {
     o.items.forEach((i) => {
@@ -97,101 +95,82 @@ export function AdminDashboardTab({
     { label: 'Revenue, 30 days', value: formatMoney(revenueCents, settings.currency) },
     { label: 'Orders, 30 days', value: String(liveOrders30.length) },
     { label: 'Gross profit', value: formatMoney(grossProfitCents, settings.currency) },
-    { label: 'Expenses, 30 days', value: formatMoney(expenseCents, settings.currency) },
+    { label: 'Expenses', value: formatMoney(expenseCents, settings.currency) },
     { label: 'Net profit', value: formatMoney(netProfitCents, settings.currency) },
     { label: 'Open orders', value: String(openOrdersCount) },
   ];
 
   return (
-    <div className="space-y-6">
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+    <div>
+      <div className="sw-kpis">
         {kpis.map((k) => (
-          <div key={k.label} className="sw-card-surface p-3.5">
-            <small className="text-[13px] text-[var(--muted)]">{k.label}</small>
-            <b className="font-display mt-1 block text-[26px] font-extrabold">
-              {k.value}
-            </b>
+          <div key={k.label} className="sw-kpi">
+            <small>{k.label}</small>
+            <b>{k.value}</b>
           </div>
         ))}
       </div>
 
-      <div>
-        <div className="mb-2.5 flex items-center justify-between gap-2">
-          <h3 className="font-display text-2xl font-extrabold">Last 7 days</h3>
-          <button
-            type="button"
-            disabled={releasing}
-            onClick={onReleaseExpired}
-            className="sw-btn-outline inline-flex items-center gap-1.5 text-xs"
+      <div className="mt-5 mb-2 flex items-center justify-between gap-2">
+        <h3 className="m-0!">Last 7 days</h3>
+        <button
+          type="button"
+          disabled={releasing}
+          onClick={onReleaseExpired}
+          className="sw-admx py-1! text-xs!"
+        >
+          <Clock size={13} />
+          <span>{releasing ? 'Cleaning up…' : 'Release expired reservations'}</span>
+        </button>
+      </div>
+
+      <div className="sw-bars">
+        {days.map((d) => {
+          const pct = Math.max(4, Math.round((d.cents / maxDayCents) * 80));
+          return (
+            <div
+              key={d.label}
+              className="sw-bars-col"
+              title={`${d.label}: ${formatMoney(d.cents, settings.currency)}`}
+            >
+              <i style={{ height: `${pct}%` }} />
+              <span>{d.label}</span>
+            </div>
+          );
+        })}
+      </div>
+
+      <h3>Best sellers</h3>
+      {bestSellers.length === 0 ? (
+        <p className="sw-admmsg px-0!">
+          Sales will show here once customers place orders.
+        </p>
+      ) : (
+        bestSellers.map(([name, qty]) => (
+          <div
+            key={name}
+            className="sw-arow flex! items-center justify-between gap-2"
           >
-            <Clock size={14} />
-            <span>
-              {releasing ? 'Cleaning up…' : 'Release expired reservations'}
-            </span>
-          </button>
-        </div>
-
-        <div className="sw-card-surface flex h-[150px] items-end gap-2 p-4">
-          {days.map((d) => {
-            const pct = Math.max(4, Math.round((d.cents / maxDayCents) * 82));
-            return (
-              <div
-                key={d.label}
-                className="flex h-full flex-1 flex-col items-center justify-end gap-1.5 text-[11px] text-[var(--muted)]"
-                title={`${d.label}: ${formatMoney(d.cents, settings.currency)}`}
-              >
-                <div
-                  className="w-full rounded-t-[10px] rounded-b-[4px] bg-[var(--accent)] transition-all"
-                  style={{ height: `${pct}%` }}
-                />
-                <span>{d.label}</span>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      <div>
-        <h3 className="font-display mb-2.5 text-2xl font-extrabold">Best sellers</h3>
-        {bestSellers.length === 0 ? (
-          <p className="text-sm text-[var(--muted)]">
-            Sales will show here once customers place orders.
-          </p>
-        ) : (
-          <div className="space-y-2">
-            {bestSellers.map(([name, qty]) => (
-              <div
-                key={name}
-                className="sw-card-surface flex items-center justify-between px-4 py-3"
-              >
-                <span>{name}</span>
-                <b>{qty} sold</b>
-              </div>
-            ))}
+            <span>{name}</span>
+            <b>{qty} sold</b>
           </div>
-        )}
-      </div>
+        ))
+      )}
 
-      <div>
-        <h3 className="font-display mb-2.5 text-2xl font-extrabold">
-          Low stock (≤ {lowThreshold})
-        </h3>
-        {lowStock.length === 0 ? (
-          <p className="text-sm text-[var(--muted)]">Nothing is running low.</p>
-        ) : (
-          <div className="space-y-2">
-            {lowStock.map((p) => (
-              <div
-                key={p.id}
-                className="sw-card-surface flex items-center justify-between px-4 py-3"
-              >
-                <span>{p.name}</span>
-                <b className="text-[#D6453D]">{p.stockQty} left</b>
-              </div>
-            ))}
+      <h3>Low stock (≤ {lowThreshold})</h3>
+      {lowStock.length === 0 ? (
+        <p className="sw-admmsg px-0!">Nothing is running low.</p>
+      ) : (
+        lowStock.map((p) => (
+          <div
+            key={p.id}
+            className="sw-arow flex! items-center justify-between gap-2"
+          >
+            <span>{p.name}</span>
+            <b className="text-[#D6453D]">{p.stockQty} left</b>
           </div>
-        )}
-      </div>
+        ))
+      )}
     </div>
   );
 }

@@ -2,6 +2,7 @@ import { ArrowLeft, ChevronLeft, ChevronRight, ShoppingBag } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ProductCard } from '../components/ProductCard';
+import { StoreFooter } from '../components/StoreFooter';
 import { StoreHeader } from '../components/StoreHeader';
 import { useStore } from '../lib/StoreContext';
 import { useTheme } from '../lib/useTheme';
@@ -12,7 +13,7 @@ const DEFAULT_TITLE = 'Silv Wears — Clothing & accessories for the whole famil
 
 export function ProductPage() {
   const { id } = useParams<{ id: string }>();
-  const { theme, toggleTheme } = useTheme();
+  const { theme, setTheme } = useTheme();
   const {
     settings,
     products,
@@ -112,7 +113,9 @@ export function ProductPage() {
         cartCount={cartCount}
         onOpenCart={() => setDrawerOpen(true)}
         theme={theme}
-        onToggleTheme={toggleTheme}
+        onSelectTheme={setTheme}
+        whatsappNumber={settings.whatsappNumber}
+        social={settings.social}
       />
 
       <main className="sw-wrap pt-5 pb-14">
@@ -378,7 +381,7 @@ export function ProductPage() {
                     </button>
                   ) : activeQty > 0 && activeCartKey ? (
                     <div
-                      className="inline-flex flex-1 min-w-[170px] items-center justify-between rounded-full bg-[var(--accent)] p-1.5 text-[var(--aink)]"
+                      className="sw-stp min-w-[170px] flex-1"
                       role="group"
                       aria-label={`Quantity for ${product.name}${selectedSize ? ` (${selectedSize})` : ''}`}
                     >
@@ -386,19 +389,17 @@ export function ProductPage() {
                         type="button"
                         onClick={() => adjustQty(activeCartKey, -1)}
                         aria-label={`Remove one ${product.name}`}
-                        className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-xl font-bold text-inherit transition hover:bg-black/15"
+                        className="h-[50px]! w-[50px]!"
                       >
                         −
                       </button>
-                      <span className="px-3 text-[16px] font-extrabold">
-                        {activeQty}
-                      </span>
+                      <b className="text-[16px]!">{activeQty}</b>
                       <button
                         type="button"
                         disabled={atStockLimit}
                         onClick={() => adjustQty(activeCartKey, 1)}
                         aria-label={`Add one ${product.name}`}
-                        className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-xl font-bold text-inherit transition hover:bg-black/15 disabled:cursor-not-allowed disabled:opacity-40"
+                        className="h-[50px]! w-[50px]!"
                       >
                         +
                       </button>
@@ -470,24 +471,11 @@ export function ProductPage() {
         )}
       </main>
 
-      <footer className="border-t border-[var(--line)] pt-[22px] pb-8 text-[14px] text-[var(--muted)]">
-        <div className="sw-wrap flex flex-wrap items-center justify-between gap-3">
-          <span>
-            © {new Date().getFullYear()} {settings.storeName}
-          </span>
-          <div className="flex flex-wrap items-center gap-4">
-            <Link to="/privacy" className="text-inherit no-underline hover:underline">
-              Privacy
-            </Link>
-            <Link to="/terms" className="text-inherit no-underline hover:underline">
-              Terms
-            </Link>
-            <Link to="/refunds" className="text-inherit no-underline hover:underline">
-              Refunds
-            </Link>
-          </div>
-        </div>
-      </footer>
+      <StoreFooter
+        storeName={settings.storeName}
+        whatsappNumber={settings.whatsappNumber}
+        social={settings.social}
+      />
     </div>
   );
 }

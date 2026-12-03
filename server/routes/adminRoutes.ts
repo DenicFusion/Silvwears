@@ -117,6 +117,7 @@ const productImageSchema = z.union([
 
 const productSchema = z.object({
   name: z.string().trim().min(1, 'Product name is required').max(160),
+  shortName: z.string().trim().max(60).optional().default(''),
   brand: z.string().trim().max(80).optional().default(''),
   slug: z.string().trim().max(80).optional(),
   status: z.enum(['draft', 'published']).optional().default('published'),
@@ -170,6 +171,7 @@ adminRouter.post('/products', async (req: AdminRequest, res: Response) => {
     const product: Product = {
       id,
       name: parsed.data.name,
+      ...(parsed.data.shortName ? { shortName: parsed.data.shortName } : {}),
       ...(parsed.data.brand ? { brand: parsed.data.brand } : {}),
       slug,
       status: parsed.data.status,
@@ -224,7 +226,13 @@ adminRouter.put('/products/:id', async (req: AdminRequest, res: Response) => {
     }
 
     const prev = snap.data() as Product;
-    const { sizes: incomingSizes, slug: incomingSlug, brand: incomingBrand, ...restData } = parsed.data;
+    const {
+      sizes: incomingSizes,
+      slug: incomingSlug,
+      brand: incomingBrand,
+      shortName: incomingShortName,
+      ...restData
+    } = parsed.data;
     const updated: Product = {
       ...prev,
       ...restData,
@@ -232,6 +240,14 @@ adminRouter.put('/products/:id', async (req: AdminRequest, res: Response) => {
       id: productId,
       updatedAt: Date.now(),
     };
+
+    if (incomingShortName !== undefined) {
+      if (incomingShortName) {
+        updated.shortName = incomingShortName;
+      } else {
+        delete updated.shortName;
+      }
+    }
 
     if (incomingBrand !== undefined) {
       if (incomingBrand) {
@@ -683,6 +699,27 @@ const welcomeModalSchema = z.object({
   image: httpUrlSchema.optional().or(z.literal('')),
 });
 
+const socialUrlSchema = z
+  .string()
+  .trim()
+  .max(400)
+  .refine((u) => {
+    if (!u) return true;
+    try {
+      const parsed = new URL(u);
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }, 'Social links must start with http:// or https://');
+
+const socialLinksSchema = z.object({
+  facebook: socialUrlSchema.optional().default(''),
+  instagram: socialUrlSchema.optional().default(''),
+  tiktok: socialUrlSchema.optional().default(''),
+  x: socialUrlSchema.optional().default(''),
+});
+
 const publicSettingsSchema = z.object({
   storeName: z.string().trim().min(1).max(80).optional(),
   currency: z.enum(SUPPORTED_CURRENCIES as [string, ...string[]]).optional(),
@@ -697,6 +734,7 @@ const publicSettingsSchema = z.object({
   knownBrands: z.array(z.string().trim().min(1).max(60)).max(100).optional(),
   aboutBgImage: httpUrlSchema.optional().or(z.literal('')),
   welcomeModal: welcomeModalSchema.optional(),
+  social: socialLinksSchema.optional(),
   slides: z.array(slideSchema).min(1).max(8).optional(),
   catImages: z.record(z.string(), httpUrlSchema.or(z.literal(''))).optional(),
 });
@@ -738,6 +776,15 @@ adminRouter.put('/settings', async (req: AdminRequest, res: Response) => {
               image: d.welcomeModal.image || '',
             }
           : current.welcomeModal,
+      social:
+        d.social !== undefined
+          ? {
+              facebook: d.social.facebook || '',
+              instagram: d.social.instagram || '',
+              tiktok: d.social.tiktok || '',
+              x: d.social.x || '',
+            }
+          : current.social || { facebook: '', instagram: '', tiktok: '', x: '' },
       slides: d.slides
         ? d.slides.map((s) => ({
             c: s.c,

@@ -9,6 +9,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { HeroCarousel } from '../components/HeroCarousel';
 import { ProductCard } from '../components/ProductCard';
+import { StoreFooter } from '../components/StoreFooter';
 import { StoreHeader } from '../components/StoreHeader';
 import { useStore } from '../lib/StoreContext';
 import { useTheme } from '../lib/useTheme';
@@ -16,7 +17,7 @@ import { CATEGORIES, CATEGORY_PATTERNS } from '../shared/defaults';
 import { sanitizeDigits, type Category } from '../shared/types';
 
 export function StorefrontPage() {
-  const { theme, toggleTheme } = useTheme();
+  const { theme, setTheme } = useTheme();
   const location = useLocation();
   const {
     settings,
@@ -45,7 +46,7 @@ export function StorefrontPage() {
         el.scrollIntoView({ behavior: 'smooth' });
       }
     }
-  }, [location.hash]);
+  }, [location.hash, location.key]);
 
   const filteredProducts = useMemo(() => {
     const safeProducts = Array.isArray(products) ? products : [];
@@ -53,7 +54,9 @@ export function StorefrontPage() {
     const list = safeProducts.filter(
       (p) =>
         (selectedCat === 'All' || p.cat === selectedCat) &&
-        `${p.name} ${p.brand || ''}`.toLowerCase().includes(q)
+        `${p.name} ${p.shortName || ''} ${p.brand || ''}`
+          .toLowerCase()
+          .includes(q)
     );
     if (sortOrder === 'lo') {
       return [...list].sort((a, b) => a.priceCents - b.priceCents);
@@ -79,7 +82,9 @@ export function StorefrontPage() {
         cartCount={cartCount}
         onOpenCart={() => setDrawerOpen(true)}
         theme={theme}
-        onToggleTheme={toggleTheme}
+        onSelectTheme={setTheme}
+        whatsappNumber={settings.whatsappNumber}
+        social={settings.social}
       />
 
       <main>
@@ -411,25 +416,11 @@ export function StorefrontPage() {
         </section>
       </main>
 
-      <footer className="border-t border-[var(--line)] pt-[22px] pb-8 text-[14px] text-[var(--muted)]">
-        <div className="sw-wrap flex flex-wrap items-center justify-between gap-3">
-          <span>
-            © {new Date().getFullYear()} {settings.storeName}
-          </span>
-          <div className="flex flex-wrap items-center gap-4">
-            <span>Clothing &amp; accessories</span>
-            <Link to="/privacy" className="text-inherit no-underline hover:underline">
-              Privacy
-            </Link>
-            <Link to="/terms" className="text-inherit no-underline hover:underline">
-              Terms
-            </Link>
-            <Link to="/refunds" className="text-inherit no-underline hover:underline">
-              Refunds
-            </Link>
-          </div>
-        </div>
-      </footer>
+      <StoreFooter
+        storeName={settings.storeName}
+        whatsappNumber={settings.whatsappNumber}
+        social={settings.social}
+      />
     </div>
   );
 }

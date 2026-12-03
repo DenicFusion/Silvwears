@@ -62,7 +62,6 @@ export function AdminOrdersTab({
   const [search, setSearch] = useState('');
   const [creating, setCreating] = useState(false);
 
-  // Manual order draft state
   const [draftName, setDraftName] = useState('');
   const [draftEmail, setDraftEmail] = useState('');
   const [draftPhone, setDraftPhone] = useState('');
@@ -76,7 +75,6 @@ export function AdminOrdersTab({
   const [selectedQty, setSelectedQty] = useState(1);
   const [saving, setSaving] = useState(false);
 
-  // Refund modal/inline state
   const [refundOrderId, setRefundOrderId] = useState<string | null>(null);
   const [refundAmountMajor, setRefundAmountMajor] = useState('');
   const [refundReason, setRefundReason] = useState('');
@@ -174,45 +172,41 @@ export function AdminOrdersTab({
 
   if (creating) {
     return (
-      <div className="space-y-4">
-        <h3 className="font-display text-2xl font-extrabold">New manual order</h3>
+      <div>
+        <h3 className="mt-0!">New order</h3>
 
-        <div className="sw-card-surface space-y-3 p-4">
-          <label className="block text-[13px] text-[var(--muted)]">
+        <div className="sw-arow">
+          <label className="sw-f">
             Customer name
             <input
               value={draftName}
               onChange={(e) => setDraftName(e.target.value)}
-              className="sw-admin-input mt-1"
             />
           </label>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <label className="block text-[13px] text-[var(--muted)]">
-              Phone (digits with country code)
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <label className="sw-f">
+              Phone, digits with country code
               <input
                 inputMode="tel"
                 value={draftPhone}
                 onChange={(e) => setDraftPhone(e.target.value)}
-                className="sw-admin-input mt-1"
               />
             </label>
-            <label className="block text-[13px] text-[var(--muted)]">
+            <label className="sw-f">
               Email (optional)
               <input
                 type="email"
                 value={draftEmail}
                 onChange={(e) => setDraftEmail(e.target.value)}
-                className="sw-admin-input mt-1"
               />
             </label>
           </div>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <label className="block text-[13px] text-[var(--muted)]">
-              Payment method
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <label className="sw-f">
+              Payment
               <select
                 value={draftPay}
                 onChange={(e) => setDraftPay(e.target.value)}
-                className="sw-admin-input mt-1"
               >
                 {MANUAL_PAYMENT_METHODS.map((m) => (
                   <option key={m} value={m}>
@@ -221,30 +215,29 @@ export function AdminOrdersTab({
                 ))}
               </select>
             </label>
-            <label className="block text-[13px] text-[var(--muted)]">
+            <label className="sw-f">
               Note
               <input
                 value={draftNote}
                 onChange={(e) => setDraftNote(e.target.value)}
-                className="sw-admin-input mt-1"
               />
             </label>
           </div>
         </div>
 
-        <h3 className="font-display text-xl font-extrabold">Items</h3>
+        <h3>Items</h3>
         {draftItems.map((item, idx) => {
           const prod = products.find((p) => p.id === item.productId);
           return (
             <div
               key={`${item.productId}-${idx}`}
-              className="sw-card-surface flex items-center justify-between gap-2 px-4 py-3"
+              className="sw-arow flex! items-center justify-between gap-2"
             >
               <span>
                 {item.qty} × {prod?.name || item.productId}
                 {item.size ? ` (Size: ${item.size})` : ''}
               </span>
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2.5">
                 <b>
                   {formatMoney((prod?.priceCents || 0) * item.qty, settings.currency)}
                 </b>
@@ -253,7 +246,7 @@ export function AdminOrdersTab({
                   onClick={() =>
                     setDraftItems((prev) => prev.filter((_, i) => i !== idx))
                   }
-                  className="sw-btn-outline px-3 py-1 text-xs"
+                  className="sw-admx"
                 >
                   Remove
                 </button>
@@ -262,9 +255,9 @@ export function AdminOrdersTab({
           );
         })}
 
-        <div className="sw-card-surface space-y-3 p-4">
+        <div className="sw-arow">
           <div className="grid grid-cols-[1fr_90px] gap-2.5">
-            <label className="block text-[13px] text-[var(--muted)]">
+            <label className="sw-f">
               Product
               <select
                 value={selectedProdId || products[0]?.id || ''}
@@ -272,7 +265,6 @@ export function AdminOrdersTab({
                   setSelectedProdId(e.target.value);
                   setSelectedSize('');
                 }}
-                className="sw-admin-input mt-1"
               >
                 {products.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -281,24 +273,24 @@ export function AdminOrdersTab({
                 ))}
               </select>
             </label>
-            <label className="block text-[13px] text-[var(--muted)]">
+            <label className="sw-f">
               Qty
               <input
                 type="number"
                 min={1}
                 value={selectedQty}
-                onChange={(e) => setSelectedQty(Math.max(1, Number(e.target.value) || 1))}
-                className="sw-admin-input mt-1"
+                onChange={(e) =>
+                  setSelectedQty(Math.max(1, Number(e.target.value) || 1))
+                }
               />
             </label>
           </div>
           {selectedProductSizes.length > 0 && (
-            <label className="block text-[13px] text-[var(--muted)]">
+            <label className="sw-f">
               Size
               <select
                 value={selectedSize || selectedProductSizes[0]}
                 onChange={(e) => setSelectedSize(e.target.value)}
-                className="sw-admin-input mt-1"
               >
                 {selectedProductSizes.map((sz) => (
                   <option key={sz} value={sz}>
@@ -308,28 +300,28 @@ export function AdminOrdersTab({
               </select>
             </label>
           )}
-          <button type="button" onClick={addDraftItem} className="sw-btn-outline">
-            Add item
-          </button>
+          <div>
+            <button type="button" onClick={addDraftItem} className="sw-admx">
+              Add item
+            </button>
+          </div>
         </div>
 
-        <h3 className="font-display text-2xl font-extrabold">
-          Total {formatMoney(draftTotalCents, settings.currency)}
-        </h3>
+        <h3>Total {formatMoney(draftTotalCents, settings.currency)}</h3>
 
         <div className="grid grid-cols-2 gap-2.5">
           <button
             type="button"
             disabled={saving}
             onClick={handleSaveManualOrder}
-            className="sw-btn-primary py-3"
+            className="sw-admp"
           >
             {saving ? 'Saving…' : 'Save order'}
           </button>
           <button
             type="button"
             onClick={() => setCreating(false)}
-            className="sw-btn-outline py-3"
+            className="sw-admx"
           >
             Discard
           </button>
@@ -348,36 +340,35 @@ export function AdminOrdersTab({
   );
 
   return (
-    <div className="space-y-3">
-      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[auto_1fr]">
+    <div>
+      <div className="grid grid-cols-2 items-center gap-2.5">
         <button
           type="button"
           onClick={() => {
             setSelectedProdId(products[0]?.id || '');
             setCreating(true);
           }}
-          className="sw-btn-primary inline-flex items-center justify-center gap-1.5"
+          className="sw-admp"
         >
-          <Plus size={16} />
-          <span>New manual order</span>
+          <Plus size={14} />
+          <span>New order</span>
         </button>
         <input
           type="search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search orders by #, customer, phone, or Korapay ref"
-          className="sw-admin-input"
+          placeholder="Search orders"
+          className="sw-si"
         />
       </div>
 
-      <div className="flex gap-1.5 overflow-x-auto pb-1">
+      <div className="sw-subtabs">
         {(['All', ...ORDER_STATUSES] as const).map((st) => (
           <button
             key={st}
             type="button"
             aria-pressed={statusFilter === st}
             onClick={() => setStatusFilter(st)}
-            className="sw-chip"
           >
             {st}
           </button>
@@ -385,158 +376,151 @@ export function AdminOrdersTab({
       </div>
 
       {filtered.length === 0 ? (
-        <p className="py-4 text-sm text-[var(--muted)]">
-          No orders match this filter. Orders are never deleted — cancelling an
-          order automatically restocks tracked items.
+        <p className="sw-admmsg px-0!">
+          No orders here yet. Log every WhatsApp order so your records stay
+          complete. Orders are never deleted, only cancelled.
         </p>
       ) : (
-        <div className="space-y-3">
-          {filtered.map((o) => {
-            const refundedCents = (o.refunds || []).reduce(
-              (s, r) => s + r.amountCents,
-              0
-            );
-            const waPhone = sanitizeDigits(o.customerPhone);
-            return (
-              <div key={o.id} className="sw-card-surface space-y-2.5 p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <b className="font-display text-lg">{o.orderNo}</b>
-                    <span className="text-xs text-[var(--muted)]">
-                      {formatDate(o.createdAt)}
+        filtered.map((o) => {
+          const refundedCents = (o.refunds || []).reduce(
+            (s, r) => s + r.amountCents,
+            0
+          );
+          const waPhone = sanitizeDigits(o.customerPhone);
+          return (
+            <div key={o.id} className="sw-arow">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <b>{o.orderNo}</b>
+                <span className="text-xs text-[var(--muted)]">
+                  {formatDate(o.createdAt)}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {o.paymentVerified && (
+                    <span className="st-badge st-Paid">
+                      <CheckCircle2 size={11} />
+                      Verified
                     </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {o.paymentVerified && (
-                      <span className="st-badge st-Paid">
-                        <CheckCircle2 size={12} />
-                        Verified Paid
-                      </span>
-                    )}
-                    <span className={`st-badge st-${o.status}`}>{o.status}</span>
-                  </div>
+                  )}
+                  <span className={`st-badge st-${o.status}`}>{o.status}</span>
                 </div>
+              </div>
 
-                <div className="text-sm">
-                  <b>{o.customerName}</b>
-                  {o.customerPhone ? ` · ${o.customerPhone}` : ''}
-                  {o.customerEmail ? ` · ${o.customerEmail}` : ''}
+              <div>
+                {o.customerName}
+                {o.customerPhone ? ` · ${o.customerPhone}` : ''}
+                {o.customerEmail ? ` · ${o.customerEmail}` : ''}
+              </div>
+
+              <div className="text-xs text-[var(--muted)]">
+                {o.items
+                  .map((i) => `${i.qty} × ${i.name}${i.size ? ` (${i.size})` : ''}`)
+                  .join(', ')}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <b>{formatMoney(o.totalCents, o.currency)}</b>
+                <span className="text-xs text-[var(--muted)]">
+                  {o.paymentMethod}
+                  {o.korapayReference ? ` · Ref: ${o.korapayReference}` : ''}
+                </span>
+              </div>
+
+              {o.note && (
+                <div className="text-xs text-[var(--muted)]">{o.note}</div>
+              )}
+
+              {refundedCents > 0 && (
+                <div className="rounded-lg bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[#D6453D]">
+                  <b>Refunded: {formatMoney(refundedCents, o.currency)}</b> (
+                  {o.refunds.map((r) => r.reason).join('; ')})
                 </div>
+              )}
 
-                <div className="text-xs text-[var(--muted)]">
-                  {o.items
-                    .map((i) => `${i.qty} × ${i.name}${i.size ? ` (${i.size})` : ''}`)
-                    .join(', ')}
-                </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <select
+                  aria-label={`Order status for ${o.orderNo}`}
+                  value={o.status}
+                  onChange={(e) =>
+                    handleStatusChange(o.id, e.target.value as OrderStatus)
+                  }
+                >
+                  {ORDER_STATUSES.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </select>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-                  <b>{formatMoney(o.totalCents, o.currency)}</b>
-                  <span className="text-[var(--muted)]">
-                    {o.paymentMethod}
-                    {o.korapayReference ? ` · Ref: ${o.korapayReference}` : ''}
-                  </span>
-                </div>
-
-                {o.note && (
-                  <p className="text-xs text-[var(--muted)]">Note: {o.note}</p>
-                )}
-
-                {refundedCents > 0 && (
-                  <div className="rounded-2xl bg-[var(--bg)] px-3 py-2 text-xs text-[#D6453D]">
-                    <b>
-                      Refunded: {formatMoney(refundedCents, o.currency)}
-                    </b>{' '}
-                    ({o.refunds.map((r) => r.reason).join('; ')})
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-3">
-                  <select
-                    aria-label={`Order status for ${o.orderNo}`}
-                    value={o.status}
-                    onChange={(e) =>
-                      handleStatusChange(o.id, e.target.value as OrderStatus)
-                    }
-                    className="sw-admin-input py-2 text-sm"
+                {waPhone ? (
+                  <a
+                    href={`https://wa.me/${waPhone}?text=${encodeURIComponent(buildReceiptText(settings.storeName, o))}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="sw-admx"
                   >
-                    {ORDER_STATUSES.map((st) => (
-                      <option key={st} value={st}>
-                        {st}
-                      </option>
-                    ))}
-                  </select>
+                    Send receipt
+                  </a>
+                ) : (
+                  <span className="flex items-center justify-center text-xs text-[var(--muted)]">
+                    No phone
+                  </span>
+                )}
 
-                  {waPhone ? (
-                    <a
-                      href={`https://wa.me/${waPhone}?text=${encodeURIComponent(buildReceiptText(settings.storeName, o))}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="sw-btn-outline flex items-center justify-center py-2 text-center text-xs no-underline"
-                    >
-                      Send receipt on WhatsApp
-                    </a>
-                  ) : (
-                    <span className="flex items-center justify-center text-xs text-[var(--muted)]">
-                      No phone on file
-                    </span>
-                  )}
-
-                  {refundedCents < o.totalCents && o.status !== 'Cancelled' && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setRefundOrderId(refundOrderId === o.id ? null : o.id)
-                      }
-                      className="sw-btn-outline inline-flex items-center justify-center gap-1 py-2 text-xs"
-                    >
-                      <RotateCcw size={13} />
-                      <span>Record refund</span>
-                    </button>
-                  )}
-                </div>
-
-                {refundOrderId === o.id && (
-                  <div className="mt-2 space-y-2 rounded-2xl border border-[var(--line)] bg-[var(--bg)] p-3">
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0.01"
-                        value={refundAmountMajor}
-                        onChange={(e) => setRefundAmountMajor(e.target.value)}
-                        placeholder={`Amount (${o.currency})`}
-                        className="sw-admin-input bg-[var(--surface)] text-sm"
-                      />
-                      <input
-                        type="text"
-                        value={refundReason}
-                        onChange={(e) => setRefundReason(e.target.value)}
-                        placeholder="Refund reason"
-                        className="sw-admin-input bg-[var(--surface)] text-sm"
-                      />
-                    </div>
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleRecordRefund(o.id)}
-                        className="sw-btn-primary py-1.5 text-xs"
-                      >
-                        Confirm refund
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRefundOrderId(null)}
-                        className="sw-btn-outline py-1.5 text-xs"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
+                {refundedCents < o.totalCents && o.status !== 'Cancelled' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRefundOrderId(refundOrderId === o.id ? null : o.id)
+                    }
+                    className="sw-admx"
+                  >
+                    <RotateCcw size={12} />
+                    <span>Record refund</span>
+                  </button>
                 )}
               </div>
-            );
-          })}
-        </div>
+
+              {refundOrderId === o.id && (
+                <div className="mt-1 space-y-2 rounded-lg border border-[var(--line)] bg-[var(--bg)] p-2.5">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      value={refundAmountMajor}
+                      onChange={(e) => setRefundAmountMajor(e.target.value)}
+                      placeholder={`Amount (${o.currency})`}
+                      className="sw-si bg-[var(--surface)]!"
+                    />
+                    <input
+                      type="text"
+                      value={refundReason}
+                      onChange={(e) => setRefundReason(e.target.value)}
+                      placeholder="Refund reason"
+                      className="sw-si bg-[var(--surface)]!"
+                    />
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleRecordRefund(o.id)}
+                      className="sw-admp"
+                    >
+                      Confirm refund
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRefundOrderId(null)}
+                      className="sw-admx"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })
       )}
     </div>
   );

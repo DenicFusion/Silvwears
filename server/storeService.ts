@@ -1,6 +1,7 @@
 import {
   buildSeedProducts,
   DEFAULT_SETTINGS,
+  DEFAULT_SOCIAL_LINKS,
   DEFAULT_WELCOME_MODAL,
 } from '../src/shared/defaults.js';
 import type {
@@ -76,6 +77,10 @@ export async function getPublicSettings(): Promise<StorePublicSettings> {
       ...(data.welcomeModal && typeof data.welcomeModal === 'object'
         ? data.welcomeModal
         : {}),
+    },
+    social: {
+      ...DEFAULT_SOCIAL_LINKS,
+      ...(data.social && typeof data.social === 'object' ? data.social : {}),
     },
     slides: Array.isArray(data.slides) && data.slides.length > 0 ? data.slides : DEFAULT_SETTINGS.slides,
     catImages: data.catImages || {},

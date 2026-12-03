@@ -1,14 +1,10 @@
 import {
-  ArrowLeft,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
-  ImagePlus,
   Loader2,
   Plus,
-  Save,
   Sparkles,
-  Trash2,
   X,
 } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
@@ -53,6 +49,7 @@ interface AdminProductsTabProps {
 interface EditorDraft {
   id: string | null;
   name: string;
+  shortName: string;
   brand: string;
   slug: string;
   slugAuto: boolean;
@@ -97,6 +94,7 @@ function buildNewDraft(settings: StorePublicSettings): EditorDraft {
   return {
     id: null,
     name: '',
+    shortName: '',
     brand: '',
     slug: '',
     slugAuto: true,
@@ -144,6 +142,7 @@ function buildEditDraft(
   return {
     id: product.id,
     name: product.name,
+    shortName: product.shortName || '',
     brand: product.brand || '',
     slug: product.slug || slugifyProductName(product.name),
     slugAuto: !product.slug,
@@ -177,7 +176,6 @@ export function AdminProductsTab({
   const [synthesizing, setSynthesizing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
-  // Cache resized JPEG data URLs by uploaded URL so AI Synthesize works immediately without a re-fetch
   const dataUrlCacheRef = useRef<Map<string, string>>(new Map());
 
   const notify = (msg: string, tone: AdminToastTone = 'info') => {
@@ -202,7 +200,7 @@ export function AdminProductsTab({
     const q = search.trim().toLowerCase();
     if (!q) return products;
     return products.filter((p) =>
-      `${p.name} ${p.brand || ''} ${p.cat} ${p.slug || ''}`
+      `${p.name} ${p.shortName || ''} ${p.brand || ''} ${p.cat} ${p.slug || ''}`
         .toLowerCase()
         .includes(q)
     );
@@ -303,7 +301,7 @@ export function AdminProductsTab({
         prev ? { ...prev, images: [...prev.images, ...uploadedEntries] } : prev
       );
       notify(
-        `Uploaded ${uploadedEntries.length} photo${uploadedEntries.length === 1 ? '' : 's'}.`,
+        `Photo added.`,
         'ok'
       );
     } catch (err) {
@@ -338,7 +336,7 @@ export function AdminProductsTab({
     if (!draft) return;
     const mainPhotoUrl = getImageUrl(draft.images[0]);
     if (!mainPhotoUrl) {
-      notify('Upload a main photo first.', 'err');
+      notify('Upload a product image first, then tap AI Synthesize.', 'err');
       return;
     }
 
@@ -357,6 +355,7 @@ export function AdminProductsTab({
       setDraft((prev) => {
         if (!prev) return prev;
         const nextName = result.name?.trim() || prev.name;
+        const nextShort = result.short_name?.trim() || prev.shortName;
         const rawBrand = (result.brand || '').trim();
         const matchedBrand =
           knownBrands.find(
@@ -395,6 +394,7 @@ export function AdminProductsTab({
         return {
           ...prev,
           name: nextName,
+          shortName: nextShort.slice(0, 40),
           brand: matchedBrand,
           cat: nextCat,
           description: nextDesc,
@@ -406,10 +406,12 @@ export function AdminProductsTab({
         };
       });
 
-      notify('Fields filled from photo. Review and publish when ready.', 'ok');
+      notify('Product details synthesized. Review and edit before saving.', 'ok');
     } catch (err) {
       notify(
-        err instanceof Error ? err.message : 'AI synthesis failed.',
+        err instanceof Error
+          ? err.message
+          : 'AI synthesis failed. You can still fill the form by hand.',
         'err'
       );
     } finally {
@@ -422,7 +424,7 @@ export function AdminProductsTab({
 
     const cleanName = draft.name.trim();
     if (!cleanName) {
-      notify('Enter a product name first.', 'err');
+      notify('Add a product name first.', 'err');
       return;
     }
 
@@ -440,11 +442,11 @@ export function AdminProductsTab({
 
     if (targetStatus === 'published') {
       if (draft.images.length === 0) {
-        notify('Upload at least one photo before publishing.', 'err');
+        notify('Add at least one photo before publishing.', 'err');
         return;
       }
       if (priceCents <= 0) {
-        notify('Enter a selling price greater than zero before publishing.', 'err');
+        notify('Set a selling price before publishing.', 'err');
         return;
       }
     }
@@ -455,6 +457,7 @@ export function AdminProductsTab({
 
     const payload = {
       name: cleanName,
+      shortName: draft.shortName.trim().slice(0, 60),
       brand: draft.brand.trim(),
       slug: cleanSlug || undefined,
       status: targetStatus,
@@ -488,8 +491,8 @@ export function AdminProductsTab({
 
       notify(
         targetStatus === 'published'
-          ? `Published "${saved.name}".`
-          : `Saved "${saved.name}" as draft.`,
+          ? `Product "${saved.name}" published.`
+          : `Draft "${saved.name}" saved.`,
         'ok'
       );
       await onRefresh();
@@ -512,7 +515,7 @@ export function AdminProductsTab({
     }
     try {
       await adminDeleteProduct(draft.id);
-      notify(`Deleted "${draft.name || 'product'}".`, 'ok');
+      notify(`Product deleted.`, 'ok');
       setDraft(null);
       setConfirmDelete(false);
       await onRefresh();
@@ -524,7 +527,7 @@ export function AdminProductsTab({
     }
   };
 
-  // -------- DEDICATED PRODUCT EDITOR VIEW --------
+  // -------- PRODUCT EDITOR VIEW (exact admin__1__4d747823 layout) --------
   if (draft) {
     const uploading = uploadProgress !== null;
     const busy = savingMode !== null || synthesizing || uploading;
@@ -536,139 +539,97 @@ export function AdminProductsTab({
       costCents != null && priceCents > 0 ? priceCents - costCents : null;
     const lowThreshold = settings.lowStockThreshold ?? 3;
     const stockNum =
-      draft.stock.trim() === '' ? null : Math.max(0, Math.round(Number(draft.stock) || 0));
+      draft.stock.trim() === ''
+        ? null
+        : Math.max(0, Math.round(Number(draft.stock) || 0));
 
     return (
-      <div className="space-y-4">
+      <div>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => setDraft(null)}
-              className="sw-btn-outline inline-flex items-center gap-1.5 text-xs"
-            >
-              <ArrowLeft size={14} />
-              <span>All products</span>
-            </button>
-            <h2 className="font-display text-2xl font-extrabold">
-              {draft.id ? 'Edit product' : 'New product'}
-            </h2>
+          <button
+            type="button"
+            onClick={() => setDraft(null)}
+            className="sw-admx"
+          >
+            ← All products
+          </button>
+
+          <div className="flex items-center gap-2">
             <span
               className={`st-badge ${draft.status === 'draft' ? 'st-New' : 'st-Paid'}`}
             >
               {draft.status === 'draft' ? 'Draft' : 'Published'}
             </span>
+            {draft.id && draft.status === 'published' && (
+              <Link
+                to={`/product/${encodeURIComponent(draft.slug || draft.id)}`}
+                className="sw-admx"
+              >
+                <span>View page</span>
+                <ExternalLink size={12} />
+              </Link>
+            )}
           </div>
-
-          {draft.id && draft.status === 'published' && (
-            <Link
-              to={`/product/${encodeURIComponent(draft.slug || draft.id)}`}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent)] no-underline hover:underline"
-            >
-              <span>View page</span>
-              <ExternalLink size={12} />
-            </Link>
-          )}
         </div>
 
-        {/* Photos + AI Synthesize Card */}
-        <section className="sw-card-surface space-y-3 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-bold">Photos ({draft.images.length}/8)</h3>
-              <p className="text-xs text-[var(--muted)]">
-                First photo is the main cover and the source image for AI Synthesize.
-              </p>
-            </div>
+        <h3>{draft.id ? 'Edit product' : 'New product'}</h3>
 
-            <button
-              type="button"
-              disabled={draft.images.length === 0 || busy}
-              onClick={handleSynthesize}
-              className="sw-btn-primary inline-flex items-center gap-1.5 text-xs"
-            >
-              {synthesizing ? (
-                <Loader2 size={14} className="animate-spin" />
-              ) : (
-                <Sparkles size={14} />
-              )}
-              <span>{synthesizing ? 'Analyzing…' : 'AI Synthesize'}</span>
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
+        <div className="sw-arow">
+          <b>Photos</b>
+          <div className="sw-phrow">
             {draft.images.length === 0 ? (
-              <span className="flex h-20 w-20 items-center justify-center rounded-2xl border border-dashed border-[var(--line)] bg-[var(--bg)] text-center text-[11px] text-[var(--muted)]">
-                No photo
-              </span>
+              <span className="sw-nophoto">No photo</span>
             ) : (
               draft.images.map((entry, idx) => {
                 const src = getImageUrl(entry);
                 return (
-                  <div
-                    key={`${src}-${idx}`}
-                    className="relative flex flex-col items-center gap-1"
-                  >
-                    <div className="relative h-20 w-20">
-                      <img
-                        src={src}
-                        alt=""
-                        referrerPolicy="no-referrer"
-                        className="h-20 w-20 rounded-2xl border border-[var(--line)] object-cover"
-                      />
-                    {idx === 0 && (
-                      <span className="absolute bottom-1 left-1 rounded-full bg-[#12151F]/80 px-1.5 py-0.5 text-[9px] font-bold text-white">
-                        Main
-                      </span>
+                  <div key={`${src}-${idx}`} className="flex flex-col items-center gap-1">
+                    <span className="sw-th">
+                      <img src={src} alt="" referrerPolicy="no-referrer" />
+                      <button
+                        type="button"
+                        onClick={() => removePhoto(idx)}
+                        aria-label={`Remove photo ${idx + 1}`}
+                        className="sw-th-rm"
+                      >
+                        <X size={12} />
+                      </button>
+                    </span>
+                    {draft.images.length > 1 && (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => movePhoto(idx, -1)}
+                          aria-label="Move photo left"
+                          className="sw-admx px-1! py-0.5!"
+                        >
+                          <ChevronLeft size={11} />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === draft.images.length - 1}
+                          onClick={() => movePhoto(idx, 1)}
+                          aria-label="Move photo right"
+                          className="sw-admx px-1! py-0.5!"
+                        >
+                          <ChevronRight size={11} />
+                        </button>
+                      </div>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => removePhoto(idx)}
-                      aria-label="Remove photo"
-                      className="absolute -top-1.5 -right-1.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border-0 bg-[#12151F] text-white"
-                    >
-                      <X size={12} />
-                    </button>
                   </div>
-                  {draft.images.length > 1 && (
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        disabled={idx === 0}
-                        onClick={() => movePhoto(idx, -1)}
-                        aria-label="Move photo left"
-                        className="flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border border-[var(--line)] bg-[var(--bg)] text-[var(--ink)] disabled:opacity-30"
-                      >
-                        <ChevronLeft size={12} />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={idx === draft.images.length - 1}
-                        onClick={() => movePhoto(idx, 1)}
-                        aria-label="Move photo right"
-                        className="flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border border-[var(--line)] bg-[var(--bg)] text-[var(--ink)] disabled:opacity-30"
-                      >
-                        <ChevronRight size={12} />
-                      </button>
-                    </div>
-                  )}
-                </div>
                 );
               })
             )}
 
             {draft.images.length < 8 && (
-              <label className="sw-btn-outline inline-flex cursor-pointer items-center gap-1.5 text-xs">
-                {uploading ? (
-                  <Loader2 size={14} className="animate-spin" />
-                ) : (
-                  <ImagePlus size={14} />
-                )}
+              <label className="sw-admx">
+                {uploading && <Loader2 size={13} className="animate-spin" />}
                 <span>
                   {uploadProgress ||
                     (draft.images.length === 0
                       ? 'Upload main photo'
-                      : 'Add photo(s)')}
+                      : 'Add photo')}
                 </span>
                 <input
                   type="file"
@@ -684,47 +645,63 @@ export function AdminProductsTab({
               </label>
             )}
           </div>
-        </section>
 
-        {/* Details Card */}
-        <section className="sw-card-surface space-y-3 p-4">
-          <h3 className="text-sm font-bold">Product details</h3>
+          <div>
+            <button
+              type="button"
+              disabled={draft.images.length === 0 || busy}
+              onClick={handleSynthesize}
+              className="sw-admp"
+            >
+              {synthesizing ? (
+                <Loader2 size={13} className="animate-spin" />
+              ) : (
+                <Sparkles size={13} />
+              )}
+              <span>{synthesizing ? 'Analyzing…' : 'AI Synthesize'}</span>
+            </button>
+          </div>
+          <div className="text-xs text-[var(--muted)]">
+            The first photo is the cover. AI reads it to fill the form, and you
+            can edit everything afterwards.
+          </div>
+        </div>
 
-          <label className="block text-[13px] text-[var(--muted)]">
+        <div className="sw-arow">
+          <label className="sw-f">
             Product name
             <input
               value={draft.name}
               onChange={(e) => handleNameChange(e.target.value)}
-              placeholder="e.g. Wrap midi dress"
-              className="sw-admin-input mt-1"
+            />
+          </label>
+
+          <label className="sw-f">
+            Short name, shown on product cards
+            <input
+              maxLength={40}
+              value={draft.shortName}
+              onChange={(e) => updateDraft({ shortName: e.target.value })}
             />
           </label>
 
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            <label className="block text-[13px] text-[var(--muted)]">
-              Brand (optional)
+            <label className="sw-f">
+              Brand
               <input
                 list="sw-brand-list"
                 value={draft.brand}
                 onChange={(e) => updateDraft({ brand: e.target.value })}
-                placeholder="e.g. Zara, Nike, Silv"
-                className="sw-admin-input mt-1"
               />
-              <datalist id="sw-brand-list">
-                {knownBrands.map((b) => (
-                  <option key={b} value={b} />
-                ))}
-              </datalist>
             </label>
 
-            <label className="block text-[13px] text-[var(--muted)]">
+            <label className="sw-f">
               Category
               <select
                 value={draft.cat}
                 onChange={(e) =>
                   updateDraft({ cat: e.target.value as Category })
                 }
-                className="sw-admin-input mt-1"
               >
                 {CATEGORIES.map((c) => (
                   <option key={c} value={c}>
@@ -735,29 +712,28 @@ export function AdminProductsTab({
             </label>
           </div>
 
-          <label className="block text-[13px] text-[var(--muted)]">
-            <div className="flex items-center justify-between gap-2">
-              <span>Description</span>
-              <span className="text-[11px] font-medium text-[var(--muted)]">
-                {wordCount} {wordCount === 1 ? 'word' : 'words'}
-              </span>
-            </div>
+          <datalist id="sw-brand-list">
+            {knownBrands.map((b) => (
+              <option key={b} value={b} />
+            ))}
+          </datalist>
+
+          <label className="sw-f">
+            <span>
+              Promo description · {wordCount} words · aim for 10 to 20
+            </span>
             <textarea
-              rows={6}
+              rows={4}
               value={draft.description}
               onChange={(e) => updateDraft({ description: e.target.value })}
-              placeholder="Fabric, fit, styling notes, and care instructions…"
-              className="mt-1 w-full rounded-[20px] border-[1.5px] border-[var(--line)] bg-[var(--bg)] px-3.5 py-2.5 text-[15px] text-[var(--ink)]"
             />
           </label>
-        </section>
+        </div>
 
-        {/* Pricing & URL Card */}
-        <section className="sw-card-surface space-y-3 p-4">
-          <h3 className="text-sm font-bold">Pricing &amp; product URL</h3>
-
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-            <label className="block text-[13px] text-[var(--muted)]">
+        <h3>Pricing</h3>
+        <div className="sw-arow">
+          <div className="grid grid-cols-3 gap-2">
+            <label className="sw-f">
               Base price ({settings.currency})
               <input
                 type="number"
@@ -765,24 +741,21 @@ export function AdminProductsTab({
                 step="0.01"
                 value={draft.base}
                 onChange={(e) => handleBaseChange(e.target.value)}
-                placeholder="0"
-                className="sw-admin-input mt-1"
               />
             </label>
 
-            <label className="block text-[13px] text-[var(--muted)]">
-              Markup (%)
+            <label className="sw-f">
+              Markup %
               <input
                 type="number"
                 min="0"
                 step="1"
                 value={draft.markup}
                 onChange={(e) => handleMarkupChange(e.target.value)}
-                className="sw-admin-input mt-1"
               />
             </label>
 
-            <label className="block text-[13px] text-[var(--muted)]">
+            <label className="sw-f">
               Selling price ({settings.currency})
               <input
                 type="number"
@@ -790,8 +763,6 @@ export function AdminProductsTab({
                 step="0.01"
                 value={draft.price}
                 onChange={(e) => updateDraft({ price: e.target.value })}
-                placeholder="0"
-                className="sw-admin-input mt-1 font-bold"
               />
             </label>
           </div>
@@ -802,18 +773,16 @@ export function AdminProductsTab({
               {stockNum !== null && stockNum <= lowThreshold && (
                 <>
                   {' · '}
-                  <span className="font-bold text-[#D6453D]">Low stock</span>
+                  <span className="font-bold text-[#D6453D]">low stock</span>
                 </>
               )}
             </div>
           )}
 
-          <label className="block text-[13px] text-[var(--muted)]">
+          <label className="sw-f">
             Product URL
-            <div className="mt-1 flex items-center overflow-hidden rounded-full border-[1.5px] border-[var(--line)] bg-[var(--bg)]">
-              <span className="select-none pl-3.5 pr-1 font-mono text-xs text-[var(--muted)]">
-                /product/
-              </span>
+            <div className="sw-slug">
+              <span>/product/</span>
               <input
                 value={draft.slug}
                 onChange={(e) =>
@@ -824,63 +793,50 @@ export function AdminProductsTab({
                     slug: slugifyProductName(draft.slug || draft.name),
                   })
                 }
-                placeholder="wrap-midi-dress"
-                className="w-full border-0 bg-transparent py-2.5 pr-3.5 pl-0 font-mono text-sm text-[var(--ink)] outline-none"
               />
             </div>
           </label>
-        </section>
+        </div>
 
-        {/* Sizes & Stock Card */}
-        <section className="sw-card-surface space-y-3 p-4">
-          <h3 className="text-sm font-bold">Sizes &amp; stock</h3>
-
+        <h3>Sizes and stock</h3>
+        <div className="sw-arow">
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            <label className="block text-[13px] text-[var(--muted)]">
+            <label className="sw-f">
               Size type
               <select
                 value={draft.sizeType}
                 onChange={(e) =>
                   handleSizeTypeChange(e.target.value as SizeType)
                 }
-                className="sw-admin-input mt-1"
               >
-                <option value="clothing">Clothing (XS–XL)</option>
-                <option value="shoes">Shoes (EU 36–45)</option>
-                <option value="none">One size / none</option>
+                <option value="clothing">clothing</option>
+                <option value="shoes">shoes</option>
+                <option value="none">none</option>
               </select>
             </label>
 
-            <label className="block text-[13px] text-[var(--muted)]">
-              Stock (blank = untracked)
+            <label className="sw-f">
+              Stock, blank = not tracked
               <input
                 type="number"
                 min="0"
                 value={draft.stock}
                 onChange={(e) => updateDraft({ stock: e.target.value })}
-                placeholder="Untracked"
-                className="sw-admin-input mt-1"
               />
             </label>
           </div>
 
-          <label className="block text-[13px] text-[var(--muted)]">
-            Sizes (comma-separated)
+          <label className="sw-f">
+            Sizes, separated by commas
             <input
               value={draft.sizesText}
               disabled={draft.sizeType === 'none'}
               onChange={(e) => updateDraft({ sizesText: e.target.value })}
-              placeholder={
-                draft.sizeType === 'none'
-                  ? 'No sizes (one size)'
-                  : SIZE_TYPE_DEFAULTS[draft.sizeType].join(', ')
-              }
-              className="sw-admin-input mt-1 disabled:opacity-50"
             />
           </label>
 
-          <label className="flex cursor-pointer items-center justify-between gap-2 pt-1 text-sm">
-            <span>Show as sold out on the storefront</span>
+          <label className="flex cursor-pointer items-center justify-between gap-2 text-sm">
+            <span>Show as sold out on the site</span>
             <input
               type="checkbox"
               checked={draft.outOfStock}
@@ -888,73 +844,51 @@ export function AdminProductsTab({
               className="h-4 w-4 accent-[var(--accent)]"
             />
           </label>
-        </section>
+        </div>
 
-        {/* Action Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => handleSave('draft')}
-              className="sw-btn-outline inline-flex items-center gap-1.5 text-sm"
-            >
-              {savingMode === 'draft' ? (
-                <Loader2 size={15} className="animate-spin" />
-              ) : (
-                <Save size={15} />
-              )}
-              <span>
-                {savingMode === 'draft' ? 'Saving…' : 'Save as draft'}
-              </span>
-            </button>
+        <div className="mt-3.5 grid grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => handleSave('draft')}
+            className="sw-admx"
+          >
+            {savingMode === 'draft' ? 'Saving…' : 'Save as draft'}
+          </button>
 
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => handleSave('published')}
-              className="sw-btn-primary inline-flex items-center gap-1.5 text-sm"
-            >
-              {savingMode === 'published' ? (
-                <Loader2 size={15} className="animate-spin" />
-              ) : (
-                <Save size={15} />
-              )}
-              <span>
-                {savingMode === 'published' ? 'Publishing…' : 'Publish'}
-              </span>
-            </button>
-          </div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => handleSave('published')}
+            className="sw-admp"
+          >
+            {savingMode === 'published' ? 'Publishing…' : 'Publish'}
+          </button>
+        </div>
 
-          {draft.id && (
+        {draft.id && (
+          <div className="mt-2.5">
             <button
               type="button"
               disabled={busy}
               onClick={handleDelete}
               onBlur={() => setConfirmDelete(false)}
-              className="sw-btn-outline inline-flex items-center gap-1.5 text-xs text-[#D6453D]"
+              className="sw-admx text-[#D6453D]!"
             >
-              <Trash2 size={14} />
-              <span>
-                {confirmDelete ? 'Tap again to delete' : 'Delete product'}
-              </span>
+              {confirmDelete ? 'Tap again to delete' : 'Delete product'}
             </button>
-          )}
-        </div>
+          </div>
+        )}
       </div>
     );
   }
 
-  // -------- PRODUCTS LIST VIEW --------
+  // -------- PRODUCTS LIST VIEW (exact admin__1__4d747823 vList2) --------
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2.5">
-        <button
-          type="button"
-          onClick={openNewProduct}
-          className="sw-btn-primary inline-flex shrink-0 items-center gap-1.5"
-        >
-          <Plus size={16} />
+    <div>
+      <div className="grid grid-cols-2 items-center gap-2.5">
+        <button type="button" onClick={openNewProduct} className="sw-admp">
+          <Plus size={14} />
           <span>New product</span>
         </button>
 
@@ -962,77 +896,60 @@ export function AdminProductsTab({
           type="search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search products by name, brand, or category"
+          placeholder="Search products"
           aria-label="Search products"
-          className="sw-admin-input min-w-[200px] flex-1"
+          className="sw-si"
         />
       </div>
 
       {filteredProducts.length === 0 ? (
-        <div className="sw-card-surface p-6 text-center text-sm text-[var(--muted)]">
+        <p className="sw-admmsg px-0!">
           {products.length === 0
-            ? 'No products yet. Tap "New product" to add your first item.'
+            ? 'No products yet. Tap New product and upload a photo to let AI fill in the details.'
             : 'No products match your search.'}
-        </div>
+        </p>
       ) : (
-        <div className="space-y-2">
-          {filteredProducts.map((p) => {
-            const thumb = getImageUrl(p.images?.[0]);
-            const isDraft = p.status === 'draft';
-            return (
-              <div
-                key={p.id}
-                className="sw-card-surface flex items-center gap-3 p-3"
-              >
-                {thumb ? (
+        filteredProducts.map((p) => {
+          const thumb = getImageUrl(p.images?.[0]);
+          const isDraft = p.status === 'draft';
+          return (
+            <div key={p.id} className="sw-arow sw-prow">
+              <div className="sw-pth">
+                {thumb && (
                   <img
                     src={thumb}
                     alt=""
                     loading="lazy"
                     referrerPolicy="no-referrer"
-                    className="h-12 w-12 shrink-0 rounded-2xl border border-[var(--line)] object-cover"
                   />
-                ) : (
-                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-[var(--line)] bg-[var(--bg)] text-[10px] text-[var(--muted)]">
-                    No img
-                  </div>
                 )}
-
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <b className="truncate text-sm">{p.name}</b>
-                    <span
-                      className={`st-badge ${isDraft ? 'st-New' : 'st-Paid'}`}
-                    >
-                      {isDraft ? 'Draft' : 'Published'}
-                    </span>
-                    {p.outOfStock && (
-                      <span className="st-badge st-Cancelled">Sold out</span>
-                    )}
-                  </div>
-                  <div className="mt-0.5 truncate text-xs text-[var(--muted)]">
-                    {p.cat}
-                    {p.brand ? ` · ${p.brand}` : ''}
-                    {' · '}
-                    {formatMoney(p.priceCents, settings.currency)}
-                    {' · '}
-                    {p.stockQty == null
-                      ? 'Untracked'
-                      : `${p.stockQty} in stock`}
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => openEditProduct(p)}
-                  className="sw-btn-outline shrink-0 px-3.5 py-1.5 text-xs"
-                >
-                  Edit
-                </button>
               </div>
-            );
-          })}
-        </div>
+
+              <div className="min-w-0">
+                <b className="block truncate">{p.name || 'Untitled'}</b>
+                <div className="truncate text-xs text-[var(--muted)]">
+                  {p.cat}
+                  {p.brand ? ` · ${p.brand}` : ''}
+                  {' · '}
+                  {formatMoney(p.priceCents, settings.currency)}
+                  {p.stockQty != null ? ` · ${p.stockQty} in stock` : ''}
+                </div>
+              </div>
+
+              <span className={`st-badge ${isDraft ? 'st-New' : 'st-Paid'}`}>
+                {isDraft ? 'Draft' : 'Published'}
+              </span>
+
+              <button
+                type="button"
+                onClick={() => openEditProduct(p)}
+                className="sw-admx"
+              >
+                Edit
+              </button>
+            </div>
+          );
+        })
       )}
     </div>
   );

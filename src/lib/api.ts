@@ -14,6 +14,7 @@ import { auth } from './firebaseClient';
 export interface PublicProduct {
   id: string;
   name: string;
+  shortName?: string;
   brand?: string;
   slug?: string;
   cat: Product['cat'];
@@ -29,6 +30,7 @@ export interface PublicProduct {
 
 export interface SynthesizeProductResult {
   name: string;
+  short_name?: string;
   brand: string;
   category: Category;
   description: string;

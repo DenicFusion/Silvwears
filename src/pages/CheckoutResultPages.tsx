@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import { StoreFooter } from '../components/StoreFooter';
 import { StoreHeader } from '../components/StoreHeader';
 import {
   verifyCheckoutReference,
@@ -17,7 +18,7 @@ import { useTheme } from '../lib/useTheme';
 import { formatMoney } from '../shared/types';
 
 export function CheckoutSuccessPage() {
-  const { theme, toggleTheme } = useTheme();
+  const { theme, setTheme } = useTheme();
   const [params] = useSearchParams();
   const reference = params.get('reference') || params.get('trxref') || '';
   const [loading, setLoading] = useState(true);
@@ -57,7 +58,7 @@ export function CheckoutSuccessPage() {
         cartCount={0}
         onOpenCart={() => {}}
         theme={theme}
-        onToggleTheme={toggleTheme}
+        onSelectTheme={setTheme}
         showNavLinks={false}
       />
 
@@ -204,12 +205,13 @@ export function CheckoutSuccessPage() {
           )}
         </div>
       </main>
+      <StoreFooter storeName="Silv Wears" />
     </div>
   );
 }
 
 export function CheckoutFailedPage() {
-  const { theme, toggleTheme } = useTheme();
+  const { theme, setTheme } = useTheme();
   const [params] = useSearchParams();
   const ref = params.get('reference');
 
@@ -220,7 +222,7 @@ export function CheckoutFailedPage() {
         cartCount={0}
         onOpenCart={() => {}}
         theme={theme}
-        onToggleTheme={toggleTheme}
+        onSelectTheme={setTheme}
         showNavLinks={false}
       />
 
@@ -246,6 +248,7 @@ export function CheckoutFailedPage() {
           </div>
         </div>
       </main>
+      <StoreFooter storeName="Silv Wears" />
     </div>
   );
 }

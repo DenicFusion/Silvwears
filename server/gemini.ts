@@ -11,6 +11,7 @@ export interface SynthesizeProductInput {
 
 export interface SynthesizeProductResult {
   name: string;
+  short_name: string;
   brand: string;
   category: string;
   description: string;
@@ -84,9 +85,10 @@ export async function synthesizeProductFromImage(
   const prompt = `You are a product copywriter for a clothing and accessories store. Look at the product photo and fill in the listing.
 Rules:
 - name: a refined, appealing product title (max 8 words). No brand in the title unless it is clearly visible on the item.
+- short_name: a crisp short label for product cards, 2 to 4 words and at most 28 characters (no brand unless essential).
 - brand: only if a logo or label is clearly visible; otherwise an empty string. If it matches one of these known brands, use that exact spelling: ${known.join(', ') || '(none)'}.
 - category: the best fit from this list: ${cats.join(', ') || 'Women, Men, Kids, Accessories'}.
-- description: persuasive, 80 to 100 words, in this tone: ${input.tone || 'warm and confident'}. Plain text, no emojis, no hype claims you cannot see in the photo.
+- description: a crisp promotional blurb of 10 to 20 words, in this tone: ${input.tone || 'warm and confident'}. Plain text, no emojis, no hype claims you cannot see in the photo.
 - base_price: your estimate of the raw cost / market value as a number in ${input.currency || 'NGN'}. It is only a starting point for the owner to review.
 - size_type: "clothing", "shoes" or "none". sizes: sensible default sizes for that type (empty array for none).`;
 
@@ -96,6 +98,7 @@ Rules:
       type: Type.OBJECT,
       properties: {
         name: { type: Type.STRING },
+        short_name: { type: Type.STRING },
         brand: { type: Type.STRING },
         category: cats.length
           ? { type: Type.STRING, enum: cats }
@@ -113,6 +116,7 @@ Rules:
       },
       required: [
         'name',
+        'short_name',
         'brand',
         'category',
         'description',
@@ -178,8 +182,15 @@ Rules:
       ? parsed.size_type
       : 'none';
 
+  const rawName = String(parsed.name || '').trim().slice(0, 120);
+  const rawShortName = String(parsed.short_name || '')
+    .replace(/[<>|]/g, '')
+    .trim()
+    .slice(0, 28);
+
   return {
-    name: String(parsed.name || '').trim().slice(0, 120),
+    name: rawName,
+    short_name: rawShortName,
     brand: String(parsed.brand || '').trim().slice(0, 80),
     category: String(parsed.category || cats[0] || 'Women').trim(),
     description: String(parsed.description || '').trim().slice(0, 2000),

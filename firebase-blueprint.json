@@ -7,6 +7,7 @@
       "properties": {
         "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "shortName": { "type": "string", "maxLength": 60 },
         "brand": { "type": "string", "maxLength": 80 },
         "slug": { "type": "string", "maxLength": 80, "pattern": "^[a-z0-9\\-]+$" },
         "status": { "type": "string", "enum": ["draft", "published"] },
@@ -107,6 +108,7 @@
         "knownBrands": { "type": "array" },
         "aboutBgImage": { "type": "string", "maxLength": 1500 },
         "welcomeModal": { "type": "object" },
+        "social": { "type": "object" },
         "slides": { "type": "array" },
         "catImages": { "type": "object" },
         "updatedAt": { "type": "integer" }

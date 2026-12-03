@@ -1,10 +1,11 @@
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
+import { StoreFooter } from '../components/StoreFooter';
 import { StoreHeader } from '../components/StoreHeader';
 import { useTheme } from '../lib/useTheme';
 
 function LegalShell({ title, children }: { title: string; children: ReactNode }) {
-  const { theme, toggleTheme } = useTheme();
+  const { theme, setTheme } = useTheme();
 
   return (
     <div className="min-h-screen">
@@ -13,7 +14,7 @@ function LegalShell({ title, children }: { title: string; children: ReactNode })
         cartCount={0}
         onOpenCart={() => {}}
         theme={theme}
-        onToggleTheme={toggleTheme}
+        onSelectTheme={setTheme}
         showNavLinks={false}
       />
       <main className="sw-wrap py-10">
@@ -36,6 +37,7 @@ function LegalShell({ title, children }: { title: string; children: ReactNode })
           </div>
         </article>
       </main>
+      <StoreFooter storeName="Silv Wears" />
     </div>
   );
 }

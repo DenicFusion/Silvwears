@@ -1,13 +1,17 @@
-import { Moon, Sun } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { ThemeMode } from '../lib/useTheme';
+import { sanitizeDigits, type SocialLinks } from '../shared/types';
+import { BrandMark, SocialIconsRow, WhatsAppIcon } from './BrandMark';
 
 interface StoreHeaderProps {
   storeName: string;
   cartCount: number;
   onOpenCart: () => void;
   theme: ThemeMode;
-  onToggleTheme: () => void;
+  onSelectTheme: (mode: ThemeMode) => void;
+  whatsappNumber?: string;
+  social?: SocialLinks;
   showNavLinks?: boolean;
 }
 
@@ -16,36 +20,60 @@ export function StoreHeader({
   cartCount,
   onOpenCart,
   theme,
-  onToggleTheme,
+  onSelectTheme,
+  whatsappNumber = '',
+  social,
   showNavLinks = true,
 }: StoreHeaderProps) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
+
   const parts = storeName.trim().split(/\s+/);
   const firstWord = parts[0] || 'Silv';
   const restWords = parts.slice(1).join(' ') || 'Wears';
+
+  const waDigits = sanitizeDigits(whatsappNumber);
+  const waHref = `https://wa.me/${waDigits}`;
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    closeBtnRef.current?.focus();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [menuOpen]);
 
   return (
     <header className="sw-header">
       <div className="sw-pill-bar">
         <Link
           to="/"
-          className="font-display text-[24px] font-extrabold tracking-[-0.03em] text-inherit no-underline"
+          className="sw-logo"
+          aria-label={`${storeName} home`}
         >
-          {firstWord}
-          <span className="text-[#8D9BFF]">{restWords}</span>
+          <BrandMark />
+          <span>
+            {firstWord}
+            <span className="sw-logo-accent">{restWords}</span>
+          </span>
         </Link>
 
-        <nav className="flex items-center gap-4 sm:gap-5" aria-label="Primary">
+        <nav className="flex items-center gap-2" aria-label="Primary">
           {showNavLinks && (
             <>
               <Link
                 to="/#shop"
-                className="hidden text-[15px] font-medium text-inherit no-underline hover:opacity-80 sm:inline"
+                className="mr-1.5 hidden text-[15px] font-medium text-inherit no-underline hover:opacity-75 sm:inline"
               >
                 Shop
               </Link>
               <Link
                 to="/#about"
-                className="hidden text-[15px] font-medium text-inherit no-underline hover:opacity-80 sm:inline"
+                className="mr-1.5 hidden text-[15px] font-medium text-inherit no-underline hover:opacity-75 sm:inline"
               >
                 About
               </Link>
@@ -54,28 +82,107 @@ export function StoreHeader({
 
           <button
             type="button"
-            onClick={onToggleTheme}
-            aria-label={
-              theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'
-            }
-            className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-[#2E364C] bg-transparent text-[#EEF0F5] transition hover:bg-[#1B2133]"
+            onClick={onOpenCart}
+            aria-label={`Open cart, ${cartCount} items`}
+            className="sw-ib"
           >
-            {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M5 8h14l-1 12H6z" />
+              <path d="M9 8V6a3 3 0 0 1 6 0v2" />
+            </svg>
+            <b>{cartCount}</b>
           </button>
 
           <button
             type="button"
-            onClick={onOpenCart}
-            aria-label={`Open cart, ${cartCount} items`}
-            className="cursor-pointer rounded-full border-0 bg-[#EEF0F5] px-4 py-2 text-[14px] font-bold text-[#12151F] transition hover:opacity-90"
+            onClick={() => setMenuOpen(true)}
+            aria-label="Open menu"
+            aria-expanded={menuOpen}
+            className="sw-ib"
           >
-            Cart
-            <b className="ml-1.5 inline-block min-w-[20px] rounded-full bg-[#8D9BFF] px-1.5 text-center text-[12px] text-[#111522]">
-              {cartCount}
-            </b>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 7h16M4 12h16M4 17h16" />
+            </svg>
           </button>
         </nav>
       </div>
+
+      {/* Left Slide-in Navigation Drawer */}
+      <div
+        className={`sw-mscrim ${menuOpen ? 'open' : ''}`}
+        onClick={() => setMenuOpen(false)}
+        aria-hidden="true"
+      />
+      <aside
+        className={`sw-menu ${menuOpen ? 'open' : ''}`}
+        aria-label="Menu"
+        aria-hidden={!menuOpen}
+      >
+        <div className="sw-mtop">
+          <div className="sw-mbrand">
+            <BrandMark />
+            <span>
+              {firstWord}
+              <i>{restWords}</i>
+            </span>
+          </div>
+          <button
+            ref={closeBtnRef}
+            type="button"
+            onClick={() => setMenuOpen(false)}
+            aria-label="Close menu"
+            className="sw-ib"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M6 6l12 12M18 6L6 18" />
+            </svg>
+          </button>
+        </div>
+
+        <div className="sw-mlinks">
+          <Link to="/#top" onClick={() => setMenuOpen(false)}>
+            Home
+          </Link>
+          <Link to="/#about" onClick={() => setMenuOpen(false)}>
+            About
+          </Link>
+          <Link to="/#shop" onClick={() => setMenuOpen(false)}>
+            Shop
+          </Link>
+          <Link to="/#contact" onClick={() => setMenuOpen(false)}>
+            Contact
+          </Link>
+        </div>
+
+        <div className="sw-mtheme" role="group" aria-label="Theme">
+          <span>Theme</span>
+          <div className="sw-mtheme-grp">
+            {(['system', 'light', 'dark'] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={theme === mode}
+                onClick={() => onSelectTheme(mode)}
+              >
+                {mode.charAt(0).toUpperCase() + mode.slice(1)}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <a
+          href={waHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={() => setMenuOpen(false)}
+          className="sw-mwa"
+        >
+          <WhatsAppIcon size={18} />
+          <span>Chat with us on WhatsApp</span>
+        </a>
+
+        <SocialIconsRow whatsappNumber={whatsappNumber} social={social} />
+      </aside>
     </header>
   );
 }

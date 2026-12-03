@@ -117,6 +117,7 @@ publicRouter.get('/storefront', async (_req: Request, res: Response) => {
       .map((p) => ({
         id: p.id,
         name: p.name,
+        ...(p.shortName ? { shortName: p.shortName } : {}),
         ...(p.brand ? { brand: p.brand } : {}),
         ...(p.slug ? { slug: p.slug } : {}),
         cat: p.cat,

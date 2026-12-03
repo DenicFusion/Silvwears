@@ -31,10 +31,12 @@ import {
   sanitizeDigits,
   type ExpenseCategory,
 } from '../../shared/types';
+import { AdminAppearanceTab } from './AdminAppearanceTab';
 import { AdminDashboardTab } from './AdminDashboardTab';
 import { AdminLoginView } from './AdminLoginView';
 import { AdminOrdersTab } from './AdminOrdersTab';
 import { AdminProductsTab, type AdminToastTone } from './AdminProductsTab';
+import { AdminPromotionsTab } from './AdminPromotionsTab';
 import { AdminSettingsTab } from './AdminSettingsTab';
 
 interface AdminToast {
@@ -47,8 +49,10 @@ const ADMIN_TABS = [
   'Dashboard',
   'Orders',
   'Products',
+  'Promotions',
   'Customers',
   'Expenses',
+  'Appearance',
   'Activity',
   'Settings',
 ] as const;
@@ -134,6 +138,7 @@ export function AdminPanelPage() {
         orders: Array.isArray(payload.orders) ? payload.orders : [],
         expenses: Array.isArray(payload.expenses) ? payload.expenses : [],
         logs: Array.isArray(payload.logs) ? payload.logs : [],
+        promotions: Array.isArray(payload.promotions) ? payload.promotions : [],
       });
     } catch (err) {
       setLoadError(
@@ -408,6 +413,7 @@ export function AdminPanelPage() {
               <AdminOrdersTab
                 orders={data.orders}
                 products={data.products}
+                promotions={data.promotions}
                 settings={data.settings}
                 onRefresh={loadBootstrap}
                 onMessage={(msg) => showToast(msg, 'info')}
@@ -416,6 +422,17 @@ export function AdminPanelPage() {
 
             {activeTab === 'Products' && (
               <AdminProductsTab
+                products={data.products}
+                settings={data.settings}
+                onRefresh={loadBootstrap}
+                onMessage={setStatusMessage}
+                onToast={showToast}
+              />
+            )}
+
+            {activeTab === 'Promotions' && (
+              <AdminPromotionsTab
+                promotions={data.promotions}
                 products={data.products}
                 settings={data.settings}
                 onRefresh={loadBootstrap}
@@ -559,6 +576,16 @@ export function AdminPanelPage() {
                   ))
                 )}
               </div>
+            )}
+
+            {activeTab === 'Appearance' && (
+              <AdminAppearanceTab
+                key={data.settings.updatedAt}
+                settings={data.settings}
+                onRefresh={loadBootstrap}
+                onMessage={setStatusMessage}
+                onToast={showToast}
+              />
             )}
 
             {activeTab === 'Activity' && (

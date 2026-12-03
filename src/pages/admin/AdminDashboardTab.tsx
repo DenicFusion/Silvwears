@@ -45,8 +45,13 @@ export function AdminDashboardTab({
       0
     );
     const refunded = (o.refunds || []).reduce((r, x) => r + x.amountCents, 0);
-    return sum + (itemMargin - refunded);
+    return sum + (itemMargin - (o.discountCents || 0) - refunded);
   }, 0);
+
+  const discounts30Cents = liveOrders30.reduce(
+    (sum, o) => sum + (o.discountCents || 0),
+    0
+  );
 
   const expenseCents = expenses30.reduce((sum, e) => sum + e.amountCents, 0);
   const netProfitCents = grossProfitCents - expenseCents;
@@ -94,6 +99,7 @@ export function AdminDashboardTab({
   const kpis = [
     { label: 'Revenue, 30 days', value: formatMoney(revenueCents, settings.currency) },
     { label: 'Orders, 30 days', value: String(liveOrders30.length) },
+    { label: 'Discounts, 30 days', value: formatMoney(discounts30Cents, settings.currency) },
     { label: 'Gross profit', value: formatMoney(grossProfitCents, settings.currency) },
     { label: 'Expenses', value: formatMoney(expenseCents, settings.currency) },
     { label: 'Net profit', value: formatMoney(netProfitCents, settings.currency) },

@@ -1,22 +1,26 @@
 import { ArrowLeft, ChevronLeft, ChevronRight, ShoppingBag } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ProductCard } from '../components/ProductCard';
+import { PromoTopBar } from '../components/PromoTopBar';
 import { StoreFooter } from '../components/StoreFooter';
 import { StoreHeader } from '../components/StoreHeader';
 import { useStore } from '../lib/StoreContext';
 import { useTheme } from '../lib/useTheme';
-import { CATEGORY_PATTERNS, getProductSizes } from '../shared/defaults';
+import { getCategoryPattern, getProductSizes } from '../shared/defaults';
+import { getProductSalePricing } from '../shared/promotions';
 import { formatMoney, makeCartKey } from '../shared/types';
 
 const DEFAULT_TITLE = 'Silv Wears — Clothing & accessories for the whole family';
 
 export function ProductPage() {
   const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const { theme, setTheme } = useTheme();
   const {
     settings,
     products,
+    promotions,
     loading,
     error,
     refreshStorefront,
@@ -26,6 +30,9 @@ export function ProductPage() {
     getProductTotalQty,
     addToCart,
     adjustQty,
+    activeSeasonalTheme,
+    seasonalEnabled,
+    setSeasonalEnabled,
   } = useStore();
 
   const product = useMemo(
@@ -39,7 +46,6 @@ export function ProductPage() {
   const [selectedSize, setSelectedSize] = useState<string>('');
   const [sizeError, setSizeError] = useState<string | null>(null);
 
-  // Reset local view state & scroll to top when navigating between products
   useEffect(() => {
     setPhotoIdx(0);
     setSelectedSize('');
@@ -47,7 +53,6 @@ export function ProductPage() {
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, [id]);
 
-  // Update browser tab title to the product name
   useEffect(() => {
     if (product) {
       document.title = `${product.name} — ${settings.storeName}`;
@@ -65,7 +70,6 @@ export function ProductPage() {
   );
   const hasSizes = sizes.length > 0;
 
-  // Related products: 6 items, same category first, then others, excluding current
   const relatedProducts = useMemo(() => {
     if (!product) return [];
     const others = products.filter((p) => p.id !== product.id);
@@ -96,6 +100,8 @@ export function ProductPage() {
     typeof product.stockQty === 'number' &&
     totalProductQty >= product.stockQty;
 
+  const sale = product ? getProductSalePricing(product, promotions) : null;
+
   const handleAddClick = () => {
     if (!product || product.outOfStock) return;
     if (hasSizes && !selectedSize) {
@@ -108,6 +114,15 @@ export function ProductPage() {
 
   return (
     <div id="top" className="min-h-screen">
+      <PromoTopBar
+        promotions={promotions}
+        onSelectDestination={(dest) =>
+          navigate(`/?cat=${encodeURIComponent(dest)}#shop`)
+        }
+        seasonalTheme={seasonalEnabled ? activeSeasonalTheme : 'off'}
+        decorHeaderFooter={settings.seasonal.decorHeaderFooter}
+      />
+
       <StoreHeader
         storeName={settings.storeName}
         cartCount={cartCount}
@@ -116,6 +131,10 @@ export function ProductPage() {
         onSelectTheme={setTheme}
         whatsappNumber={settings.whatsappNumber}
         social={settings.social}
+        seasonalTheme={activeSeasonalTheme}
+        decorHeaderFooter={settings.seasonal.decorHeaderFooter}
+        seasonalEnabled={seasonalEnabled}
+        onToggleSeasonal={setSeasonalEnabled}
       />
 
       <main className="sw-wrap pt-5 pb-14">
@@ -181,8 +200,8 @@ export function ProductPage() {
               {/* Photo Gallery */}
               <div className="space-y-3">
                 <div
-                  className="relative aspect-[4/5] w-full overflow-hidden rounded-[34px] border border-[var(--line)]"
-                  style={{ background: CATEGORY_PATTERNS[product.cat] }}
+                  className="sw-pdp-media relative aspect-[4/5] w-full overflow-hidden rounded-[34px] border border-[var(--line)]"
+                  style={{ background: getCategoryPattern(product.cat) }}
                 >
                   {activeImg ? (
                     <img
@@ -199,12 +218,16 @@ export function ProductPage() {
                     </div>
                   )}
 
+                  {sale && sale.discountPercent > 0 && (
+                    <span className="sw-sale-badge">-{sale.discountPercent}%</span>
+                  )}
+
                   <span className="absolute bottom-3.5 left-3.5 z-10 rounded-full bg-[#080814]/70 px-3 py-1 text-xs font-medium text-white">
                     {product.cat}
                   </span>
 
                   {product.outOfStock && (
-                    <span className="absolute top-3.5 left-3.5 z-10 rounded-full bg-[#12151F]/85 px-3 py-1 text-xs font-bold text-white">
+                    <span className="absolute top-3.5 right-3.5 z-10 rounded-full bg-[#12151F]/85 px-3 py-1 text-xs font-bold text-white">
                       Sold out
                     </span>
                   )}
@@ -290,8 +313,22 @@ export function ProductPage() {
 
                 <div className="mt-3 flex flex-wrap items-baseline gap-3">
                   <span className="font-display text-[28px] font-extrabold">
-                    {formatMoney(product.priceCents, settings.currency)}
+                    {formatMoney(
+                      sale ? sale.finalPriceCents : product.priceCents,
+                      settings.currency
+                    )}
                   </span>
+
+                  {sale && sale.discountPercent > 0 && (
+                    <>
+                      <span className="text-lg text-[var(--muted)] line-through">
+                        {formatMoney(sale.basePriceCents, settings.currency)}
+                      </span>
+                      <span className="rounded-full bg-[#D6453D] px-2.5 py-0.5 text-xs font-bold text-white">
+                        -{sale.discountPercent}%
+                      </span>
+                    </>
+                  )}
 
                   {product.outOfStock ? (
                     <span className="rounded-full bg-[#D6453D]/15 px-3 py-1 text-xs font-bold text-[#D6453D]">
@@ -312,7 +349,6 @@ export function ProductPage() {
                   </p>
                 )}
 
-                {/* Sizes */}
                 {hasSizes ? (
                   <div className="mt-6">
                     <div className="mb-2.5 flex items-center justify-between">
@@ -369,7 +405,6 @@ export function ProductPage() {
                   <p className="mt-5 text-sm text-[var(--muted)]">One size</p>
                 )}
 
-                {/* Add-to-cart / Stepper / View cart */}
                 <div className="mt-6 flex flex-wrap items-center gap-3">
                   {product.outOfStock ? (
                     <button
@@ -458,6 +493,7 @@ export function ProductPage() {
                       key={rel.id}
                       product={rel}
                       currency={settings.currency}
+                      promotions={promotions}
                       oneSizeQty={getLineQty(rel.id)}
                       totalProductQty={getProductTotalQty(rel.id)}
                       onAddOneSize={(pid) => addToCart(pid)}
@@ -475,6 +511,9 @@ export function ProductPage() {
         storeName={settings.storeName}
         whatsappNumber={settings.whatsappNumber}
         social={settings.social}
+        seasonalTheme={activeSeasonalTheme}
+        decorHeaderFooter={settings.seasonal.decorHeaderFooter}
+        seasonalEnabled={seasonalEnabled}
       />
     </div>
   );

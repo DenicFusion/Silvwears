@@ -9,21 +9,25 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import {
+  adminAddCategory,
+  adminDeleteCategory,
   adminDownloadExport,
+  adminRenameCategory,
   adminSaveKorapaySecret,
   adminSaveSettings,
   adminTestKorapayConnection,
 } from '../../lib/api';
 import { uploadToCloudinary } from '../../lib/cloudinary';
 import {
-  CATEGORIES,
   DEFAULT_AI_TONE,
+  DEFAULT_CATEGORIES,
   DEFAULT_SOCIAL_LINKS,
   DEFAULT_WELCOME_MODAL,
   SUPPORTED_CURRENCIES,
 } from '../../shared/defaults';
 import {
   safeHttpUrl,
+  sanitizeCategoryName,
   sanitizeDigits,
   type AdminPaymentSecretSummary,
   type BannerSlide,
@@ -105,8 +109,14 @@ export function AdminSettingsTab({
   const [welcomeImage, setWelcomeImage] = useState(
     settings.welcomeModal?.image || ''
   );
+  const [categories, setCategories] = useState<string[]>(
+    settings.categories?.length ? settings.categories : DEFAULT_CATEGORIES
+  );
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [renameDrafts, setRenameDrafts] = useState<Record<string, string>>({});
+  const [catBusy, setCatBusy] = useState<string | null>(null);
   const [slides, setSlides] = useState<BannerSlide[]>(settings.slides);
-  const [catImages, setCatImages] = useState<Partial<Record<Category, string>>>(
+  const [catImages, setCatImages] = useState<Record<string, string>>(
     settings.catImages || {}
   );
 
@@ -120,6 +130,71 @@ export function AdminSettingsTab({
   const [copiedWebhook, setCopiedWebhook] = useState(false);
   const [savingAll, setSavingAll] = useState(false);
   const [uploadingKey, setUploadingKey] = useState<string | null>(null);
+
+  const handleAddCategory = async () => {
+    const clean = sanitizeCategoryName(newCategoryName);
+    if (!clean) {
+      notify('Enter a valid category name (no quotes or angle brackets).', 'err');
+      return;
+    }
+    setCatBusy('__add__');
+    try {
+      const res = await adminAddCategory(clean);
+      setCategories(res.categories);
+      setNewCategoryName('');
+      notify(`Added category "${res.category}".`, 'ok');
+      await onRefresh();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not add category.', 'err');
+    } finally {
+      setCatBusy(null);
+    }
+  };
+
+  const handleRenameCategory = async (oldName: string) => {
+    const rawNew = renameDrafts[oldName] ?? oldName;
+    const cleanNew = sanitizeCategoryName(rawNew);
+    if (!cleanNew || cleanNew === oldName) return;
+    setCatBusy(oldName);
+    try {
+      const res = await adminRenameCategory(oldName, cleanNew);
+      setCategories(res.categories);
+      setSlides(res.slides);
+      setCatImages(res.catImages);
+      setRenameDrafts((prev) => {
+        const copy = { ...prev };
+        delete copy[oldName];
+        return copy;
+      });
+      notify(
+        `Renamed "${oldName}" to "${cleanNew}"${
+          res.updatedProducts > 0 ? ` (${res.updatedProducts} product(s) updated)` : ''
+        }.`,
+        'ok'
+      );
+      await onRefresh();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not rename category.', 'err');
+    } finally {
+      setCatBusy(null);
+    }
+  };
+
+  const handleDeleteCategory = async (name: string) => {
+    setCatBusy(name);
+    try {
+      const res = await adminDeleteCategory(name);
+      setCategories(res.categories);
+      setCatImages(res.catImages);
+      setSlides(res.slides);
+      notify(`Deleted category "${name}".`, 'ok');
+      await onRefresh();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not delete category.', 'err');
+    } finally {
+      setCatBusy(null);
+    }
+  };
 
   const handleSaveSettings = async () => {
     const socialInputs = [
@@ -773,10 +848,159 @@ export function AdminSettingsTab({
         </div>
       </div>
 
+      <h3>Categories</h3>
+      <div className="sw-arow">
+        <div className="text-xs text-[var(--muted)]">
+          Manage storefront categories. Renaming updates all products, banner
+          slides and photos automatically. Categories in use cannot be deleted.
+        </div>
+
+        <div className="flex gap-2">
+          <input
+            value={newCategoryName}
+            onChange={(e) => setNewCategoryName(e.target.value)}
+            placeholder="New category name (e.g. Hoodie)"
+            maxLength={40}
+            className="sw-si flex-1"
+          />
+          <button
+            type="button"
+            disabled={catBusy !== null}
+            onClick={handleAddCategory}
+            className="sw-admp shrink-0"
+          >
+            {catBusy === '__add__' ? 'Adding…' : 'Add category'}
+          </button>
+        </div>
+
+        <div className="space-y-2 pt-1">
+          {categories.map((cat) => {
+            const draftVal = renameDrafts[cat] ?? cat;
+            const changed =
+              sanitizeCategoryName(draftVal) !== '' &&
+              sanitizeCategoryName(draftVal) !== cat;
+            return (
+              <div
+                key={cat}
+                className="flex flex-wrap items-center gap-2 border-b border-[var(--line)] pb-2 last:border-b-0 last:pb-0"
+              >
+                <input
+                  value={draftVal}
+                  maxLength={40}
+                  onChange={(e) =>
+                    setRenameDrafts((prev) => ({
+                      ...prev,
+                      [cat]: e.target.value,
+                    }))
+                  }
+                  aria-label={`Category name ${cat}`}
+                  className="sw-si min-w-[140px] flex-1"
+                />
+                {changed && (
+                  <button
+                    type="button"
+                    disabled={catBusy !== null}
+                    onClick={() => handleRenameCategory(cat)}
+                    className="sw-admp py-1.5! text-xs!"
+                  >
+                    {catBusy === cat ? 'Saving…' : 'Rename'}
+                  </button>
+                )}
+                {categories.length > 1 && (
+                  <button
+                    type="button"
+                    disabled={catBusy !== null}
+                    onClick={() => handleDeleteCategory(cat)}
+                    className="sw-admx py-1.5! text-xs! text-[#D6453D]!"
+                  >
+                    Delete
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
       <h3>Banner slides</h3>
       {slides.map((s, idx) => (
         <div key={`${s.c}-${idx}`} className="sw-arow">
-          <b>{s.c}</b>
+          <div className="flex items-center justify-between gap-2">
+            <b>Slide {idx + 1}</b>
+            {slides.length > 1 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setSlides((prev) => prev.filter((_, i) => i !== idx))
+                }
+                className="sw-admx py-1! text-xs! text-[#D6453D]!"
+              >
+                Delete slide
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            <label className="sw-f">
+              Slide category
+              <select
+                value={s.c}
+                onChange={(e) => {
+                  const nextCat = e.target.value;
+                  setSlides((prev) =>
+                    prev.map((x, i) => (i === idx ? { ...x, c: nextCat } : x))
+                  );
+                }}
+              >
+                {Array.from(new Set([...categories, s.c].filter(Boolean))).map(
+                  (c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  )
+                )}
+              </select>
+            </label>
+
+            <label className="sw-f">
+              Button label
+              <input
+                value={s.btn ?? ''}
+                onChange={(e) =>
+                  setSlides((prev) =>
+                    prev.map((x, i) =>
+                      i === idx ? { ...x, btn: e.target.value } : x
+                    )
+                  )
+                }
+                placeholder={`Shop ${s.c.toLowerCase()}`}
+              />
+            </label>
+
+            <label className="sw-f">
+              Button opens
+              <select
+                value={s.to || s.c}
+                onChange={(e) =>
+                  setSlides((prev) =>
+                    prev.map((x, i) =>
+                      i === idx ? { ...x, to: e.target.value } : x
+                    )
+                  )
+                }
+              >
+                <option value="All">All products</option>
+                {Array.from(new Set([...categories, s.c].filter(Boolean))).map(
+                  (c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  )
+                )}
+              </select>
+            </label>
+          </div>
+
           <label className="sw-f">
             Headline
             <input
@@ -836,9 +1060,31 @@ export function AdminSettingsTab({
           </div>
         </div>
       ))}
+      <div className="mt-1 mb-2">
+        <button
+          type="button"
+          onClick={() => {
+            const cat = categories[0] || 'Women';
+            setSlides((prev) => [
+              ...prev,
+              {
+                c: cat,
+                t: `New in ${cat}.`,
+                d: 'Fresh picks ready to order.',
+                btn: `Shop ${cat.toLowerCase()}`,
+                to: cat,
+                img: '',
+              },
+            ]);
+          }}
+          className="sw-admx"
+        >
+          Add banner slide
+        </button>
+      </div>
 
       <h3>Category photos</h3>
-      {CATEGORIES.map((cat) => (
+      {categories.map((cat) => (
         <div key={cat} className="sw-arow">
           <b>{cat}</b>
           <div className="sw-phrow">

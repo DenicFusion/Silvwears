@@ -1,17 +1,27 @@
 import { Link } from 'react-router-dom';
-import { sanitizeDigits, type SocialLinks } from '../shared/types';
+import {
+  sanitizeDigits,
+  type SeasonalThemeId,
+  type SocialLinks,
+} from '../shared/types';
 import { BrandMark, SocialIconsRow } from './BrandMark';
 
 interface StoreFooterProps {
   storeName?: string;
   whatsappNumber?: string;
   social?: SocialLinks;
+  seasonalTheme?: SeasonalThemeId;
+  decorHeaderFooter?: boolean;
+  seasonalEnabled?: boolean;
 }
 
 export function StoreFooter({
   storeName = 'Silv Wears',
   whatsappNumber = '',
   social,
+  seasonalTheme = 'off',
+  decorHeaderFooter = false,
+  seasonalEnabled = true,
 }: StoreFooterProps) {
   const parts = storeName.trim().split(/\s+/);
   const firstWord = parts[0] || 'Silv';
@@ -19,12 +29,36 @@ export function StoreFooter({
   const waDigits = sanitizeDigits(whatsappNumber);
   const waHref = `https://wa.me/${waDigits}`;
 
+  const showChristmasDrift =
+    seasonalEnabled && decorHeaderFooter && seasonalTheme === 'christmas';
+
   return (
-    <footer id="contact" className="sw-footer">
+    <footer id="contact" className="sw-footer relative">
+      {showChristmasDrift && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-3.5 right-0 left-0 h-4 overflow-hidden"
+        >
+          <svg
+            viewBox="0 0 1200 24"
+            preserveAspectRatio="none"
+            className="h-full w-full"
+          >
+            <path
+              d="M0 24 L0 12 C90 2, 180 18, 280 10 C380 2, 470 18, 580 10 C690 2, 790 18, 900 10 C1010 2, 1110 16, 1200 9 L1200 24 Z"
+              fill="var(--surface)"
+            />
+          </svg>
+        </div>
+      )}
+
       <div className="sw-footer-wrap">
         <div className="sw-fcol">
           <div className="sw-fbrand">
-            <BrandMark />
+            <BrandMark
+              seasonalTheme={seasonalEnabled ? seasonalTheme : 'off'}
+              decorHeaderFooter={decorHeaderFooter}
+            />
             <span>
               {firstWord}
               <i>{restWords}</i>

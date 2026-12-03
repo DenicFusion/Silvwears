@@ -4,19 +4,26 @@ import path from 'path';
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import {
-  CATEGORIES,
   DEFAULT_AI_TONE,
+  DEFAULT_CATEGORIES,
   EXPENSE_CATEGORIES,
   ORDER_STATUSES,
   slugifyProductName,
   SUPPORTED_CURRENCIES,
 } from '../../src/shared/defaults.js';
+import { calculateOrderPricing } from '../../src/shared/promotions.js';
+import {
+  ACTIVE_SEASONAL_THEMES,
+  normalizeSeasonalSettings,
+} from '../../src/shared/seasonal.js';
 import {
   formatMoney,
+  sanitizeCategoryName,
   sanitizeDigits,
   type Order,
   type OrderItem,
   type Product,
+  type Promotion,
   type RefundRecord,
 } from '../../src/shared/types.js';
 import { adminDb } from '../firebaseAdmin.js';
@@ -33,10 +40,13 @@ import {
   getPublicSettings,
   getSecretSummary,
   getSiteUrl,
+  listActivePromotions,
   listActivityLogs,
   listExpenses,
   listOrders,
   listProducts,
+  listPromotions,
+  normalizeCategoryList,
   recordActivity,
   releaseExpiredOrders,
   saveKorapaySecretKey,
@@ -55,6 +65,16 @@ function getRequestOrigin(req: Request): string {
   return host ? `${proto}://${host}` : 'http://localhost:3000';
 }
 
+const categoryNameSchema = z
+  .string()
+  .trim()
+  .min(1, 'Category name is required')
+  .max(40, 'Category name must be 40 characters or fewer')
+  .refine(
+    (s) => !/["'<>|]/.test(s),
+    'Category name cannot contain quotes or angle brackets'
+  );
+
 // GET /api/admin/me
 adminRouter.get('/me', (req: AdminRequest, res: Response) => {
   res.json({
@@ -69,7 +89,7 @@ adminRouter.get('/bootstrap', async (req: AdminRequest, res: Response) => {
   try {
     await releaseExpiredOrders().catch(() => {});
     const webhookUrl = `${getSiteUrl(getRequestOrigin(req))}/api/webhooks/korapay`;
-    const [settings, secretSummary, products, orders, expenses, logs] =
+    const [settings, secretSummary, products, orders, expenses, logs, promotions] =
       await Promise.all([
         getPublicSettings(),
         getSecretSummary(webhookUrl),
@@ -77,6 +97,7 @@ adminRouter.get('/bootstrap', async (req: AdminRequest, res: Response) => {
         listOrders(1000),
         listExpenses(500),
         listActivityLogs(200),
+        listPromotions(),
       ]);
 
     res.json({
@@ -87,6 +108,7 @@ adminRouter.get('/bootstrap', async (req: AdminRequest, res: Response) => {
       orders,
       expenses,
       logs,
+      promotions,
     });
   } catch (err) {
     handleServerError(res, err, 'Could not load admin dashboard data.');
@@ -121,7 +143,7 @@ const productSchema = z.object({
   brand: z.string().trim().max(80).optional().default(''),
   slug: z.string().trim().max(80).optional(),
   status: z.enum(['draft', 'published']).optional().default('published'),
-  cat: z.enum(CATEGORIES as [string, ...string[]]),
+  cat: categoryNameSchema,
   priceCents: z.number().int().min(0).max(1_000_000_000),
   costCents: z.number().int().min(0).max(1_000_000_000).nullable().optional(),
   markupPercent: z.number().min(0).max(10000).nullable().optional(),
@@ -160,13 +182,35 @@ adminRouter.post('/products', async (req: AdminRequest, res: Response) => {
   try {
     const now = Date.now();
     const id = `sw-${crypto.randomBytes(5).toString('hex')}`;
-    const existing = await listProducts();
+    const [existing, settings] = await Promise.all([
+      listProducts(),
+      getPublicSettings(),
+    ]);
     const minSort = existing.reduce((m, p) => Math.min(m, p.sortOrder ?? 0), 0);
     const cleanSizes =
       Array.isArray(parsed.data.sizes) && parsed.data.sizes.length > 0
         ? Array.from(new Set(parsed.data.sizes))
         : undefined;
     const slug = buildUniqueSlug(parsed.data.slug, parsed.data.name, existing, id);
+    const cleanCat = sanitizeCategoryName(parsed.data.cat);
+
+    // Ensure category exists in settings list if new
+    const matchedCat = settings.categories.find(
+      (c) => c.toLowerCase() === cleanCat.toLowerCase()
+    );
+    const finalCat = matchedCat || cleanCat;
+    if (!matchedCat && finalCat) {
+      await adminDb
+        .collection('settings')
+        .doc('public')
+        .set(
+          {
+            categories: [...settings.categories, finalCat],
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+    }
 
     const product: Product = {
       id,
@@ -175,7 +219,7 @@ adminRouter.post('/products', async (req: AdminRequest, res: Response) => {
       ...(parsed.data.brand ? { brand: parsed.data.brand } : {}),
       slug,
       status: parsed.data.status,
-      cat: parsed.data.cat as Product['cat'],
+      cat: finalCat,
       priceCents: parsed.data.priceCents,
       costCents: parsed.data.costCents ?? null,
       ...(parsed.data.markupPercent !== undefined
@@ -231,12 +275,36 @@ adminRouter.put('/products/:id', async (req: AdminRequest, res: Response) => {
       slug: incomingSlug,
       brand: incomingBrand,
       shortName: incomingShortName,
+      cat: incomingCat,
       ...restData
     } = parsed.data;
+
+    let finalCat = prev.cat;
+    if (incomingCat) {
+      const settings = await getPublicSettings();
+      const cleanCat = sanitizeCategoryName(incomingCat);
+      const matched = settings.categories.find(
+        (c) => c.toLowerCase() === cleanCat.toLowerCase()
+      );
+      finalCat = matched || cleanCat;
+      if (!matched && finalCat) {
+        await adminDb
+          .collection('settings')
+          .doc('public')
+          .set(
+            {
+              categories: [...settings.categories, finalCat],
+              updatedAt: Date.now(),
+            },
+            { merge: true }
+          );
+      }
+    }
+
     const updated: Product = {
       ...prev,
       ...restData,
-      cat: (parsed.data.cat as Product['cat']) || prev.cat,
+      cat: finalCat,
       id: productId,
       updatedAt: Date.now(),
     };
@@ -314,6 +382,411 @@ adminRouter.delete('/products/:id', async (req: AdminRequest, res: Response) => 
   }
 });
 
+// ---------------- CATEGORIES ----------------
+
+adminRouter.post('/categories', async (req: AdminRequest, res: Response) => {
+  const parsed = z.object({ name: categoryNameSchema }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Type a category name.' });
+    return;
+  }
+
+  try {
+    const clean = sanitizeCategoryName(parsed.data.name);
+    if (!clean) {
+      res.status(400).json({ error: 'Type a category name.' });
+      return;
+    }
+
+    const settings = await getPublicSettings();
+    if (settings.categories.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+      res.status(409).json({ error: 'That category already exists.' });
+      return;
+    }
+
+    const nextCategories = [...settings.categories, clean];
+    await adminDb
+      .collection('settings')
+      .doc('public')
+      .set({ categories: nextCategories, updatedAt: Date.now() }, { merge: true });
+
+    await recordActivity(
+      req.adminEmail!,
+      'category.created',
+      `Added category "${clean}"`
+    );
+
+    res.status(201).json({ categories: nextCategories, category: clean });
+  } catch (err) {
+    handleServerError(res, err, 'Could not add category.');
+  }
+});
+
+adminRouter.put('/categories/rename', async (req: AdminRequest, res: Response) => {
+  const parsed = z
+    .object({
+      oldName: categoryNameSchema,
+      newName: categoryNameSchema,
+    })
+    .safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid category name.' });
+    return;
+  }
+
+  try {
+    const oldName = sanitizeCategoryName(parsed.data.oldName);
+    const newName = sanitizeCategoryName(parsed.data.newName);
+    if (!newName || newName === oldName) {
+      res.status(400).json({ error: 'Enter a new category name.' });
+      return;
+    }
+
+    const [settings, products, promos] = await Promise.all([
+      getPublicSettings(),
+      listProducts(),
+      listPromotions(),
+    ]);
+
+    const idx = settings.categories.findIndex((c) => c === oldName);
+    if (idx === -1) {
+      res.status(404).json({ error: `Category "${oldName}" was not found.` });
+      return;
+    }
+
+    if (
+      settings.categories.some(
+        (c, i) => i !== idx && c.toLowerCase() === newName.toLowerCase()
+      )
+    ) {
+      res.status(409).json({ error: 'That category already exists.' });
+      return;
+    }
+
+    const now = Date.now();
+    const nextCategories = settings.categories.map((c, i) =>
+      i === idx ? newName : c
+    );
+    const nextSlides = settings.slides.map((s) => ({
+      ...s,
+      c: s.c === oldName ? newName : s.c,
+      to: s.to === oldName ? newName : s.to,
+    }));
+    const nextCatImages = { ...settings.catImages };
+    if (nextCatImages[oldName]) {
+      nextCatImages[newName] = nextCatImages[oldName];
+      delete nextCatImages[oldName];
+    }
+
+    const batch = adminDb.batch();
+    batch.set(
+      adminDb.collection('settings').doc('public'),
+      {
+        categories: nextCategories,
+        slides: nextSlides,
+        catImages: nextCatImages,
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+
+    let updatedProducts = 0;
+    for (const p of products) {
+      if (p.cat === oldName) {
+        batch.update(adminDb.collection('products').doc(p.id), {
+          cat: newName,
+          updatedAt: now,
+        });
+        updatedProducts++;
+      }
+    }
+
+    for (const promo of promos) {
+      const hasTargetCat = (promo.targetCategories || []).includes(oldName);
+      const hasDest = promo.buttonDestination === oldName;
+      if (hasTargetCat || hasDest) {
+        batch.update(adminDb.collection('promotions').doc(promo.id), {
+          targetCategories: (promo.targetCategories || []).map((c) =>
+            c === oldName ? newName : c
+          ),
+          buttonDestination: hasDest ? newName : promo.buttonDestination,
+          updatedAt: now,
+        });
+      }
+    }
+
+    await batch.commit();
+    await recordActivity(
+      req.adminEmail!,
+      'category.renamed',
+      `Renamed category "${oldName}" → "${newName}" (${updatedProducts} product(s) updated)`
+    );
+
+    res.json({
+      categories: nextCategories,
+      slides: nextSlides,
+      catImages: nextCatImages,
+      updatedProducts,
+    });
+  } catch (err) {
+    handleServerError(res, err, 'Could not rename category.');
+  }
+});
+
+adminRouter.delete('/categories/:name', async (req: AdminRequest, res: Response) => {
+  const target = sanitizeCategoryName(decodeURIComponent(String(req.params.name || '')));
+  if (!target) {
+    res.status(400).json({ error: 'Invalid category name.' });
+    return;
+  }
+
+  try {
+    const [settings, products, promos] = await Promise.all([
+      getPublicSettings(),
+      listProducts(),
+      listPromotions(),
+    ]);
+
+    if (settings.categories.length <= 1) {
+      res.status(409).json({ error: 'Keep at least one category.' });
+      return;
+    }
+
+    const usedCount = products.filter((p) => p.cat === target).length;
+    if (usedCount > 0) {
+      res.status(409).json({
+        error: `Move the ${usedCount} product(s) in ${target} to another category first.`,
+      });
+      return;
+    }
+
+    const nextCategories = settings.categories.filter((c) => c !== target);
+    const fallbackCat = nextCategories[0] || DEFAULT_CATEGORIES[0];
+    const nextCatImages = { ...settings.catImages };
+    delete nextCatImages[target];
+
+    const nextSlides = settings.slides.map((s) => ({
+      ...s,
+      c: s.c === target ? fallbackCat : s.c,
+      to: s.to === target ? 'All' : s.to,
+    }));
+
+    const now = Date.now();
+    const batch = adminDb.batch();
+    batch.set(
+      adminDb.collection('settings').doc('public'),
+      {
+        categories: nextCategories,
+        catImages: nextCatImages,
+        slides: nextSlides,
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+
+    for (const promo of promos) {
+      if (
+        (promo.targetCategories || []).includes(target) ||
+        promo.buttonDestination === target
+      ) {
+        batch.update(adminDb.collection('promotions').doc(promo.id), {
+          targetCategories: (promo.targetCategories || []).filter(
+            (c) => c !== target
+          ),
+          buttonDestination:
+            promo.buttonDestination === target ? 'All' : promo.buttonDestination,
+          updatedAt: now,
+        });
+      }
+    }
+
+    await batch.commit();
+    await recordActivity(
+      req.adminEmail!,
+      'category.deleted',
+      `Deleted unused category "${target}"`
+    );
+
+    res.json({ categories: nextCategories, catImages: nextCatImages, slides: nextSlides });
+  } catch (err) {
+    handleServerError(res, err, 'Could not delete category.');
+  }
+});
+
+// ---------------- PROMOTIONS ----------------
+
+const promotionSchema = z.object({
+  title: z.string().trim().min(1, 'Promotion title is required').max(120),
+  message: z.string().trim().max(240).optional().default(''),
+  type: z.enum(['spend_over', 'sale']),
+  discountMode: z.enum(['percent', 'fixed']).default('percent'),
+  discountPercent: z.number().min(0).max(95).default(0),
+  discountCents: z.number().int().min(0).max(1_000_000_000).default(0),
+  minSpendCents: z.number().int().min(0).max(1_000_000_000).default(0),
+  appliesTo: z.enum(['all', 'categories', 'products']).default('all'),
+  targetCategories: z.array(categoryNameSchema).max(50).optional().default([]),
+  targetProductIds: z.array(z.string().trim().max(64)).max(200).optional().default([]),
+  startAt: z.number().int().min(0),
+  endAt: z.number().int().min(0),
+  active: z.boolean().default(true),
+  stackable: z.boolean().optional().default(false),
+  showInTopBar: z.boolean().default(false),
+  showAsBannerSlide: z.boolean().default(false),
+  buttonLabel: z.string().trim().max(60).optional().default('Shop now'),
+  buttonDestination: z.string().trim().max(60).optional().default('All'),
+  linkedTheme: z
+    .enum(['off', ...ACTIVE_SEASONAL_THEMES])
+    .optional()
+    .default('off'),
+});
+
+adminRouter.get('/promotions', async (_req: AdminRequest, res: Response) => {
+  try {
+    const promotions = await listPromotions();
+    res.json({ promotions });
+  } catch (err) {
+    handleServerError(res, err, 'Could not load promotions.');
+  }
+});
+
+adminRouter.post('/promotions', async (req: AdminRequest, res: Response) => {
+  const parsed = promotionSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid promotion data.' });
+    return;
+  }
+
+  const d = parsed.data;
+  if (d.endAt > 0 && d.startAt > 0 && d.endAt <= d.startAt) {
+    res.status(400).json({ error: 'End date & time must be after the start date & time.' });
+    return;
+  }
+  if (d.discountMode === 'percent' && d.discountPercent <= 0) {
+    res.status(400).json({ error: 'Discount percentage must be greater than 0%.' });
+    return;
+  }
+  if (d.type === 'spend_over' && d.discountMode === 'fixed' && d.discountCents <= 0) {
+    res.status(400).json({ error: 'Discount amount must be greater than zero.' });
+    return;
+  }
+  if (d.type === 'sale' && d.discountMode !== 'percent') {
+    res.status(400).json({ error: 'Sale discounts use percentage off.' });
+    return;
+  }
+
+  try {
+    const now = Date.now();
+    const id = `promo-${crypto.randomBytes(5).toString('hex')}`;
+    const promo: Promotion = {
+      id,
+      title: d.title,
+      message: d.message,
+      type: d.type,
+      discountMode: d.type === 'sale' ? 'percent' : d.discountMode,
+      discountPercent: d.discountMode === 'percent' || d.type === 'sale' ? d.discountPercent : 0,
+      discountCents: d.type === 'spend_over' && d.discountMode === 'fixed' ? d.discountCents : 0,
+      minSpendCents: d.type === 'spend_over' ? d.minSpendCents : 0,
+      appliesTo: d.type === 'sale' ? d.appliesTo : 'all',
+      targetCategories: d.type === 'sale' && d.appliesTo === 'categories' ? d.targetCategories : [],
+      targetProductIds: d.type === 'sale' && d.appliesTo === 'products' ? d.targetProductIds : [],
+      startAt: d.startAt,
+      endAt: d.endAt,
+      active: d.active,
+      stackable: d.stackable,
+      showInTopBar: d.showInTopBar,
+      showAsBannerSlide: d.showAsBannerSlide,
+      buttonLabel: d.buttonLabel || 'Shop now',
+      buttonDestination: d.buttonDestination || 'All',
+      linkedTheme: d.linkedTheme || 'off',
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    await adminDb.collection('promotions').doc(id).set(promo);
+    await recordActivity(
+      req.adminEmail!,
+      'promotion.created',
+      `Created promotion "${promo.title}" (${promo.type}, ${promo.active ? 'active' : 'paused'})`
+    );
+    res.status(201).json({ promotion: promo });
+  } catch (err) {
+    handleServerError(res, err, 'Could not create promotion.');
+  }
+});
+
+adminRouter.put('/promotions/:id', async (req: AdminRequest, res: Response) => {
+  const promoId = String(req.params.id || '').trim();
+  if (!/^[a-zA-Z0-9_\-]{1,64}$/.test(promoId)) {
+    res.status(400).json({ error: 'Invalid promotion ID.' });
+    return;
+  }
+
+  const parsed = promotionSchema.partial().safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid promotion data.' });
+    return;
+  }
+
+  try {
+    const docRef = adminDb.collection('promotions').doc(promoId);
+    const snap = await docRef.get();
+    if (!snap.exists) {
+      res.status(404).json({ error: 'Promotion not found.' });
+      return;
+    }
+
+    const prev = snap.data() as Promotion;
+    const next: Promotion = {
+      ...prev,
+      ...parsed.data,
+      id: promoId,
+      updatedAt: Date.now(),
+    };
+
+    if (next.endAt > 0 && next.startAt > 0 && next.endAt <= next.startAt) {
+      res.status(400).json({ error: 'End date & time must be after start date & time.' });
+      return;
+    }
+
+    await docRef.set(next);
+    await recordActivity(
+      req.adminEmail!,
+      'promotion.updated',
+      `Updated promotion "${next.title}" (${next.active ? 'active' : 'paused'})`
+    );
+    res.json({ promotion: next });
+  } catch (err) {
+    handleServerError(res, err, 'Could not update promotion.');
+  }
+});
+
+adminRouter.delete('/promotions/:id', async (req: AdminRequest, res: Response) => {
+  const promoId = String(req.params.id || '').trim();
+  if (!/^[a-zA-Z0-9_\-]{1,64}$/.test(promoId)) {
+    res.status(400).json({ error: 'Invalid promotion ID.' });
+    return;
+  }
+
+  try {
+    const docRef = adminDb.collection('promotions').doc(promoId);
+    const snap = await docRef.get();
+    if (!snap.exists) {
+      res.status(404).json({ error: 'Promotion not found.' });
+      return;
+    }
+    const prev = snap.data() as Promotion;
+    await docRef.delete();
+    await recordActivity(
+      req.adminEmail!,
+      'promotion.deleted',
+      `Deleted promotion "${prev.title}"`
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    handleServerError(res, err, 'Could not delete promotion.');
+  }
+});
+
 // ---------------- ORDERS ----------------
 
 const manualOrderSchema = z.object({
@@ -341,7 +814,10 @@ adminRouter.post('/orders', async (req: AdminRequest, res: Response) => {
   }
 
   try {
-    const settings = await getPublicSettings();
+    const [settings, activePromos] = await Promise.all([
+      getPublicSettings(),
+      listActivePromotions(),
+    ]);
     const input = parsed.data;
     const now = Date.now();
     const orderRef = adminDb.collection('orders').doc();
@@ -364,17 +840,16 @@ adminRouter.post('/orders', async (req: AdminRequest, res: Response) => {
       uniquePids.forEach((pid, idx) => snapByPid.set(pid, pSnaps[idx]));
 
       const orderItems: OrderItem[] = [];
-      let totalCents = 0;
+      const pricingLines: Array<{ product: Product; qty: number }> = [];
 
       for (const item of input.items) {
         const pSnap = snapByPid.get(item.productId);
         if (!pSnap || !pSnap.exists) {
           throw new Error('Selected product no longer exists.');
         }
-        const prod = pSnap.data() as Product;
+        const prod = { ...(pSnap.data() as Product), id: pSnap.id };
         const priceCents = Math.max(0, Math.round(prod.priceCents));
         const costCents = Math.max(0, Math.round(prod.costCents || 0));
-        totalCents += priceCents * item.qty;
         const cleanSize = item.size?.trim() || undefined;
         orderItems.push({
           productId: pSnap.id,
@@ -384,9 +859,11 @@ adminRouter.post('/orders', async (req: AdminRequest, res: Response) => {
           priceCents,
           costCents,
         });
+        pricingLines.push({ product: prod, qty: item.qty });
       }
 
-      // Deduct tracked stock once per unique product document
+      const pricing = calculateOrderPricing(pricingLines, activePromos, now);
+
       for (const pid of uniquePids) {
         const pSnap = snapByPid.get(pid)!;
         const prod = pSnap.data() as Product;
@@ -412,7 +889,12 @@ adminRouter.post('/orders', async (req: AdminRequest, res: Response) => {
         customerEmail: input.customerEmail.toLowerCase(),
         customerPhone: sanitizeDigits(input.customerPhone),
         currency: settings.currency,
-        totalCents,
+        subtotalCents: pricing.subtotalCents,
+        discountCents: pricing.discountCents,
+        promotionId: pricing.primaryPromotion?.id || null,
+        promotionTitle:
+          pricing.appliedPromotions.map((p) => p.title).join(' + ') || null,
+        totalCents: pricing.finalTotalCents,
         items: orderItems,
         note: input.note,
         refunds: [],
@@ -441,7 +923,6 @@ const statusSchema = z.object({
   status: z.enum(ORDER_STATUSES as [string, ...string[]]),
 });
 
-// Orders are NEVER deleted — only status transitions (cancelling restocks in a transaction)
 adminRouter.patch('/orders/:id/status', async (req: AdminRequest, res: Response) => {
   const orderId = String(req.params.id || '').trim();
   if (!/^[a-zA-Z0-9_\-]{1,64}$/.test(orderId)) {
@@ -473,7 +954,6 @@ adminRouter.patch('/orders/:id/status', async (req: AdminRequest, res: Response)
       const now = Date.now();
       let stockReleased = order.stockReleased;
 
-      // Cancelling an order restocks tracked inventory (if not already released)
       if (newStatus === 'Cancelled' && order.stockReserved && !order.stockReleased) {
         const qtyMap = new Map<string, number>();
         for (const item of order.items) {
@@ -496,7 +976,6 @@ adminRouter.patch('/orders/:id/status', async (req: AdminRequest, res: Response)
         });
         stockReleased = true;
       } else if (oldStatus === 'Cancelled' && newStatus !== 'Cancelled' && order.stockReleased) {
-        // Restoring a cancelled order deducts stock again
         const qtyMap = new Map<string, number>();
         for (const item of order.items) {
           qtyMap.set(item.productId, (qtyMap.get(item.productId) || 0) + item.qty);
@@ -522,7 +1001,10 @@ adminRouter.patch('/orders/:id/status', async (req: AdminRequest, res: Response)
       const nextData: Partial<Order> = {
         status: newStatus,
         stockReleased,
-        expiresAt: newStatus === 'Paid' || newStatus === 'Packed' || newStatus === 'Delivered' ? null : order.expiresAt,
+        expiresAt:
+          newStatus === 'Paid' || newStatus === 'Packed' || newStatus === 'Delivered'
+            ? null
+            : order.expiresAt,
         updatedAt: now,
       };
       tx.update(orderRef, nextData);
@@ -601,7 +1083,10 @@ adminRouter.post('/orders/:id/refund', async (req: AdminRequest, res: Response) 
     );
     res.json({ order: updatedOrder });
   } catch (err) {
-    if (err instanceof Error && (err.message === 'Order not found.' || err.message.includes('exceeds'))) {
+    if (
+      err instanceof Error &&
+      (err.message === 'Order not found.' || err.message.includes('exceeds'))
+    ) {
       res.status(400).json({ error: err.message });
       return;
     }
@@ -682,12 +1167,14 @@ adminRouter.delete('/expenses/:id', async (req: AdminRequest, res: Response) => 
   }
 });
 
-// ---------------- SETTINGS & KORAPAY KEYS ----------------
+// ---------------- SETTINGS, SEASONAL THEME & KORAPAY KEYS ----------------
 
 const slideSchema = z.object({
-  c: z.enum(CATEGORIES as [string, ...string[]]),
+  c: categoryNameSchema,
   t: z.string().trim().min(1).max(160),
   d: z.string().trim().max(300),
+  btn: z.string().trim().max(60).optional(),
+  to: z.string().trim().max(40).optional(),
   img: httpUrlSchema.optional().or(z.literal('')),
 });
 
@@ -720,9 +1207,26 @@ const socialLinksSchema = z.object({
   x: socialUrlSchema.optional().default(''),
 });
 
+const seasonalScheduleSchema = z.object({
+  startDate: z.string().trim().max(20),
+  endDate: z.string().trim().max(20),
+});
+
+const seasonalSettingsSchema = z.object({
+  mode: z.enum(['off', 'manual', 'auto']),
+  theme: z.enum(ACTIVE_SEASONAL_THEMES as [string, ...string[]]),
+  fallingEffect: z.boolean(),
+  decorButtons: z.boolean(),
+  decorImages: z.boolean(),
+  decorHeaderFooter: z.boolean(),
+  intensity: z.enum(['light', 'medium', 'heavy']),
+  schedules: z.record(z.string(), seasonalScheduleSchema).optional(),
+});
+
 const publicSettingsSchema = z.object({
   storeName: z.string().trim().min(1).max(80).optional(),
   currency: z.enum(SUPPORTED_CURRENCIES as [string, ...string[]]).optional(),
+  categories: z.array(categoryNameSchema).min(1).max(60).optional(),
   whatsappEnabled: z.boolean().optional(),
   whatsappNumber: z.string().trim().max(32).optional(),
   korapayEnabled: z.boolean().optional(),
@@ -735,8 +1239,9 @@ const publicSettingsSchema = z.object({
   aboutBgImage: httpUrlSchema.optional().or(z.literal('')),
   welcomeModal: welcomeModalSchema.optional(),
   social: socialLinksSchema.optional(),
-  slides: z.array(slideSchema).min(1).max(8).optional(),
+  slides: z.array(slideSchema).min(1).max(12).optional(),
   catImages: z.record(z.string(), httpUrlSchema.or(z.literal(''))).optional(),
+  seasonal: seasonalSettingsSchema.optional(),
 });
 
 adminRouter.put('/settings', async (req: AdminRequest, res: Response) => {
@@ -749,17 +1254,25 @@ adminRouter.put('/settings', async (req: AdminRequest, res: Response) => {
   try {
     const current = await getPublicSettings();
     const d = parsed.data;
+    const nextCategories =
+      d.categories !== undefined
+        ? normalizeCategoryList(d.categories)
+        : current.categories;
+
     const cleanCatImages: Record<string, string> = {};
     if (d.catImages) {
-      for (const cat of CATEGORIES) {
-        const val = d.catImages[cat];
-        if (val) cleanCatImages[cat] = val;
+      for (const [rawKey, val] of Object.entries(d.catImages)) {
+        const cleanKey = sanitizeCategoryName(rawKey);
+        if (cleanKey && val) {
+          cleanCatImages[cleanKey] = val;
+        }
       }
     }
 
     const next = {
       ...current,
       ...d,
+      categories: nextCategories,
       whatsappNumber:
         d.whatsappNumber !== undefined
           ? sanitizeDigits(d.whatsappNumber)
@@ -787,13 +1300,22 @@ adminRouter.put('/settings', async (req: AdminRequest, res: Response) => {
           : current.social || { facebook: '', instagram: '', tiktok: '', x: '' },
       slides: d.slides
         ? d.slides.map((s) => ({
-            c: s.c,
+            c: sanitizeCategoryName(s.c) || nextCategories[0] || 'Women',
             t: s.t,
             d: s.d,
+            btn: s.btn?.trim() || `Shop ${s.c.toLowerCase()}`,
+            to: s.to?.trim() || s.c,
             ...(s.img ? { img: s.img } : {}),
           }))
         : current.slides,
       catImages: d.catImages !== undefined ? cleanCatImages : current.catImages,
+      seasonal:
+        d.seasonal !== undefined
+          ? normalizeSeasonalSettings({
+              ...d.seasonal,
+              theme: d.seasonal.theme as typeof current.seasonal.theme,
+            })
+          : current.seasonal,
       updatedAt: Date.now(),
     };
 
@@ -801,7 +1323,9 @@ adminRouter.put('/settings', async (req: AdminRequest, res: Response) => {
     await recordActivity(
       req.adminEmail!,
       'settings.updated',
-      `Updated store settings (currency: ${next.currency}, Korapay: ${next.korapayEnabled ? next.korapayMode : 'disabled'})`
+      d.seasonal && Object.keys(d).length === 1
+        ? `Updated seasonal appearance (${next.seasonal.mode}: ${next.seasonal.theme})`
+        : `Updated store settings (currency: ${next.currency}, Korapay: ${next.korapayEnabled ? next.korapayMode : 'disabled'})`
     );
     res.json({ settings: next });
   } catch (err) {
@@ -861,8 +1385,6 @@ adminRouter.post('/settings/test-korapay', async (req: AdminRequest, res: Respon
   }
 });
 
-// (Image uploads are handled client-side directly to Cloudinary.)
-
 // ---------------- AI PRODUCT SYNTHESIS (Gemini) ----------------
 
 const synthesizeRateLimit = createRateLimiter({
@@ -879,7 +1401,7 @@ const synthesizeSchema = z.object({
     .optional()
     .default('image/jpeg'),
   brands: z.array(z.string().trim().max(80)).max(100).optional(),
-  categories: z.array(z.string().trim().max(60)).max(30).optional(),
+  categories: z.array(z.string().trim().max(60)).max(60).optional(),
   tone: z.string().trim().max(400).optional(),
   currency: z.string().trim().max(12).optional(),
 });
@@ -976,7 +1498,7 @@ adminRouter.post(
         categories:
           input.categories && input.categories.length > 0
             ? input.categories
-            : CATEGORIES,
+            : settings.categories,
         tone: input.tone || settings.aiTone || DEFAULT_AI_TONE,
         currency: input.currency || settings.currency || 'NGN',
       });
@@ -1041,7 +1563,6 @@ function toCsv(rows: Array<Array<string | number | null | undefined>>): string {
       row
         .map((cell) => {
           const str = String(cell ?? '');
-          // Guard spreadsheet formula injection
           const safe = /^[=+\-@]/.test(str) ? `'${str}` : str;
           return `"${safe.replace(/"/g, '""')}"`;
         })
@@ -1055,13 +1576,15 @@ adminRouter.get('/export/:type', async (req: AdminRequest, res: Response) => {
   const dateTag = new Date().toISOString().slice(0, 10);
 
   try {
-    const [settings, products, orders, expenses, logs] = await Promise.all([
-      getPublicSettings(),
-      listProducts(),
-      listOrders(5000),
-      listExpenses(2000),
-      listActivityLogs(1000),
-    ]);
+    const [settings, products, orders, expenses, logs, promotions] =
+      await Promise.all([
+        getPublicSettings(),
+        listProducts(),
+        listOrders(5000),
+        listExpenses(2000),
+        listActivityLogs(1000),
+        listPromotions(),
+      ]);
 
     if (type === 'orders') {
       const rows = [
@@ -1072,6 +1595,9 @@ adminRouter.get('/export/:type', async (req: AdminRequest, res: Response) => {
           'Email',
           'Phone',
           'Items',
+          'Subtotal',
+          'Discount',
+          'Promotion',
           'Total',
           'Currency',
           'Payment Method',
@@ -1090,6 +1616,9 @@ adminRouter.get('/export/:type', async (req: AdminRequest, res: Response) => {
           o.items
             .map((i) => `${i.qty} x ${i.name}${i.size ? ` (Size: ${i.size})` : ''}`)
             .join('; '),
+          ((o.subtotalCents ?? o.totalCents) / 100).toFixed(2),
+          ((o.discountCents ?? 0) / 100).toFixed(2),
+          o.promotionTitle || '',
           (o.totalCents / 100).toFixed(2),
           o.currency,
           o.paymentMethod,
@@ -1169,7 +1698,7 @@ adminRouter.get('/export/:type', async (req: AdminRequest, res: Response) => {
           p.id,
           p.name,
           p.cat,
-          Array.isArray(p.sizes) && p.sizes.length > 0 ? p.sizes.join(' ') : 'Default',
+          Array.isArray(p.sizes) && p.sizes.length > 0 ? p.sizes.join(' ') : 'None',
           (p.priceCents / 100).toFixed(2),
           p.costCents != null ? (p.costCents / 100).toFixed(2) : '',
           p.stockQty != null ? p.stockQty : '',
@@ -1188,6 +1717,7 @@ adminRouter.get('/export/:type', async (req: AdminRequest, res: Response) => {
         exportedAt: new Date().toISOString(),
         exportedBy: req.adminEmail,
         settings,
+        promotions,
         products,
         orders,
         expenses,

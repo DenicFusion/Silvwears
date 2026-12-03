@@ -1,16 +1,22 @@
 import {
   buildSeedProducts,
+  DEFAULT_CATEGORIES,
   DEFAULT_SETTINGS,
   DEFAULT_SOCIAL_LINKS,
   DEFAULT_WELCOME_MODAL,
 } from '../src/shared/defaults.js';
-import type {
-  ActivityLog,
-  AdminPaymentSecretSummary,
-  Expense,
-  Order,
-  Product,
-  StorePublicSettings,
+import { isPromotionActiveNow } from '../src/shared/promotions.js';
+import { normalizeSeasonalSettings } from '../src/shared/seasonal.js';
+import {
+  sanitizeCategoryName,
+  type ActivityLog,
+  type AdminPaymentSecretSummary,
+  type BannerSlide,
+  type Expense,
+  type Order,
+  type Product,
+  type Promotion,
+  type StorePublicSettings,
 } from '../src/shared/types.js';
 import {
   decryptSecret,
@@ -61,6 +67,41 @@ export async function ensureSeeded(): Promise<void> {
   seedChecked = true;
 }
 
+export function normalizeCategoryList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [...DEFAULT_CATEGORIES];
+  const seen = new Set<string>();
+  const clean: string[] = [];
+  for (const item of raw) {
+    const c = sanitizeCategoryName(String(item || ''));
+    if (!c) continue;
+    const key = c.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      clean.push(c);
+    }
+  }
+  return clean.length > 0 ? clean : [...DEFAULT_CATEGORIES];
+}
+
+function normalizeSlides(raw: unknown, fallback: BannerSlide[]): BannerSlide[] {
+  if (!Array.isArray(raw) || raw.length === 0) return fallback;
+  return raw
+    .filter((s): s is BannerSlide => Boolean(s && typeof s === 'object'))
+    .map((s) => {
+      const cat = sanitizeCategoryName(String(s.c || '')) || 'Women';
+      const toVal = String(s.to || '').trim();
+      const btnVal = String(s.btn || '').trim();
+      return {
+        c: cat,
+        t: String(s.t || '').trim() || cat,
+        d: String(s.d || '').trim(),
+        btn: btnVal || `Shop ${cat.toLowerCase()}`,
+        to: toVal || cat,
+        ...(s.img ? { img: String(s.img) } : {}),
+      };
+    });
+}
+
 export async function getPublicSettings(): Promise<StorePublicSettings> {
   await ensureSeeded();
   const snap = await adminDb.collection('settings').doc('public').get();
@@ -71,6 +112,7 @@ export async function getPublicSettings(): Promise<StorePublicSettings> {
   return {
     ...DEFAULT_SETTINGS,
     ...data,
+    categories: normalizeCategoryList(data.categories),
     aboutBgImage: typeof data.aboutBgImage === 'string' ? data.aboutBgImage : '',
     welcomeModal: {
       ...DEFAULT_WELCOME_MODAL,
@@ -82,8 +124,9 @@ export async function getPublicSettings(): Promise<StorePublicSettings> {
       ...DEFAULT_SOCIAL_LINKS,
       ...(data.social && typeof data.social === 'object' ? data.social : {}),
     },
-    slides: Array.isArray(data.slides) && data.slides.length > 0 ? data.slides : DEFAULT_SETTINGS.slides,
-    catImages: data.catImages || {},
+    slides: normalizeSlides(data.slides, DEFAULT_SETTINGS.slides),
+    catImages: data.catImages && typeof data.catImages === 'object' ? data.catImages : {},
+    seasonal: normalizeSeasonalSettings(data.seasonal),
   };
 }
 
@@ -182,8 +225,27 @@ export async function listProducts(): Promise<Product[]> {
     ...(d.data() as Product),
     id: d.id,
   }));
-  products.sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || b.createdAt - a.createdAt);
+  products.sort(
+    (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || b.createdAt - a.createdAt
+  );
   return products;
+}
+
+export async function listPromotions(): Promise<Promotion[]> {
+  const snap = await adminDb.collection('promotions').get();
+  const promos = snap.docs.map((d) => ({
+    ...(d.data() as Promotion),
+    id: d.id,
+  }));
+  promos.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+  return promos;
+}
+
+export async function listActivePromotions(
+  now: number = Date.now()
+): Promise<Promotion[]> {
+  const all = await listPromotions();
+  return all.filter((p) => isPromotionActiveNow(p, now));
 }
 
 export async function listOrders(limitCount: number = 500): Promise<Order[]> {
@@ -252,13 +314,17 @@ export async function releaseExpiredOrders(): Promise<number> {
         return false;
       }
 
-      // Read all unique products first before writes
       const restoreMap = new Map<string, number>();
       for (const item of fresh.items) {
-        restoreMap.set(item.productId, (restoreMap.get(item.productId) || 0) + item.qty);
+        restoreMap.set(
+          item.productId,
+          (restoreMap.get(item.productId) || 0) + item.qty
+        );
       }
       const pids = Array.from(restoreMap.keys());
-      const productRefs = pids.map((pid) => adminDb.collection('products').doc(pid));
+      const productRefs = pids.map((pid) =>
+        adminDb.collection('products').doc(pid)
+      );
       const productSnaps = await Promise.all(productRefs.map((ref) => tx.get(ref)));
 
       productSnaps.forEach((pSnap, idx) => {

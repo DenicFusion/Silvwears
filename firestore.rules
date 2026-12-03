@@ -16,6 +16,10 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /promotions/{promotionId} {
+      allow read, write: if false;
+    }
+
     match /counters/{counterId} {
       allow read, write: if false;
     }

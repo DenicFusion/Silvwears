@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { ThemeMode } from '../lib/useTheme';
-import { sanitizeDigits, type SocialLinks } from '../shared/types';
+import {
+  sanitizeDigits,
+  type SeasonalThemeId,
+  type SocialLinks,
+} from '../shared/types';
 import { BrandMark, SocialIconsRow, WhatsAppIcon } from './BrandMark';
 
 interface StoreHeaderProps {
@@ -13,6 +17,10 @@ interface StoreHeaderProps {
   whatsappNumber?: string;
   social?: SocialLinks;
   showNavLinks?: boolean;
+  seasonalTheme?: SeasonalThemeId;
+  decorHeaderFooter?: boolean;
+  seasonalEnabled?: boolean;
+  onToggleSeasonal?: (enabled: boolean) => void;
 }
 
 export function StoreHeader({
@@ -24,6 +32,10 @@ export function StoreHeader({
   whatsappNumber = '',
   social,
   showNavLinks = true,
+  seasonalTheme = 'off',
+  decorHeaderFooter = false,
+  seasonalEnabled = true,
+  onToggleSeasonal,
 }: StoreHeaderProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
@@ -55,7 +67,10 @@ export function StoreHeader({
           className="sw-logo"
           aria-label={`${storeName} home`}
         >
-          <BrandMark />
+          <BrandMark
+            seasonalTheme={seasonalEnabled ? seasonalTheme : 'off'}
+            decorHeaderFooter={decorHeaderFooter}
+          />
           <span>
             {firstWord}
             <span className="sw-logo-accent">{restWords}</span>
@@ -120,7 +135,10 @@ export function StoreHeader({
       >
         <div className="sw-mtop">
           <div className="sw-mbrand">
-            <BrandMark />
+            <BrandMark
+              seasonalTheme={seasonalEnabled ? seasonalTheme : 'off'}
+              decorHeaderFooter={decorHeaderFooter}
+            />
             <span>
               {firstWord}
               <i>{restWords}</i>
@@ -169,6 +187,28 @@ export function StoreHeader({
             ))}
           </div>
         </div>
+
+        {seasonalTheme !== 'off' && onToggleSeasonal && (
+          <div className="sw-mtheme" role="group" aria-label="Seasonal effects">
+            <span>Seasonal effects</span>
+            <div className="sw-mtheme-grp">
+              <button
+                type="button"
+                aria-pressed={seasonalEnabled}
+                onClick={() => onToggleSeasonal(true)}
+              >
+                On
+              </button>
+              <button
+                type="button"
+                aria-pressed={!seasonalEnabled}
+                onClick={() => onToggleSeasonal(false)}
+              >
+                Off
+              </button>
+            </div>
+          </div>
+        )}
 
         <a
           href={waHref}

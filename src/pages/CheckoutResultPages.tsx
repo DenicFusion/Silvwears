@@ -134,6 +134,29 @@ export function CheckoutSuccessPage() {
                       </span>
                     </div>
                   ))}
+                  {(data.order.discountCents || 0) > 0 && (
+                    <>
+                      <div className="mt-2 flex justify-between border-t border-[var(--line)] pt-2 text-[var(--muted)]">
+                        <span>Subtotal</span>
+                        <span>
+                          {formatMoney(
+                            data.order.subtotalCents || data.order.totalCents,
+                            data.order.currency
+                          )}
+                        </span>
+                      </div>
+                      <div className="flex justify-between py-1 font-medium text-[#2E9E6B]">
+                        <span>{data.order.promotionTitle || 'Discount'}</span>
+                        <span>
+                          −
+                          {formatMoney(
+                            data.order.discountCents || 0,
+                            data.order.currency
+                          )}
+                        </span>
+                      </div>
+                    </>
+                  )}
                   <div className="mt-2 flex justify-between border-t border-[var(--line)] pt-2 text-base font-bold">
                     <span>Total paid</span>
                     <span>

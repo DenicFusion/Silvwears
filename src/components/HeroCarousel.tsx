@@ -1,39 +1,71 @@
-import { useEffect, useState } from 'react';
-import { CATEGORY_PATTERNS } from '../shared/defaults';
-import type { BannerSlide, Category } from '../shared/types';
+import { useEffect, useMemo, useState } from 'react';
+import { getCategoryPattern } from '../shared/defaults';
+import { isPromotionActiveNow } from '../shared/promotions';
+import type { BannerSlide, Category, Promotion } from '../shared/types';
 
 interface HeroCarouselProps {
   slides: BannerSlide[];
+  promotions?: Promotion[];
   catImages: Partial<Record<Category, string>>;
-  onSelectCategory: (cat: Category) => void;
+  onSelectCategory: (destination: string) => void;
 }
 
 export function HeroCarousel({
   slides,
+  promotions = [],
   catImages,
   onSelectCategory,
 }: HeroCarouselProps) {
   const [index, setIndex] = useState(0);
 
+  const combinedSlides = useMemo<BannerSlide[]>(() => {
+    const promoSlides: BannerSlide[] = promotions
+      .filter((p) => isPromotionActiveNow(p) && p.showAsBannerSlide)
+      .map((p) => {
+        const dest = p.buttonDestination?.trim() || 'All';
+        const fallbackCat =
+          dest !== 'All' ? dest : slides[0]?.c || 'Women';
+        const promoImg =
+          (dest !== 'All' ? catImages[dest] : undefined) ||
+          slides.find((s) => s.img)?.img ||
+          '';
+        return {
+          c: fallbackCat,
+          t: p.title,
+          d: p.message?.trim() || p.title,
+          btn: p.buttonLabel?.trim() || 'Shop now',
+          to: dest,
+          img: promoImg,
+          promoId: p.id,
+        };
+      });
+
+    return [...slides, ...promoSlides];
+  }, [slides, promotions, catImages]);
+
   useEffect(() => {
-    if (slides.length <= 1) return;
+    if (combinedSlides.length <= 1) return;
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const timer = window.setInterval(() => {
-      setIndex((prev) => (prev + 1) % slides.length);
+      setIndex((prev) => (prev + 1) % combinedSlides.length);
     }, 6000);
     return () => window.clearInterval(timer);
-  }, [slides.length]);
+  }, [combinedSlides.length]);
 
-  const safeIndex = slides.length > 0 ? index % slides.length : 0;
-  const active = slides[safeIndex];
+  const safeIndex =
+    combinedSlides.length > 0 ? index % combinedSlides.length : 0;
+  const active = combinedSlides[safeIndex];
   if (!active) return null;
 
   const go = (next: number) => {
-    setIndex((next + slides.length) % slides.length);
+    setIndex((next + combinedSlides.length) % combinedSlides.length);
   };
 
   const bgImg = active.img || catImages[active.c];
   const HeadingTag = safeIndex === 0 ? 'h1' : 'h2';
+  const ctaLabel =
+    active.btn?.trim() || `Shop ${active.c.toLowerCase()}`;
+  const ctaDestination = active.to?.trim() || active.c;
 
   return (
     <section
@@ -44,7 +76,7 @@ export function HeroCarousel({
       <div className="sw-slide">
         <div
           className="absolute inset-0"
-          style={{ background: CATEGORY_PATTERNS[active.c] }}
+          style={{ background: getCategoryPattern(active.c) }}
         >
           {bgImg && (
             <img
@@ -56,7 +88,7 @@ export function HeroCarousel({
           )}
         </div>
 
-        <div className="sw-wrap relative z-10 w-full pt-[60px] pb-[72px]">
+        <div className="sw-wrap relative z-10 w-full pt-[56px] pb-[88px]">
           <HeadingTag className="font-display max-w-[12ch] text-[clamp(44px,9vw,104px)] font-extrabold leading-none tracking-[-0.025em] text-white">
             {active.t}
           </HeadingTag>
@@ -65,15 +97,15 @@ export function HeroCarousel({
           </p>
           <button
             type="button"
-            onClick={() => onSelectCategory(active.c)}
-            className="mt-[22px] cursor-pointer rounded-full border-0 bg-[#E0B84A] px-[26px] py-[13px] font-bold text-[#1B1405] transition hover:brightness-95"
+            onClick={() => onSelectCategory(ctaDestination)}
+            className="sw-banner-cta mt-[18px] cursor-pointer rounded-full border-0 bg-[#E0B84A] px-[22px] py-[11px] text-[15px] font-bold text-[#1B1405] transition hover:brightness-95"
           >
-            Shop {active.c.toLowerCase()}
+            {ctaLabel}
           </button>
         </div>
       </div>
 
-      {slides.length > 1 && (
+      {combinedSlides.length > 1 && (
         <>
           <button
             type="button"
@@ -91,12 +123,12 @@ export function HeroCarousel({
           >
             ›
           </button>
-          <div className="absolute right-0 bottom-[22px] left-0 z-20 flex justify-center gap-2">
-            {slides.map((s, i) => {
+          <div className="absolute right-0 bottom-[18px] left-0 z-20 flex justify-center gap-2">
+            {combinedSlides.map((s, i) => {
               const isCurrent = i === safeIndex;
               return (
                 <button
-                  key={`${s.c}-${i}`}
+                  key={`${s.promoId || s.c}-${i}`}
                   type="button"
                   onClick={() => go(i)}
                   aria-label={`Slide ${i + 1}`}

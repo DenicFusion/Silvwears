@@ -1,34 +1,63 @@
 import { useId, type ReactNode } from 'react';
-import { safeHttpUrl, sanitizeDigits, type SocialLinks } from '../shared/types';
+import {
+  safeHttpUrl,
+  sanitizeDigits,
+  type SeasonalThemeId,
+  type SocialLinks,
+} from '../shared/types';
 
-export function BrandMark({ className }: { className?: string }) {
+export function BrandMark({
+  className,
+  seasonalTheme = 'off',
+  decorHeaderFooter = false,
+}: {
+  className?: string;
+  seasonalTheme?: SeasonalThemeId;
+  decorHeaderFooter?: boolean;
+}) {
   const gradId = useId();
+  const showSantaHat = seasonalTheme === 'christmas' && decorHeaderFooter;
+
   return (
-    <svg
-      aria-hidden="true"
-      xmlns="http://www.w3.org/2000/svg"
-      viewBox="0 0 64 64"
-      className={className}
-    >
-      <defs>
-        <linearGradient id={gradId} x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#F7F8FB" />
-          <stop offset="1" stopColor="#9AA2B4" />
-        </linearGradient>
-      </defs>
-      <rect width="64" height="64" rx="20" fill="#232A3D" />
-      <g
-        fill="none"
-        stroke={`url(#${gradId})`}
-        strokeWidth="5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        transform="translate(-2 0)"
+    <span className="relative inline-flex shrink-0 items-center justify-center">
+      <svg
+        aria-hidden="true"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 64 64"
+        className={className}
       >
-        <path d="M29 22C28 14 14 14 14 23C14 31 28 28 28 37C28 46 13 46 12 38" />
-        <path d="M34 20L40 44L46 28L52 44L58 20" />
-      </g>
-    </svg>
+        <defs>
+          <linearGradient id={gradId} x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stopColor="#F7F8FB" />
+            <stop offset="1" stopColor="#9AA2B4" />
+          </linearGradient>
+        </defs>
+        <rect width="64" height="64" rx="20" fill="#232A3D" />
+        <g
+          fill="none"
+          stroke={`url(#${gradId})`}
+          strokeWidth="5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          transform="translate(-2 0)"
+        >
+          <path d="M29 22C28 14 14 14 14 23C14 31 28 28 28 37C28 46 13 46 12 38" />
+          <path d="M34 20L40 44L46 28L52 44L58 20" />
+        </g>
+      </svg>
+
+      {showSantaHat && (
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 36 28"
+          className="pointer-events-none absolute -top-2.5 -right-2 h-[18px] w-[22px] rotate-[14deg]"
+        >
+          <path d="M6 19 C9 7, 22 2, 30 9 C26 11, 25 16, 26 19 Z" fill="#D63830" />
+          <rect x="4" y="17" width="24" height="6" rx="3" fill="#FFFFFF" />
+          <circle cx="30" cy="9.5" r="3.4" fill="#FFFFFF" />
+        </svg>
+      )}
+    </span>
   );
 }
 

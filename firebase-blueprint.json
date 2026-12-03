@@ -2,7 +2,7 @@
   "entities": {
     "Product": {
       "title": "Product",
-      "description": "Catalog product with integer minor-unit price, cost, stock tracking, and multiple image URLs.",
+      "description": "Catalog product with dynamic category, integer minor-unit price, cost, stock tracking, and multiple image URLs.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -11,7 +11,7 @@
         "brand": { "type": "string", "maxLength": 80 },
         "slug": { "type": "string", "maxLength": 80, "pattern": "^[a-z0-9\\-]+$" },
         "status": { "type": "string", "enum": ["draft", "published"] },
-        "cat": { "type": "string", "enum": ["Women", "Men", "Kids", "Accessories"] },
+        "cat": { "type": "string", "minLength": 1, "maxLength": 40 },
         "priceCents": { "type": "integer" },
         "costCents": { "type": "integer" },
         "markupPercent": { "type": "number" },
@@ -20,7 +20,7 @@
         "images": { "type": "array" },
         "description": { "type": "string", "maxLength": 2000 },
         "sizeType": { "type": "string", "enum": ["clothing", "shoes", "none"] },
-        "sizes": { "type": "array", "description": "Optional list of available sizes; falls back to category defaults if omitted." },
+        "sizes": { "type": "array", "description": "Product-specific sizes array." },
         "sortOrder": { "type": "integer" },
         "createdAt": { "type": "integer" },
         "updatedAt": { "type": "integer" }
@@ -29,7 +29,7 @@
     },
     "Order": {
       "title": "Order",
-      "description": "Customer order with atomic sequential orderNo (SW-0001...), server-verified totals in minor units, payment tracking, and refunds.",
+      "description": "Customer order with atomic sequential orderNo (SW-0001...), server-verified subtotal/discount/totals in minor units, payment tracking, and refunds.",
       "type": "object",
       "properties": {
         "orderNo": { "type": "string", "maxLength": 32, "pattern": "^SW-[0-9]{4,}$" },
@@ -43,6 +43,10 @@
         "customerEmail": { "type": "string", "format": "email", "maxLength": 160 },
         "customerPhone": { "type": "string", "maxLength": 32 },
         "currency": { "type": "string", "maxLength": 8 },
+        "subtotalCents": { "type": "integer" },
+        "discountCents": { "type": "integer" },
+        "promotionId": { "type": "string", "maxLength": 80 },
+        "promotionTitle": { "type": "string", "maxLength": 160 },
         "totalCents": { "type": "integer" },
         "items": { "type": "array" },
         "note": { "type": "string", "maxLength": 500 },
@@ -54,6 +58,36 @@
         "updatedAt": { "type": "integer" }
       },
       "required": ["orderNo", "reference", "status", "paymentMethod", "paymentVerified", "customerName", "customerPhone", "currency", "totalCents", "items", "createdAt", "updatedAt"]
+    },
+    "Promotion": {
+      "title": "Promotion",
+      "description": "Storewide, category, product sale or spend-over promotion evaluated server-side.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "message": { "type": "string", "maxLength": 240 },
+        "type": { "type": "string", "enum": ["spend_over", "sale"] },
+        "discountMode": { "type": "string", "enum": ["percent", "fixed"] },
+        "discountPercent": { "type": "number" },
+        "discountCents": { "type": "integer" },
+        "minSpendCents": { "type": "integer" },
+        "appliesTo": { "type": "string", "enum": ["all", "categories", "products"] },
+        "targetCategories": { "type": "array" },
+        "targetProductIds": { "type": "array" },
+        "startAt": { "type": "integer" },
+        "endAt": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "stackable": { "type": "boolean" },
+        "showInTopBar": { "type": "boolean" },
+        "showAsBannerSlide": { "type": "boolean" },
+        "buttonLabel": { "type": "string", "maxLength": 60 },
+        "buttonDestination": { "type": "string", "maxLength": 60 },
+        "linkedTheme": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "integer" },
+        "updatedAt": { "type": "integer" }
+      },
+      "required": ["id", "title", "type", "startAt", "endAt", "active", "createdAt", "updatedAt"]
     },
     "Counter": {
       "title": "Counter",
@@ -97,6 +131,7 @@
       "properties": {
         "storeName": { "type": "string", "maxLength": 80 },
         "currency": { "type": "string", "maxLength": 8 },
+        "categories": { "type": "array" },
         "whatsappEnabled": { "type": "boolean" },
         "whatsappNumber": { "type": "string", "maxLength": 32 },
         "korapayEnabled": { "type": "boolean" },
@@ -111,6 +146,7 @@
         "social": { "type": "object" },
         "slides": { "type": "array" },
         "catImages": { "type": "object" },
+        "seasonal": { "type": "object" },
         "updatedAt": { "type": "integer" }
       },
       "required": ["storeName", "currency", "whatsappEnabled", "korapayEnabled", "korapayMode", "updatedAt"]
@@ -150,6 +186,10 @@
       "schema": { "$ref": "#/entities/Order" },
       "description": "Customer orders containing PII and verified payment status; server-only."
     },
+    "/promotions/{promotionId}": {
+      "schema": { "$ref": "#/entities/Promotion" },
+      "description": "Promotions and discounts evaluated on the server; server-only."
+    },
     "/counters/{counterId}": {
       "schema": { "$ref": "#/entities/Counter" },
       "description": "Sequential order number generator; server-only."
@@ -160,7 +200,7 @@
     },
     "/activity_logs/{logId}": {
       "schema": { "$ref": "#/entities/ActivityLog" },
-      "description": "Audit log entries for orders, stock, products, expenses, and settings; server-only."
+      "description": "Audit log entries for orders, stock, products, promotions, expenses, and settings; server-only."
     },
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/StorePublicSettings" },

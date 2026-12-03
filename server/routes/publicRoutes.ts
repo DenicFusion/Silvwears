@@ -6,6 +6,7 @@ import {
   DEFAULT_SETTINGS,
   getProductSizes,
 } from '../../src/shared/defaults.js';
+import { calculateOrderPricing } from '../../src/shared/promotions.js';
 import {
   formatMoney,
   getImageUrl,
@@ -32,6 +33,7 @@ import {
   getPublicSettings,
   getReservationExpiry,
   getSiteUrl,
+  listActivePromotions,
   listProducts,
   recordActivity,
   releaseExpiredOrders,
@@ -73,10 +75,7 @@ const createOrderSchema = z.object({
     .max(50),
 });
 
-function buildWhatsAppReceipt(
-  storeName: string,
-  order: Order
-): string {
+function buildWhatsAppReceipt(storeName: string, order: Order): string {
   const lines = order.items.map((item) => {
     const sizeSuffix = item.size ? ` (Size: ${item.size})` : '';
     return `${item.qty} x ${item.name}${sizeSuffix} (${formatMoney(item.priceCents * item.qty, order.currency)})`;
@@ -84,11 +83,21 @@ function buildWhatsAppReceipt(
   const parts = [
     `Hi ${storeName}, I just placed order ${order.orderNo}:`,
     ...lines,
+  ];
+  if (order.discountCents && order.discountCents > 0) {
+    parts.push(
+      `Subtotal: ${formatMoney(order.subtotalCents ?? order.totalCents + order.discountCents, order.currency)}`
+    );
+    parts.push(
+      `Discount${order.promotionTitle ? ` (${order.promotionTitle})` : ''}: -${formatMoney(order.discountCents, order.currency)}`
+    );
+  }
+  parts.push(
     `Total: ${formatMoney(order.totalCents, order.currency)}`,
     `Name: ${order.customerName}`,
     `Phone: ${order.customerPhone}`,
-    `Email: ${order.customerEmail}`,
-  ];
+    `Email: ${order.customerEmail}`
+  );
   if (order.note) {
     parts.push(`Note: ${order.note}`);
   }
@@ -96,22 +105,23 @@ function buildWhatsAppReceipt(
 }
 
 function getRequestOrigin(req: Request): string {
-  const proto = (req.headers['x-forwarded-proto'] as string)?.split(',')[0] || req.protocol;
-  const host = (req.headers['x-forwarded-host'] as string)?.split(',')[0] || req.get('host');
+  const proto =
+    (req.headers['x-forwarded-proto'] as string)?.split(',')[0] || req.protocol;
+  const host =
+    (req.headers['x-forwarded-host'] as string)?.split(',')[0] || req.get('host');
   return host ? `${proto}://${host}` : 'http://localhost:3000';
 }
 
-// GET /api/storefront — public catalog & public settings (zero secrets!)
+// GET /api/storefront — public catalog, settings & active promotions (zero secrets!)
 publicRouter.get('/storefront', async (_req: Request, res: Response) => {
   try {
-    // Opportunistic expired stock release (non-blocking if none)
     await releaseExpiredOrders().catch(() => {});
-    const [settings, products] = await Promise.all([
+    const [settings, products, promotions] = await Promise.all([
       getPublicSettings(),
       listProducts(),
+      listActivePromotions(),
     ]);
 
-    // Strip internal costCents and hide draft listings from public storefront payload
     const publicProducts = products
       .filter((p) => p.status !== 'draft')
       .map((p) => ({
@@ -123,7 +133,8 @@ publicRouter.get('/storefront', async (_req: Request, res: Response) => {
         cat: p.cat,
         priceCents: p.priceCents,
         stockQty: p.stockQty,
-        outOfStock: p.outOfStock || (typeof p.stockQty === 'number' && p.stockQty <= 0),
+        outOfStock:
+          p.outOfStock || (typeof p.stockQty === 'number' && p.stockQty <= 0),
         images: (p.images || []).map(getImageUrl).filter(Boolean),
         description: p.description || '',
         ...(p.sizeType ? { sizeType: p.sizeType } : {}),
@@ -131,7 +142,7 @@ publicRouter.get('/storefront', async (_req: Request, res: Response) => {
         sortOrder: p.sortOrder,
       }));
 
-    res.json({ settings, products: publicProducts, dbStatus: 'connected' });
+    res.json({ settings, products: publicProducts, promotions, dbStatus: 'connected' });
   } catch (err) {
     if (isVercelMissingCredentialsError(err)) {
       const seedProducts = buildSeedProducts().map((p) => ({
@@ -143,11 +154,14 @@ publicRouter.get('/storefront', async (_req: Request, res: Response) => {
         outOfStock: p.outOfStock,
         images: (p.images || []).map(getImageUrl).filter(Boolean),
         description: p.description || '',
+        ...(p.sizeType ? { sizeType: p.sizeType } : {}),
+        ...(Array.isArray(p.sizes) ? { sizes: p.sizes } : {}),
         sortOrder: p.sortOrder,
       }));
       res.json({
         settings: DEFAULT_SETTINGS,
         products: seedProducts,
+        promotions: [],
         dbStatus: 'iam_pending',
         dbNotice:
           'Preview catalog shown because FIREBASE_SERVICE_ACCOUNT is not set in Vercel yet. Add your Firebase service account JSON in Vercel Project Settings → Environment Variables and redeploy to connect live inventory, checkout, and admin updates.',
@@ -164,11 +178,14 @@ publicRouter.get('/storefront', async (_req: Request, res: Response) => {
         outOfStock: p.outOfStock,
         images: (p.images || []).map(getImageUrl).filter(Boolean),
         description: p.description || '',
+        ...(p.sizeType ? { sizeType: p.sizeType } : {}),
+        ...(Array.isArray(p.sizes) ? { sizes: p.sizes } : {}),
         sortOrder: p.sortOrder,
       }));
       res.json({
         settings: DEFAULT_SETTINGS,
         products: seedProducts,
+        promotions: [],
         dbStatus: 'iam_pending',
         dbNotice:
           'Preview catalog shown while Firestore IAM is pending. Grant roles/datastore.user to ais-sandbox@ais-europe-west1-267b82424c7c4.iam.gserviceaccount.com in Google Cloud IAM for desl-store to connect live inventory, checkout, and admin updates.',
@@ -179,7 +196,7 @@ publicRouter.get('/storefront', async (_req: Request, res: Response) => {
   }
 });
 
-// POST /api/orders — server-priced transactional order creation + stock reservation
+// POST /api/orders — server-priced transactional order creation + promotion discounts + stock reservation
 publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response) => {
   const parsed = createOrderSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -197,7 +214,11 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
   }
 
   try {
-    const settings = await getPublicSettings();
+    const now = Date.now();
+    const [settings, activePromos] = await Promise.all([
+      getPublicSettings(),
+      listActivePromotions(now),
+    ]);
 
     if (input.channel === 'korapay' && !settings.korapayEnabled) {
       res.status(400).json({ error: 'Online card/bank payment is currently disabled.' });
@@ -220,7 +241,6 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
       }
     }
 
-    // Merge duplicate (productId, size) pairs in cart
     const lineMap = new Map<string, { productId: string; size?: string; qty: number }>();
     for (const item of input.items) {
       const cleanSize = item.size?.trim() || undefined;
@@ -238,7 +258,6 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
     }
     const mergedItems = Array.from(lineMap.values());
 
-    // Unique productIds and aggregated quantities for atomic stock check/deduction
     const qtyByProductId = new Map<string, number>();
     for (const item of mergedItems) {
       qtyByProductId.set(
@@ -248,10 +267,8 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
     }
     const uniqueProductIds = Array.from(qtyByProductId.keys());
 
-    const now = Date.now();
     const orderDocRef = adminDb.collection('orders').doc();
 
-    // Atomic transaction: read authoritative prices, check & reserve stock, allocate sequential SW-XXXX
     const createdOrder = await adminDb.runTransaction(async (tx) => {
       const counterRef = adminDb.collection('counters').doc('orders');
       const counterSnap = await tx.get(counterRef);
@@ -268,7 +285,6 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
         productSnapById.set(pid, productSnaps[idx]);
       });
 
-      // Validate stock across aggregated quantities per unique product
       for (const pid of uniqueProductIds) {
         const pSnap = productSnapById.get(pid);
         if (!pSnap || !pSnap.exists) {
@@ -289,11 +305,11 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
       }
 
       const orderItems: OrderItem[] = [];
-      let totalCents = 0;
+      const pricingLines: Array<{ product: Product; qty: number }> = [];
 
       for (const reqItem of mergedItems) {
         const pSnap = productSnapById.get(reqItem.productId)!;
-        const prod = pSnap.data() as Product;
+        const prod = { ...(pSnap.data() as Product), id: pSnap.id };
         const allowedSizes = getProductSizes(prod);
         if (allowedSizes.length > 0 && !reqItem.size) {
           throw new Error(`Please choose a size for "${prod.name}".`);
@@ -301,7 +317,6 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
 
         const priceCents = Math.max(0, Math.round(prod.priceCents));
         const costCents = Math.max(0, Math.round(prod.costCents || 0));
-        totalCents += priceCents * reqItem.qty;
 
         orderItems.push({
           productId: pSnap.id,
@@ -311,13 +326,14 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
           priceCents,
           costCents,
         });
+        pricingLines.push({ product: prod, qty: reqItem.qty });
       }
 
-      if (totalCents <= 0) {
+      const pricing = calculateOrderPricing(pricingLines, activePromos, now);
+      if (pricing.finalTotalCents <= 0) {
         throw new Error('Order total must be greater than zero.');
       }
 
-      // Reserve tracked stock once per unique product document
       for (const pid of uniqueProductIds) {
         const pSnap = productSnapById.get(pid)!;
         const prod = pSnap.data() as Product;
@@ -345,7 +361,12 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
         customerEmail: input.customerEmail.toLowerCase(),
         customerPhone: cleanPhone,
         currency: settings.currency,
-        totalCents,
+        subtotalCents: pricing.subtotalCents,
+        discountCents: pricing.discountCents,
+        promotionId: pricing.primaryPromotion?.id || null,
+        promotionTitle:
+          pricing.appliedPromotions.map((p) => p.title).join(' + ') || null,
+        totalCents: pricing.finalTotalCents,
         items: orderItems,
         note: input.note,
         refunds: [],
@@ -363,7 +384,7 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
     await recordActivity(
       createdOrder.customerName,
       'order.created',
-      `Order ${createdOrder.orderNo} placed via ${input.channel === 'korapay' ? 'Korapay' : 'WhatsApp'} (${formatMoney(createdOrder.totalCents, createdOrder.currency)})`
+      `Order ${createdOrder.orderNo} placed via ${input.channel === 'korapay' ? 'Korapay' : 'WhatsApp'} (${formatMoney(createdOrder.totalCents, createdOrder.currency)}${createdOrder.discountCents ? `, saved ${formatMoney(createdOrder.discountCents, createdOrder.currency)}` : ''})`
     );
 
     if (input.channel === 'whatsapp') {
@@ -374,6 +395,9 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
         order: {
           orderNo: createdOrder.orderNo,
           reference: createdOrder.reference,
+          subtotalCents: createdOrder.subtotalCents,
+          discountCents: createdOrder.discountCents,
+          promotionTitle: createdOrder.promotionTitle,
           totalCents: createdOrder.totalCents,
           currency: createdOrder.currency,
           status: createdOrder.status,
@@ -384,7 +408,6 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
       return;
     }
 
-    // Korapay initialization
     const siteUrl = getSiteUrl(getRequestOrigin(req));
     try {
       const charge = await initializeKorapayCharge({
@@ -403,6 +426,9 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
         order: {
           orderNo: createdOrder.orderNo,
           reference: charge.reference,
+          subtotalCents: createdOrder.subtotalCents,
+          discountCents: createdOrder.discountCents,
+          promotionTitle: createdOrder.promotionTitle,
           totalCents: createdOrder.totalCents,
           currency: createdOrder.currency,
           status: createdOrder.status,
@@ -410,7 +436,6 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
         checkoutUrl: charge.checkoutUrl,
       });
     } catch (koraErr) {
-      // Roll back order & release reserved stock atomically if Korapay init fails
       await adminDb.runTransaction(async (tx) => {
         const oSnap = await tx.get(orderDocRef);
         if (!oSnap.exists) return;
@@ -462,7 +487,13 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
       res.status(400).json({ error: err.message });
       return;
     }
-    if (err instanceof Error && (err.message.includes('sold out') || err.message.includes('out of stock') || err.message.includes('Only ') || err.message.includes('no longer available'))) {
+    if (
+      err instanceof Error &&
+      (err.message.includes('sold out') ||
+        err.message.includes('out of stock') ||
+        err.message.includes('Only ') ||
+        err.message.includes('no longer available'))
+    ) {
       res.status(409).json({ error: err.message });
       return;
     }
@@ -470,7 +501,6 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
   }
 });
 
-// Shared idempotent helper to mark an order Paid after Korapay server verification
 async function markOrderVerifiedPaid(
   orderRef: FirebaseFirestore.DocumentReference,
   verified: {
@@ -531,7 +561,6 @@ async function markOrderVerifiedPaid(
   return result;
 }
 
-// Shared idempotent helper to cancel & restock on failed payment
 async function cancelOrderFromFailedPayment(
   orderRef: FirebaseFirestore.DocumentReference,
   reason: string
@@ -541,7 +570,12 @@ async function cancelOrderFromFailedPayment(
     if (!snap.exists) return null;
     const order = { ...(snap.data() as Order), id: snap.id };
 
-    if (order.paymentVerified || order.status === 'Paid' || order.status === 'Packed' || order.status === 'Delivered') {
+    if (
+      order.paymentVerified ||
+      order.status === 'Paid' ||
+      order.status === 'Packed' ||
+      order.status === 'Delivered'
+    ) {
       return null;
     }
     if (order.status === 'Cancelled' && order.stockReleased) {
@@ -551,7 +585,10 @@ async function cancelOrderFromFailedPayment(
     if (order.stockReserved && !order.stockReleased) {
       const restoreMap = new Map<string, number>();
       for (const item of order.items) {
-        restoreMap.set(item.productId, (restoreMap.get(item.productId) || 0) + item.qty);
+        restoreMap.set(
+          item.productId,
+          (restoreMap.get(item.productId) || 0) + item.qty
+        );
       }
       const restoreIds = Array.from(restoreMap.keys());
       const pRefs = restoreIds.map((pid) => adminDb.collection('products').doc(pid));
@@ -591,19 +628,18 @@ async function cancelOrderFromFailedPayment(
   return cancelledOrder;
 }
 
-// POST /api/webhooks/korapay — raw-body HMAC-SHA256 verification + server re-verify + idempotency
 publicRouter.post('/webhooks/korapay', async (req: Request, res: Response) => {
   try {
-    const signature = (
-      req.headers['x-korapay-signature'] ||
-      req.headers['x-kora-signature']
-    ) as string | undefined;
+    const signature = (req.headers['x-korapay-signature'] ||
+      req.headers['x-kora-signature']) as string | undefined;
 
     const rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
     let payload: { event?: string; data?: Record<string, unknown> };
 
     try {
-      const rawText = rawBody ? rawBody.toString('utf8') : JSON.stringify(req.body || {});
+      const rawText = rawBody
+        ? rawBody.toString('utf8')
+        : JSON.stringify(req.body || {});
       payload = JSON.parse(rawText);
     } catch {
       res.status(400).json({ error: 'Invalid webhook JSON.' });
@@ -621,7 +657,6 @@ publicRouter.post('/webhooks/korapay', async (req: Request, res: Response) => {
       return;
     }
 
-    // Verify x-korapay-signature: HMAC-SHA256 hex of JSON.stringify(payload.data)
     const isValidSig = verifyKorapayWebhookSignature(
       payload.data,
       signature,
@@ -647,8 +682,9 @@ publicRouter.post('/webhooks/korapay', async (req: Request, res: Response) => {
       return;
     }
 
-    // Idempotency check
-    const eventDocId = `${eventType}_${reference}`.replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 120);
+    const eventDocId = `${eventType}_${reference}`
+      .replace(/[^a-zA-Z0-9_\-]/g, '_')
+      .slice(0, 120);
     const eventRef = adminDb.collection('webhook_events').doc(eventDocId);
     const alreadyProcessed = await eventRef.get();
     if (alreadyProcessed.exists) {
@@ -670,7 +706,6 @@ publicRouter.post('/webhooks/korapay', async (req: Request, res: Response) => {
     const orderDoc = orderQuery.docs[0];
 
     if (eventType === 'charge.success') {
-      // Mandatory server-side re-verification against Korapay API
       const verified = await verifyKorapayCharge(secretKey, reference);
       if (!verified.ok || verified.status !== 'success') {
         await recordActivity(
@@ -719,7 +754,6 @@ publicRouter.post('/webhooks/korapay', async (req: Request, res: Response) => {
   }
 });
 
-// GET /api/checkout/verify?reference=... — server-side verification for /checkout/success
 publicRouter.get('/checkout/verify', verifyRateLimit, async (req: Request, res: Response) => {
   const reference = String(req.query.reference || '').trim();
   if (!reference || reference.length > 120) {
@@ -785,6 +819,9 @@ publicRouter.get('/checkout/verify', verifyRateLimit, async (req: Request, res: 
         paymentVerified: order.paymentVerified,
         paymentMethod: order.paymentMethod,
         currency: order.currency,
+        subtotalCents: order.subtotalCents,
+        discountCents: order.discountCents,
+        promotionTitle: order.promotionTitle,
         totalCents: order.totalCents,
         customerName: order.customerName,
         items: order.items.map((i) => ({
@@ -804,7 +841,6 @@ publicRouter.get('/checkout/verify', verifyRateLimit, async (req: Request, res: 
   }
 });
 
-// POST /api/cron/cleanup — optional Vercel Cron endpoint for 30-min stock release
 publicRouter.post('/cron/cleanup', async (req: Request, res: Response) => {
   const cronSecret = process.env.CRON_SECRET?.trim();
   if (cronSecret) {
@@ -836,7 +872,6 @@ const adminClaimSchema = z.object({
     .max(128, 'Password is too long.'),
 });
 
-// GET /api/admin-setup/status — checks whether first-time admin account creation is available
 publicRouter.get('/admin-setup/status', async (_req: Request, res: Response) => {
   try {
     const bootstrapSnap = await adminDb
@@ -883,7 +918,6 @@ publicRouter.get('/admin-setup/status', async (_req: Request, res: Response) => 
   }
 });
 
-// POST /api/admin-setup/claim — one-time creation of the allowlisted admin user in Firebase Auth
 publicRouter.post(
   '/admin-setup/claim',
   adminClaimRateLimit,

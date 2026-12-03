@@ -1,11 +1,13 @@
 import type {
   ActivityLog,
   AdminPaymentSecretSummary,
+  BannerSlide,
   Category,
   Expense,
   Order,
   OrderStatus,
   Product,
+  Promotion,
   SizeType,
   StorePublicSettings,
 } from '../shared/types';
@@ -42,6 +44,7 @@ export interface SynthesizeProductResult {
 export interface StorefrontPayload {
   settings: StorePublicSettings;
   products: PublicProduct[];
+  promotions: Promotion[];
   dbStatus?: 'connected' | 'iam_pending';
   dbNotice?: string;
 }
@@ -50,6 +53,9 @@ export interface CreateOrderResponse {
   order: {
     orderNo: string;
     reference: string;
+    subtotalCents?: number;
+    discountCents?: number;
+    promotionTitle?: string | null;
     totalCents: number;
     currency: string;
     status: OrderStatus;
@@ -69,6 +75,9 @@ export interface CheckoutVerifyResponse {
     paymentVerified: boolean;
     paymentMethod: string;
     currency: string;
+    subtotalCents?: number;
+    discountCents?: number;
+    promotionTitle?: string | null;
     totalCents: number;
     customerName: string;
     items: Array<{ name: string; size?: string; qty: number; priceCents: number }>;
@@ -85,6 +94,7 @@ export interface AdminBootstrapPayload {
   orders: Order[];
   expenses: Expense[];
   logs: ActivityLog[];
+  promotions: Promotion[];
 }
 
 async function parseResponse<T>(res: Response): Promise<T> {
@@ -236,6 +246,75 @@ export async function adminDeleteProduct(id: string): Promise<{ ok: boolean }> {
     method: 'DELETE',
   });
 }
+
+// -------- Category Admin API --------
+
+export async function adminAddCategory(
+  name: string
+): Promise<{ categories: string[]; category: string }> {
+  return adminFetch('/api/admin/categories', {
+    method: 'POST',
+    body: JSON.stringify({ name }),
+  });
+}
+
+export async function adminRenameCategory(
+  oldName: string,
+  newName: string
+): Promise<{
+  categories: string[];
+  slides: BannerSlide[];
+  catImages: Record<string, string>;
+  updatedProducts: number;
+}> {
+  return adminFetch('/api/admin/categories/rename', {
+    method: 'PUT',
+    body: JSON.stringify({ oldName, newName }),
+  });
+}
+
+export async function adminDeleteCategory(
+  name: string
+): Promise<{
+  categories: string[];
+  catImages: Record<string, string>;
+  slides: BannerSlide[];
+}> {
+  return adminFetch(`/api/admin/categories/${encodeURIComponent(name)}`, {
+    method: 'DELETE',
+  });
+}
+
+// -------- Promotions Admin API --------
+
+export type PromotionInput = Omit<Promotion, 'id' | 'createdAt' | 'updatedAt'>;
+
+export async function adminCreatePromotion(
+  body: PromotionInput
+): Promise<{ promotion: Promotion }> {
+  return adminFetch('/api/admin/promotions', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export async function adminUpdatePromotion(
+  id: string,
+  body: Partial<PromotionInput>
+): Promise<{ promotion: Promotion }> {
+  return adminFetch(`/api/admin/promotions/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  });
+}
+
+export async function adminDeletePromotion(id: string): Promise<{ ok: boolean }> {
+  return adminFetch(`/api/admin/promotions/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+// -------- Orders / Expenses / Settings --------
 
 export async function adminCreateManualOrder(body: {
   customerName: string;

@@ -11,18 +11,23 @@ import {
   ORDER_STATUSES,
 } from '../../shared/defaults';
 import {
+  calculateOrderPricing,
+} from '../../shared/promotions';
+import {
   formatMoney,
   majorToCents,
   sanitizeDigits,
   type Order,
   type OrderStatus,
   type Product,
+  type Promotion,
   type StorePublicSettings,
 } from '../../shared/types';
 
 interface AdminOrdersTabProps {
   orders: Order[];
   products: Product[];
+  promotions?: Promotion[];
   settings: StorePublicSettings;
   onRefresh: () => Promise<void>;
   onMessage: (msg: string) => void;
@@ -41,10 +46,18 @@ function buildReceiptText(storeName: string, o: Order): string {
     (i) =>
       `${i.qty} x ${i.name}${i.size ? ` (Size: ${i.size})` : ''} ${formatMoney(i.qty * i.priceCents, o.currency)}`
   );
+  const discountLine =
+    (o.discountCents || 0) > 0
+      ? [
+          `Subtotal: ${formatMoney(o.subtotalCents || o.totalCents, o.currency)}`,
+          `Discount${o.promotionTitle ? ` (${o.promotionTitle})` : ''}: -${formatMoney(o.discountCents || 0, o.currency)}`,
+        ]
+      : [];
   return [
     `${storeName} receipt ${o.orderNo}`,
     formatDate(o.createdAt),
     ...lines,
+    ...discountLine,
     `Total: ${formatMoney(o.totalCents, o.currency)} (${o.paymentMethod})`,
     o.paymentVerified ? 'Status: Verified Paid' : `Status: ${o.status}`,
     'Thank you!',
@@ -54,6 +67,7 @@ function buildReceiptText(storeName: string, o: Order): string {
 export function AdminOrdersTab({
   orders,
   products,
+  promotions = [],
   settings,
   onRefresh,
   onMessage,
@@ -105,10 +119,15 @@ export function AdminOrdersTab({
     });
   };
 
-  const draftTotalCents = draftItems.reduce((sum, item) => {
-    const prod = products.find((p) => p.id === item.productId);
-    return sum + (prod ? prod.priceCents * item.qty : 0);
-  }, 0);
+  const draftPricing = calculateOrderPricing(
+    draftItems
+      .map((item) => {
+        const prod = products.find((p) => p.id === item.productId);
+        return prod ? { product: prod, qty: item.qty } : null;
+      })
+      .filter((x): x is { product: Product; qty: number } => x !== null),
+    promotions
+  );
 
   const handleSaveManualOrder = async () => {
     if (!draftName.trim() || draftItems.length === 0) {
@@ -307,7 +326,25 @@ export function AdminOrdersTab({
           </div>
         </div>
 
-        <h3>Total {formatMoney(draftTotalCents, settings.currency)}</h3>
+        <div className="my-3 space-y-1 text-sm">
+          {draftPricing.discountCents > 0 && (
+            <>
+              <div className="flex justify-between text-[var(--muted)]">
+                <span>Subtotal</span>
+                <span>{formatMoney(draftPricing.subtotalCents, settings.currency)}</span>
+              </div>
+              <div className="flex justify-between font-medium text-[#2E9E6B]">
+                <span>
+                  Discount ({draftPricing.appliedPromotions.map((p) => p.title).join(', ')})
+                </span>
+                <span>−{formatMoney(draftPricing.discountCents, settings.currency)}</span>
+              </div>
+            </>
+          )}
+          <h3 className="m-0!">
+            Total {formatMoney(draftPricing.finalTotalCents, settings.currency)}
+          </h3>
+        </div>
 
         <div className="grid grid-cols-2 gap-2.5">
           <button
@@ -418,7 +455,15 @@ export function AdminOrdersTab({
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <b>{formatMoney(o.totalCents, o.currency)}</b>
+                <div className="flex flex-wrap items-baseline gap-2">
+                  <b>{formatMoney(o.totalCents, o.currency)}</b>
+                  {(o.discountCents || 0) > 0 && (
+                    <span className="text-xs font-medium text-[#2E9E6B]">
+                      −{formatMoney(o.discountCents || 0, o.currency)}
+                      {o.promotionTitle ? ` (${o.promotionTitle})` : ' discount'}
+                    </span>
+                  )}
+                </div>
                 <span className="text-xs text-[var(--muted)]">
                   {o.paymentMethod}
                   {o.korapayReference ? ` · Ref: ${o.korapayReference}` : ''}

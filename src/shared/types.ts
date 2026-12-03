@@ -1,4 +1,4 @@
-export type Category = 'Women' | 'Men' | 'Kids' | 'Accessories';
+export type Category = string;
 
 export type OrderStatus = 'New' | 'Paid' | 'Packed' | 'Delivered' | 'Cancelled';
 
@@ -86,6 +86,10 @@ export interface Order {
   customerEmail: string;
   customerPhone: string;
   currency: CurrencyCode;
+  subtotalCents?: number;
+  discountCents?: number;
+  promotionId?: string | null;
+  promotionTitle?: string | null;
   totalCents: number;
   items: OrderItem[];
   note: string;
@@ -118,7 +122,10 @@ export interface BannerSlide {
   c: Category;
   t: string;
   d: string;
+  btn?: string;
+  to?: string;
   img?: string;
+  promoId?: string;
 }
 
 export interface WelcomeModalSettings {
@@ -136,9 +143,71 @@ export interface SocialLinks {
   x?: string;
 }
 
+export type PromotionType = 'spend_over' | 'sale';
+export type PromotionDiscountMode = 'percent' | 'fixed';
+export type PromotionScope = 'all' | 'categories' | 'products';
+
+export type SeasonalThemeId =
+  | 'off'
+  | 'christmas'
+  | 'new_year'
+  | 'valentine'
+  | 'easter'
+  | 'eid'
+  | 'halloween'
+  | 'black_friday'
+  | 'independence_day';
+
+export type ActiveSeasonalThemeId = Exclude<SeasonalThemeId, 'off'>;
+
+export type SeasonalThemeMode = 'off' | 'manual' | 'auto';
+export type SeasonalIntensity = 'light' | 'medium' | 'heavy';
+
+export interface SeasonalSchedule {
+  startDate: string; // YYYY-MM-DD or MM-DD in Africa/Lagos
+  endDate: string;   // YYYY-MM-DD or MM-DD in Africa/Lagos
+}
+
+export interface SeasonalSettings {
+  mode: SeasonalThemeMode;
+  theme: ActiveSeasonalThemeId;
+  fallingEffect: boolean;
+  decorButtons: boolean;
+  decorImages: boolean;
+  decorHeaderFooter: boolean;
+  intensity: SeasonalIntensity;
+  schedules: Record<ActiveSeasonalThemeId, SeasonalSchedule>;
+}
+
+export interface Promotion {
+  id: string;
+  title: string;
+  message: string;
+  type: PromotionType;
+  discountMode: PromotionDiscountMode;
+  discountPercent: number;
+  discountCents: number;
+  minSpendCents: number;
+  appliesTo: PromotionScope;
+  targetCategories: string[];
+  targetProductIds: string[];
+  startAt: number;
+  endAt: number;
+  active: boolean;
+  stackable: boolean;
+  showInTopBar: boolean;
+  showAsBannerSlide: boolean;
+  buttonLabel: string;
+  buttonDestination: string;
+  linkedTheme?: SeasonalThemeId;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface StorePublicSettings {
   storeName: string;
   currency: CurrencyCode;
+  categories: Category[];
   whatsappEnabled: boolean;
   whatsappNumber: string;
   korapayEnabled: boolean;
@@ -152,7 +221,8 @@ export interface StorePublicSettings {
   welcomeModal?: WelcomeModalSettings;
   social?: SocialLinks;
   slides: BannerSlide[];
-  catImages: Partial<Record<Category, string>>;
+  catImages: Record<string, string>;
+  seasonal: SeasonalSettings;
   updatedAt: number;
 }
 
@@ -232,4 +302,12 @@ export function safeHttpUrl(input: string | null | undefined): string | null {
   } catch {
     return null;
   }
+}
+
+export function sanitizeCategoryName(input: string): string {
+  return String(input || '')
+    .replace(/["'<>|]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 40);
 }

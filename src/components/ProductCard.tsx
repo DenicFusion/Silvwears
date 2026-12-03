@@ -1,11 +1,13 @@
 import { Link } from 'react-router-dom';
 import type { PublicProduct } from '../lib/api';
-import { CATEGORY_PATTERNS, getProductSizes } from '../shared/defaults';
-import { formatMoney, makeCartKey } from '../shared/types';
+import { getCategoryPattern, getProductSizes } from '../shared/defaults';
+import { getProductSalePricing } from '../shared/promotions';
+import { formatMoney, makeCartKey, type Promotion } from '../shared/types';
 
 interface ProductCardProps {
   product: PublicProduct;
   currency: string;
+  promotions?: Promotion[];
   featured?: boolean;
   oneSizeQty: number;
   totalProductQty: number;
@@ -16,6 +18,7 @@ interface ProductCardProps {
 export function ProductCard({
   product,
   currency,
+  promotions = [],
   featured = false,
   oneSizeQty,
   totalProductQty,
@@ -29,13 +32,14 @@ export function ProductCard({
   const displayTitle = product.shortName?.trim() || product.name;
   const atStockLimit =
     typeof product.stockQty === 'number' && totalProductQty >= product.stockQty;
+  const sale = getProductSalePricing(product, promotions);
 
   return (
     <article className={`sw-card ${featured ? 'sw-card-feat' : ''}`}>
       <Link
         to={productUrl}
         className="sw-card-ph w-full text-left no-underline"
-        style={{ background: CATEGORY_PATTERNS[product.cat] }}
+        style={{ background: getCategoryPattern(product.cat) }}
         aria-label={`View ${product.name}`}
       >
         {primaryImg && (
@@ -46,6 +50,9 @@ export function ProductCard({
             referrerPolicy="no-referrer"
             className="absolute inset-0 h-full w-full object-cover"
           />
+        )}
+        {sale.discountPercent > 0 && (
+          <span className="sw-sale-badge">-{sale.discountPercent}%</span>
         )}
         <span className="relative z-10 rounded-full bg-[#080814]/65 px-[11px] py-1 text-[12px] font-medium text-white">
           {product.cat}
@@ -72,11 +79,18 @@ export function ProductCard({
         </Link>
 
         <div className="sw-card-row">
-          <span
-            className={`font-bold ${featured ? 'text-[20px]' : 'text-[17px]'}`}
-          >
-            {formatMoney(product.priceCents, currency)}
-          </span>
+          <div className="flex flex-wrap items-baseline gap-1.5">
+            <span
+              className={`font-bold ${featured ? 'text-[20px]' : 'text-[17px]'}`}
+            >
+              {formatMoney(sale.finalPriceCents, currency)}
+            </span>
+            {sale.discountPercent > 0 && (
+              <span className="text-[13px] text-[var(--muted)] line-through">
+                {formatMoney(sale.basePriceCents, currency)}
+              </span>
+            )}
+          </div>
 
           {product.outOfStock ? (
             <button type="button" disabled className="sw-card-add">

@@ -8,17 +8,30 @@ import {
   type ReactNode,
 } from 'react';
 import { CartDrawer } from '../components/CartDrawer';
+import { SeasonalStage } from '../components/seasonal/SeasonalStage';
 import { fetchStorefront, type PublicProduct } from './api';
-import { DEFAULT_SETTINGS } from '../shared/defaults';
+import { DEFAULT_CATEGORIES, DEFAULT_SETTINGS } from '../shared/defaults';
+import {
+  ACTIVE_SEASONAL_THEMES,
+  normalizeSeasonalSettings,
+  resolveActiveSeasonalTheme,
+} from '../shared/seasonal';
 import {
   makeCartKey,
   parseCartKey,
+  type ActiveSeasonalThemeId,
+  type Promotion,
+  type SeasonalThemeId,
   type StorePublicSettings,
 } from '../shared/types';
+
+export const SEASONAL_EFFECTS_KEY = 'sw_seasonal_effects';
+export const SEASONAL_PREVIEW_KEY = 'sw_seasonal_preview';
 
 interface StoreContextValue {
   settings: StorePublicSettings;
   products: PublicProduct[];
+  promotions: Promotion[];
   loading: boolean;
   error: string | null;
   dbNotice: string | null;
@@ -32,6 +45,11 @@ interface StoreContextValue {
   addToCart: (productId: string, size?: string) => void;
   adjustQty: (cartKey: string, delta: number) => void;
   clearCart: () => void;
+  activeSeasonalTheme: SeasonalThemeId;
+  seasonalEnabled: boolean;
+  setSeasonalEnabled: (enabled: boolean) => void;
+  previewTheme: ActiveSeasonalThemeId | null;
+  clearPreviewTheme: () => void;
 }
 
 const StoreContext = createContext<StoreContextValue | null>(null);
@@ -54,14 +72,37 @@ function readSavedCart(): Record<string, number> {
   }
 }
 
+function readSeasonalEnabled(): boolean {
+  try {
+    return window.localStorage.getItem(SEASONAL_EFFECTS_KEY) !== 'off';
+  } catch {
+    return true;
+  }
+}
+
+function readPreviewTheme(): ActiveSeasonalThemeId | null {
+  try {
+    const raw = window.localStorage.getItem(SEASONAL_PREVIEW_KEY);
+    if (raw && ACTIVE_SEASONAL_THEMES.includes(raw as ActiveSeasonalThemeId)) {
+      return raw as ActiveSeasonalThemeId;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<StorePublicSettings>(DEFAULT_SETTINGS);
   const [products, setProducts] = useState<PublicProduct[]>([]);
+  const [promotions, setPromotions] = useState<Promotion[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [dbNotice, setDbNotice] = useState<string | null>(null);
   const [cart, setCart] = useState<Record<string, number>>(readSavedCart);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [seasonalEnabled, setSeasonalEnabledState] = useState<boolean>(readSeasonalEnabled);
+  const [previewTheme, setPreviewTheme] = useState<ActiveSeasonalThemeId | null>(readPreviewTheme);
 
   const refreshStorefront = useCallback(async () => {
     setError(null);
@@ -72,14 +113,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setSettings({
           ...DEFAULT_SETTINGS,
           ...data.settings,
+          categories:
+            Array.isArray(data.settings.categories) && data.settings.categories.length > 0
+              ? data.settings.categories
+              : DEFAULT_CATEGORIES,
           slides:
             Array.isArray(data.settings.slides) && data.settings.slides.length > 0
               ? data.settings.slides
               : DEFAULT_SETTINGS.slides,
           catImages: data.settings.catImages || {},
+          seasonal: normalizeSeasonalSettings(data.settings.seasonal),
         });
       }
       setProducts(Array.isArray(data?.products) ? data.products : []);
+      setPromotions(Array.isArray(data?.promotions) ? data.promotions : []);
       if (data?.dbStatus === 'iam_pending' && data.dbNotice) {
         setDbNotice(data.dbNotice);
       }
@@ -99,12 +146,53 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [refreshStorefront]);
 
   useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === SEASONAL_PREVIEW_KEY) {
+        setPreviewTheme(readPreviewTheme());
+      }
+      if (e.key === SEASONAL_EFFECTS_KEY) {
+        setSeasonalEnabledState(readSeasonalEnabled());
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
+  useEffect(() => {
     try {
       window.localStorage.setItem('sw-cart', JSON.stringify(cart));
     } catch {
       // ignore storage quota errors
     }
   }, [cart]);
+
+  const setSeasonalEnabled = useCallback((enabled: boolean) => {
+    setSeasonalEnabledState(enabled);
+    try {
+      window.localStorage.setItem(SEASONAL_EFFECTS_KEY, enabled ? 'on' : 'off');
+    } catch {
+      // ignore storage quota errors
+    }
+  }, []);
+
+  const clearPreviewTheme = useCallback(() => {
+    setPreviewTheme(null);
+    try {
+      window.localStorage.removeItem(SEASONAL_PREVIEW_KEY);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const activeSeasonalTheme = useMemo<SeasonalThemeId>(
+    () =>
+      resolveActiveSeasonalTheme({
+        seasonal: settings.seasonal,
+        promotions,
+        previewTheme,
+      }),
+    [settings.seasonal, promotions, previewTheme]
+  );
 
   const cartCount = useMemo(
     () => Object.values(cart).reduce((sum, qty) => sum + qty, 0),
@@ -189,6 +277,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     () => ({
       settings,
       products,
+      promotions,
       loading,
       error,
       dbNotice,
@@ -202,10 +291,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       addToCart,
       adjustQty,
       clearCart,
+      activeSeasonalTheme,
+      seasonalEnabled,
+      setSeasonalEnabled,
+      previewTheme,
+      clearPreviewTheme,
     }),
     [
       settings,
       products,
+      promotions,
       loading,
       error,
       dbNotice,
@@ -218,22 +313,49 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       addToCart,
       adjustQty,
       clearCart,
+      activeSeasonalTheme,
+      seasonalEnabled,
+      setSeasonalEnabled,
+      previewTheme,
+      clearPreviewTheme,
     ]
   );
 
+  const seasonalAttr =
+    seasonalEnabled && activeSeasonalTheme !== 'off'
+      ? activeSeasonalTheme
+      : undefined;
+  const seasonalClasses = [
+    seasonalAttr && settings.seasonal.decorButtons ? 'sw-s-btn' : '',
+    seasonalAttr && settings.seasonal.decorImages ? 'sw-s-img' : '',
+    seasonalAttr && settings.seasonal.decorHeaderFooter ? 'sw-s-hf' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
   return (
     <StoreContext.Provider value={value}>
-      {children}
-      <CartDrawer
-        open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        cart={cart}
-        products={products}
-        settings={settings}
-        onAdjustQty={adjustQty}
-        onClearCart={clearCart}
-        onRefreshStorefront={refreshStorefront}
-      />
+      <div data-seasonal={seasonalAttr} className={seasonalClasses}>
+        {children}
+        <CartDrawer
+          open={drawerOpen}
+          onClose={() => setDrawerOpen(false)}
+          cart={cart}
+          products={products}
+          promotions={promotions}
+          settings={settings}
+          onAdjustQty={adjustQty}
+          onClearCart={clearCart}
+          onRefreshStorefront={refreshStorefront}
+        />
+        <SeasonalStage
+          activeTheme={activeSeasonalTheme}
+          seasonal={settings.seasonal}
+          seasonalEnabled={seasonalEnabled}
+          previewTheme={previewTheme}
+          onExitPreview={clearPreviewTheme}
+        />
+      </div>
     </StoreContext.Provider>
   );
 }

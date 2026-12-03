@@ -1,4 +1,5 @@
 import { GoogleGenAI, Type } from '@google/genai';
+import { sanitizeCategoryName } from '../src/shared/types.js';
 
 export interface SynthesizeProductInput {
   imageBase64: string;
@@ -52,7 +53,14 @@ function getErrorStatus(err: unknown): number | undefined {
 
 function isRetryableModelError(err: unknown): boolean {
   const status = getErrorStatus(err);
-  if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504 || status === 404) {
+  if (
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    status === 404
+  ) {
     return true;
   }
   const msg = err instanceof Error ? err.message : String(err || '');
@@ -72,6 +80,16 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function toTitleCaseCategory(raw: string): string {
+  const clean = sanitizeCategoryName(raw);
+  if (!clean) return '';
+  return clean
+    .split(/\s+/)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ')
+    .slice(0, 40);
+}
+
 export async function synthesizeProductFromImage(
   input: SynthesizeProductInput
 ): Promise<SynthesizeProductResult> {
@@ -79,7 +97,10 @@ export async function synthesizeProductFromImage(
   const preferredModel = process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash';
   const modelQueue = Array.from(new Set([preferredModel, ...FALLBACK_MODELS]));
 
-  const cats = input.categories.slice(0, 30).map(String).filter(Boolean);
+  const cats = input.categories
+    .slice(0, 50)
+    .map((c) => sanitizeCategoryName(c))
+    .filter(Boolean);
   const known = input.brands.slice(0, 100).map(String).filter(Boolean);
 
   const prompt = `You are a product copywriter for a clothing and accessories store. Look at the product photo and fill in the listing.
@@ -87,7 +108,7 @@ Rules:
 - name: a refined, appealing product title (max 8 words). No brand in the title unless it is clearly visible on the item.
 - short_name: a crisp short label for product cards, 2 to 4 words and at most 28 characters (no brand unless essential).
 - brand: only if a logo or label is clearly visible; otherwise an empty string. If it matches one of these known brands, use that exact spelling: ${known.join(', ') || '(none)'}.
-- category: the best fit from this list: ${cats.join(', ') || 'Women, Men, Kids, Accessories'}.
+- category: pick the best fit from the store's current categories (${cats.join(', ') || 'Women, Men, Kids, Accessories'}). If nothing in that list fits the item well, return a new short category name (1 to 2 words, singular, Title Case, like "Hoodie" or "Wrist Watch").
 - description: a crisp promotional blurb of 10 to 20 words, in this tone: ${input.tone || 'warm and confident'}. Plain text, no emojis, no hype claims you cannot see in the photo.
 - base_price: your estimate of the raw cost / market value as a number in ${input.currency || 'NGN'}. It is only a starting point for the owner to review.
 - size_type: "clothing", "shoes" or "none". sizes: sensible default sizes for that type (empty array for none).`;
@@ -100,9 +121,7 @@ Rules:
         name: { type: Type.STRING },
         short_name: { type: Type.STRING },
         brand: { type: Type.STRING },
-        category: cats.length
-          ? { type: Type.STRING, enum: cats }
-          : { type: Type.STRING },
+        category: { type: Type.STRING },
         description: { type: Type.STRING },
         base_price: { type: Type.NUMBER },
         size_type: {
@@ -188,11 +207,16 @@ Rules:
     .trim()
     .slice(0, 28);
 
+  const rawCategory = toTitleCaseCategory(String(parsed.category || ''));
+  const matchedExisting = cats.find(
+    (c) => c.toLowerCase() === rawCategory.toLowerCase()
+  );
+
   return {
     name: rawName,
     short_name: rawShortName,
     brand: String(parsed.brand || '').trim().slice(0, 80),
-    category: String(parsed.category || cats[0] || 'Women').trim(),
+    category: matchedExisting || rawCategory || cats[0] || 'Women',
     description: String(parsed.description || '').trim().slice(0, 2000),
     base_price:
       typeof parsed.base_price === 'number' && Number.isFinite(parsed.base_price)

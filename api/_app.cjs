@@ -330,13 +330,7 @@ var import_express = require("express");
 var import_zod = require("zod");
 
 // src/shared/defaults.ts
-var CATEGORIES = ["Women", "Men", "Kids", "Accessories"];
-var DEFAULT_CATEGORY_SIZES = {
-  Women: ["XS", "S", "M", "L", "XL"],
-  Men: ["S", "M", "L", "XL", "XXL"],
-  Kids: ["2-3y", "4-5y", "6-7y", "8-9y", "10-11y"],
-  Accessories: []
-};
+var DEFAULT_CATEGORIES = ["Women", "Men", "Kids", "Accessories"];
 var SIZE_TYPE_DEFAULTS = {
   clothing: ["XS", "S", "M", "L", "XL"],
   shoes: ["36", "37", "38", "39", "40", "41", "42", "43", "44", "45"],
@@ -346,16 +340,19 @@ function slugifyProductName(input) {
   return String(input || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60);
 }
 function getProductSizes(product) {
-  if (Array.isArray(product.sizes)) {
-    return product.sizes.map((s) => s.trim()).filter(Boolean);
-  }
   if (product.sizeType === "none") {
     return [];
+  }
+  if (Array.isArray(product.sizes)) {
+    return product.sizes.map((s) => s.trim()).filter(Boolean);
   }
   if (product.sizeType === "shoes") {
     return SIZE_TYPE_DEFAULTS.shoes;
   }
-  return DEFAULT_CATEGORY_SIZES[product.cat] ?? [];
+  if (product.sizeType === "clothing") {
+    return SIZE_TYPE_DEFAULTS.clothing;
+  }
+  return [];
 }
 var ORDER_STATUSES = [
   "New",
@@ -392,24 +389,32 @@ var DEFAULT_SLIDES = [
     c: "Women",
     t: "Dresses made to turn heads.",
     d: "Evening, work and weekend pieces for her.",
+    btn: "Shop women",
+    to: "Women",
     img: EDITORIAL_IMAGES.womenDress
   },
   {
     c: "Men",
     t: "Sharp from shirt to shoes.",
     d: "Shirts, chinos and jackets cut for every day.",
+    btn: "Shop men",
+    to: "Men",
     img: EDITORIAL_IMAGES.menOxford
   },
   {
     c: "Kids",
     t: "Color for every playground.",
     d: "Comfortable, hard-wearing clothes for children.",
+    btn: "Shop kids",
+    to: "Kids",
     img: EDITORIAL_IMAGES.kidsPlayday
   },
   {
     c: "Accessories",
     t: "The finishing touch.",
     d: "Bags, jewelry, belts and more.",
+    btn: "Shop accessories",
+    to: "Accessories",
     img: EDITORIAL_IMAGES.accessories
   }
 ];
@@ -427,9 +432,30 @@ var DEFAULT_SOCIAL_LINKS = {
   tiktok: "",
   x: ""
 };
+var DEFAULT_SEASONAL_SCHEDULES = {
+  christmas: { startDate: "12-01", endDate: "12-28" },
+  new_year: { startDate: "12-29", endDate: "01-05" },
+  valentine: { startDate: "02-07", endDate: "02-15" },
+  easter: { startDate: "04-01", endDate: "04-12" },
+  eid: { startDate: "03-20", endDate: "03-25" },
+  halloween: { startDate: "10-20", endDate: "11-01" },
+  black_friday: { startDate: "11-20", endDate: "11-30" },
+  independence_day: { startDate: "09-25", endDate: "10-03" }
+};
+var DEFAULT_SEASONAL_SETTINGS = {
+  mode: "off",
+  theme: "christmas",
+  fallingEffect: true,
+  decorButtons: true,
+  decorImages: true,
+  decorHeaderFooter: true,
+  intensity: "medium",
+  schedules: DEFAULT_SEASONAL_SCHEDULES
+};
 var DEFAULT_SETTINGS = {
   storeName: "Silv Wears",
   currency: "NGN",
+  categories: DEFAULT_CATEGORIES,
   whatsappEnabled: true,
   whatsappNumber: "2348000000000",
   korapayEnabled: true,
@@ -449,29 +475,30 @@ var DEFAULT_SETTINGS = {
     Kids: EDITORIAL_IMAGES.kidsPlayday,
     Accessories: EDITORIAL_IMAGES.accessories
   },
+  seasonal: DEFAULT_SEASONAL_SETTINGS,
   updatedAt: Date.now()
 };
 var SEED_RAW = [
-  { id: "sw-1", name: "Wrap midi dress", cat: "Women", price: 48e3, cost: 28e3, stock: 12, img: EDITORIAL_IMAGES.womenDress },
-  { id: "sw-2", name: "Oxford shirt", cat: "Men", price: 36e3, cost: 2e4, stock: 15, img: EDITORIAL_IMAGES.menOxford },
-  { id: "sw-3", name: "Play-day set", cat: "Kids", price: 24e3, cost: 13e3, stock: 18, img: EDITORIAL_IMAGES.kidsPlayday },
-  { id: "sw-4", name: "Silver chain necklace", cat: "Accessories", price: 22e3, cost: 11e3, stock: 20, img: EDITORIAL_IMAGES.accessories },
-  { id: "sw-5", name: "Linen blouse", cat: "Women", price: 32e3, cost: 18e3, stock: 10, img: EDITORIAL_IMAGES.womenLinen },
-  { id: "sw-6", name: "Tailored chinos", cat: "Men", price: 42e3, cost: 24e3, stock: 9, img: EDITORIAL_IMAGES.menOxford },
-  { id: "sw-7", name: "Hooded sweatshirt", cat: "Kids", price: 28e3, cost: 15e3, stock: 14, img: EDITORIAL_IMAGES.kidsPlayday },
-  { id: "sw-8", name: "Leather belt", cat: "Accessories", price: 2e4, cost: 1e4, stock: 16, img: EDITORIAL_IMAGES.accessories },
-  { id: "sw-9", name: "High-waist trousers", cat: "Women", price: 4e4, cost: 22e3, stock: 11, img: EDITORIAL_IMAGES.womenLinen },
-  { id: "sw-10", name: "Denim jacket", cat: "Men", price: 58e3, cost: 34e3, stock: 6, img: EDITORIAL_IMAGES.menDenim },
-  { id: "sw-11", name: "School shirt", cat: "Kids", price: 14e3, cost: 7500, stock: 25, img: EDITORIAL_IMAGES.kidsPlayday },
-  { id: "sw-12", name: "Canvas tote", cat: "Accessories", price: 16e3, cost: 8e3, stock: 22, img: EDITORIAL_IMAGES.accessories },
-  { id: "sw-13", name: "Pleated skirt", cat: "Women", price: 38e3, cost: 21e3, stock: 8, img: EDITORIAL_IMAGES.womenDress },
-  { id: "sw-14", name: "Polo shirt", cat: "Men", price: 24e3, cost: 13e3, stock: 19, img: EDITORIAL_IMAGES.menOxford },
-  { id: "sw-15", name: "Denim dungarees", cat: "Kids", price: 3e4, cost: 16500, stock: 10, img: EDITORIAL_IMAGES.kidsPlayday },
-  { id: "sw-16", name: "Silk scarf", cat: "Accessories", price: 19e3, cost: 9500, stock: 14, img: EDITORIAL_IMAGES.accessories },
-  { id: "sw-17", name: "Satin camisole", cat: "Women", price: 26e3, cost: 14e3, stock: 12, img: EDITORIAL_IMAGES.womenLinen },
-  { id: "sw-18", name: "Heavy cotton tee", cat: "Men", price: 18e3, cost: 9e3, stock: 30, img: EDITORIAL_IMAGES.menDenim },
-  { id: "sw-19", name: "Knit beanie", cat: "Accessories", price: 12e3, cost: 6e3, stock: 15, img: EDITORIAL_IMAGES.accessories },
-  { id: "sw-20", name: "Sunglasses", cat: "Accessories", price: 15e3, cost: 7e3, stock: 17, img: EDITORIAL_IMAGES.accessories }
+  { id: "sw-1", name: "Wrap midi dress", cat: "Women", price: 48e3, cost: 28e3, stock: 12, sizeType: "clothing", img: EDITORIAL_IMAGES.womenDress },
+  { id: "sw-2", name: "Oxford shirt", cat: "Men", price: 36e3, cost: 2e4, stock: 15, sizeType: "clothing", img: EDITORIAL_IMAGES.menOxford },
+  { id: "sw-3", name: "Play-day set", cat: "Kids", price: 24e3, cost: 13e3, stock: 18, sizeType: "clothing", img: EDITORIAL_IMAGES.kidsPlayday },
+  { id: "sw-4", name: "Silver chain necklace", cat: "Accessories", price: 22e3, cost: 11e3, stock: 20, sizeType: "none", img: EDITORIAL_IMAGES.accessories },
+  { id: "sw-5", name: "Linen blouse", cat: "Women", price: 32e3, cost: 18e3, stock: 10, sizeType: "clothing", img: EDITORIAL_IMAGES.womenLinen },
+  { id: "sw-6", name: "Tailored chinos", cat: "Men", price: 42e3, cost: 24e3, stock: 9, sizeType: "clothing", img: EDITORIAL_IMAGES.menOxford },
+  { id: "sw-7", name: "Hooded sweatshirt", cat: "Kids", price: 28e3, cost: 15e3, stock: 14, sizeType: "clothing", img: EDITORIAL_IMAGES.kidsPlayday },
+  { id: "sw-8", name: "Leather belt", cat: "Accessories", price: 2e4, cost: 1e4, stock: 16, sizeType: "none", img: EDITORIAL_IMAGES.accessories },
+  { id: "sw-9", name: "High-waist trousers", cat: "Women", price: 4e4, cost: 22e3, stock: 11, sizeType: "clothing", img: EDITORIAL_IMAGES.womenLinen },
+  { id: "sw-10", name: "Denim jacket", cat: "Men", price: 58e3, cost: 34e3, stock: 6, sizeType: "clothing", img: EDITORIAL_IMAGES.menDenim },
+  { id: "sw-11", name: "School shirt", cat: "Kids", price: 14e3, cost: 7500, stock: 25, sizeType: "clothing", img: EDITORIAL_IMAGES.kidsPlayday },
+  { id: "sw-12", name: "Canvas tote", cat: "Accessories", price: 16e3, cost: 8e3, stock: 22, sizeType: "none", img: EDITORIAL_IMAGES.accessories },
+  { id: "sw-13", name: "Pleated skirt", cat: "Women", price: 38e3, cost: 21e3, stock: 8, sizeType: "clothing", img: EDITORIAL_IMAGES.womenDress },
+  { id: "sw-14", name: "Polo shirt", cat: "Men", price: 24e3, cost: 13e3, stock: 19, sizeType: "clothing", img: EDITORIAL_IMAGES.menOxford },
+  { id: "sw-15", name: "Denim dungarees", cat: "Kids", price: 3e4, cost: 16500, stock: 10, sizeType: "clothing", img: EDITORIAL_IMAGES.kidsPlayday },
+  { id: "sw-16", name: "Silk scarf", cat: "Accessories", price: 19e3, cost: 9500, stock: 14, sizeType: "none", img: EDITORIAL_IMAGES.accessories },
+  { id: "sw-17", name: "Satin camisole", cat: "Women", price: 26e3, cost: 14e3, stock: 12, sizeType: "clothing", img: EDITORIAL_IMAGES.womenLinen },
+  { id: "sw-18", name: "Heavy cotton tee", cat: "Men", price: 18e3, cost: 9e3, stock: 30, sizeType: "clothing", img: EDITORIAL_IMAGES.menDenim },
+  { id: "sw-19", name: "Knit beanie", cat: "Accessories", price: 12e3, cost: 6e3, stock: 15, sizeType: "none", img: EDITORIAL_IMAGES.accessories },
+  { id: "sw-20", name: "Sunglasses", cat: "Accessories", price: 15e3, cost: 7e3, stock: 17, sizeType: "none", img: EDITORIAL_IMAGES.accessories }
 ];
 function buildSeedProducts(now = Date.now()) {
   return SEED_RAW.map((item, idx) => ({
@@ -484,10 +511,186 @@ function buildSeedProducts(now = Date.now()) {
     outOfStock: false,
     images: [item.img],
     description: "",
+    sizeType: item.sizeType,
+    ...item.sizeType !== "none" ? { sizes: SIZE_TYPE_DEFAULTS[item.sizeType] } : {},
     sortOrder: idx,
     createdAt: now - (SEED_RAW.length - idx) * 1e3,
     updatedAt: now
   }));
+}
+
+// src/shared/promotions.ts
+function isPromotionActiveNow(promo, now = Date.now()) {
+  if (!promo.active) return false;
+  if (Number.isFinite(promo.startAt) && promo.startAt > 0 && now < promo.startAt) {
+    return false;
+  }
+  if (Number.isFinite(promo.endAt) && promo.endAt > 0 && now > promo.endAt) {
+    return false;
+  }
+  return true;
+}
+function doesSaleApplyToProduct(promo, product) {
+  if (promo.type !== "sale") return false;
+  if (promo.appliesTo === "all") return true;
+  if (promo.appliesTo === "categories") {
+    const targetLower = (promo.targetCategories || []).map(
+      (c) => c.trim().toLowerCase()
+    );
+    return targetLower.includes(product.cat.trim().toLowerCase());
+  }
+  if (promo.appliesTo === "products") {
+    return (promo.targetProductIds || []).includes(product.id);
+  }
+  return false;
+}
+function evaluatePromoSavingsOnCart(promo, lines, subtotalCents) {
+  const byProductId = {};
+  if (subtotalCents <= 0) {
+    return { savingsCents: 0, byProductId };
+  }
+  if (promo.type === "sale") {
+    const pct2 = Math.min(95, Math.max(0, Number(promo.discountPercent) || 0));
+    if (pct2 <= 0) return { savingsCents: 0, byProductId };
+    let totalOff = 0;
+    for (const line of lines) {
+      if (!doesSaleApplyToProduct(promo, line.product)) continue;
+      const lineSub = Math.max(0, Math.round(line.product.priceCents)) * line.qty;
+      const off = Math.round(lineSub * pct2 / 100);
+      totalOff += off;
+      byProductId[line.product.id] = (byProductId[line.product.id] || 0) + off;
+    }
+    return {
+      savingsCents: Math.min(subtotalCents, totalOff),
+      byProductId
+    };
+  }
+  const minSpend = Math.max(0, Math.round(promo.minSpendCents || 0));
+  if (subtotalCents < minSpend) {
+    return { savingsCents: 0, byProductId };
+  }
+  if (promo.discountMode === "fixed") {
+    const fixedOff = Math.max(0, Math.round(promo.discountCents || 0));
+    return {
+      savingsCents: Math.min(subtotalCents, fixedOff),
+      byProductId
+    };
+  }
+  const pct = Math.min(95, Math.max(0, Number(promo.discountPercent) || 0));
+  const pctOff = Math.round(subtotalCents * pct / 100);
+  return {
+    savingsCents: Math.min(subtotalCents, pctOff),
+    byProductId
+  };
+}
+function calculateOrderPricing(items, promotions, now = Date.now()) {
+  const cleanItems = items.filter(
+    (item) => item.qty > 0 && item.product && item.product.priceCents >= 0
+  );
+  const subtotalCents = cleanItems.reduce(
+    (sum, item) => sum + Math.max(0, Math.round(item.product.priceCents)) * item.qty,
+    0
+  );
+  const activePromos = promotions.filter((p) => isPromotionActiveNow(p, now));
+  const nonStackable = activePromos.filter((p) => !p.stackable);
+  const stackable = activePromos.filter((p) => p.stackable);
+  let bestNonStackable = null;
+  let bestNonStackableSavings = 0;
+  let bestNonStackableByPid = {};
+  for (const promo of nonStackable) {
+    const res = evaluatePromoSavingsOnCart(promo, cleanItems, subtotalCents);
+    if (res.savingsCents > bestNonStackableSavings) {
+      bestNonStackableSavings = res.savingsCents;
+      bestNonStackable = promo;
+      bestNonStackableByPid = res.byProductId;
+    }
+  }
+  let runningRemaining = Math.max(0, subtotalCents - bestNonStackableSavings);
+  const appliedPromotions = [];
+  const itemDiscountByProductId = { ...bestNonStackableByPid };
+  if (bestNonStackable && bestNonStackableSavings > 0) {
+    appliedPromotions.push(bestNonStackable);
+  }
+  for (const promo of stackable) {
+    if (runningRemaining <= 0) break;
+    const res = evaluatePromoSavingsOnCart(promo, cleanItems, runningRemaining);
+    if (res.savingsCents > 0) {
+      const capped = Math.min(runningRemaining, res.savingsCents);
+      runningRemaining -= capped;
+      appliedPromotions.push(promo);
+      for (const [pid, off] of Object.entries(res.byProductId)) {
+        itemDiscountByProductId[pid] = (itemDiscountByProductId[pid] || 0) + off;
+      }
+    }
+  }
+  const discountCents = Math.max(0, subtotalCents - runningRemaining);
+  const finalTotalCents = Math.max(0, subtotalCents - discountCents);
+  let spendOverNudge = null;
+  if (subtotalCents > 0) {
+    const unmetSpendPromos = activePromos.filter(
+      (p) => p.type === "spend_over" && p.minSpendCents > subtotalCents && (p.discountMode === "fixed" ? p.discountCents > 0 : p.discountPercent > 0)
+    ).sort((a, b) => a.minSpendCents - b.minSpendCents);
+    if (unmetSpendPromos.length > 0) {
+      const nextPromo = unmetSpendPromos[0];
+      const remainingCents = Math.max(0, nextPromo.minSpendCents - subtotalCents);
+      const progressPercent = Math.min(
+        99,
+        Math.max(4, Math.round(subtotalCents / nextPromo.minSpendCents * 100))
+      );
+      spendOverNudge = {
+        promotion: nextPromo,
+        remainingCents,
+        progressPercent
+      };
+    }
+  }
+  return {
+    subtotalCents,
+    discountCents,
+    finalTotalCents,
+    appliedPromotions,
+    primaryPromotion: appliedPromotions[0] || null,
+    itemDiscountByProductId,
+    spendOverNudge
+  };
+}
+
+// src/shared/seasonal.ts
+var ACTIVE_SEASONAL_THEMES = [
+  "christmas",
+  "new_year",
+  "valentine",
+  "easter",
+  "eid",
+  "halloween",
+  "black_friday",
+  "independence_day"
+];
+var LAGOS_OFFSET_MS = 60 * 60 * 1e3;
+function normalizeSeasonalSettings(raw) {
+  const base = DEFAULT_SEASONAL_SETTINGS;
+  const schedules = { ...base.schedules };
+  if (raw?.schedules && typeof raw.schedules === "object") {
+    for (const id of ACTIVE_SEASONAL_THEMES) {
+      const entry = raw.schedules[id];
+      if (entry && typeof entry.startDate === "string" && typeof entry.endDate === "string") {
+        schedules[id] = {
+          startDate: entry.startDate.trim() || base.schedules[id].startDate,
+          endDate: entry.endDate.trim() || base.schedules[id].endDate
+        };
+      }
+    }
+  }
+  return {
+    mode: raw?.mode === "manual" || raw?.mode === "auto" || raw?.mode === "off" ? raw.mode : base.mode,
+    theme: raw?.theme && ACTIVE_SEASONAL_THEMES.includes(raw.theme) ? raw.theme : base.theme,
+    fallingEffect: typeof raw?.fallingEffect === "boolean" ? raw.fallingEffect : base.fallingEffect,
+    decorButtons: typeof raw?.decorButtons === "boolean" ? raw.decorButtons : base.decorButtons,
+    decorImages: typeof raw?.decorImages === "boolean" ? raw.decorImages : base.decorImages,
+    decorHeaderFooter: typeof raw?.decorHeaderFooter === "boolean" ? raw.decorHeaderFooter : base.decorHeaderFooter,
+    intensity: raw?.intensity === "light" || raw?.intensity === "medium" || raw?.intensity === "heavy" ? raw.intensity : base.intensity,
+    schedules
+  };
 }
 
 // src/shared/types.ts
@@ -517,6 +720,9 @@ function formatMoney(cents, currency = "USD") {
 }
 function sanitizeDigits(input) {
   return String(input || "").replace(/[^0-9]/g, "");
+}
+function sanitizeCategoryName(input) {
+  return String(input || "").replace(/["'<>|]/g, "").replace(/\s+/g, " ").trim().slice(0, 40);
 }
 
 // server/gemini.ts
@@ -559,18 +765,23 @@ function isRetryableModelError(err) {
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
+function toTitleCaseCategory(raw) {
+  const clean = sanitizeCategoryName(raw);
+  if (!clean) return "";
+  return clean.split(/\s+/).map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(" ").slice(0, 40);
+}
 async function synthesizeProductFromImage(input) {
   const ai = getGeminiClient();
   const preferredModel = process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash";
   const modelQueue = Array.from(/* @__PURE__ */ new Set([preferredModel, ...FALLBACK_MODELS]));
-  const cats = input.categories.slice(0, 30).map(String).filter(Boolean);
+  const cats = input.categories.slice(0, 50).map((c) => sanitizeCategoryName(c)).filter(Boolean);
   const known = input.brands.slice(0, 100).map(String).filter(Boolean);
   const prompt = `You are a product copywriter for a clothing and accessories store. Look at the product photo and fill in the listing.
 Rules:
 - name: a refined, appealing product title (max 8 words). No brand in the title unless it is clearly visible on the item.
 - short_name: a crisp short label for product cards, 2 to 4 words and at most 28 characters (no brand unless essential).
 - brand: only if a logo or label is clearly visible; otherwise an empty string. If it matches one of these known brands, use that exact spelling: ${known.join(", ") || "(none)"}.
-- category: the best fit from this list: ${cats.join(", ") || "Women, Men, Kids, Accessories"}.
+- category: pick the best fit from the store's current categories (${cats.join(", ") || "Women, Men, Kids, Accessories"}). If nothing in that list fits the item well, return a new short category name (1 to 2 words, singular, Title Case, like "Hoodie" or "Wrist Watch").
 - description: a crisp promotional blurb of 10 to 20 words, in this tone: ${input.tone || "warm and confident"}. Plain text, no emojis, no hype claims you cannot see in the photo.
 - base_price: your estimate of the raw cost / market value as a number in ${input.currency || "NGN"}. It is only a starting point for the owner to review.
 - size_type: "clothing", "shoes" or "none". sizes: sensible default sizes for that type (empty array for none).`;
@@ -582,7 +793,7 @@ Rules:
         name: { type: import_genai.Type.STRING },
         short_name: { type: import_genai.Type.STRING },
         brand: { type: import_genai.Type.STRING },
-        category: cats.length ? { type: import_genai.Type.STRING, enum: cats } : { type: import_genai.Type.STRING },
+        category: { type: import_genai.Type.STRING },
         description: { type: import_genai.Type.STRING },
         base_price: { type: import_genai.Type.NUMBER },
         size_type: {
@@ -653,11 +864,15 @@ Rules:
   const sizeType = parsed.size_type === "clothing" || parsed.size_type === "shoes" || parsed.size_type === "none" ? parsed.size_type : "none";
   const rawName = String(parsed.name || "").trim().slice(0, 120);
   const rawShortName = String(parsed.short_name || "").replace(/[<>|]/g, "").trim().slice(0, 28);
+  const rawCategory = toTitleCaseCategory(String(parsed.category || ""));
+  const matchedExisting = cats.find(
+    (c) => c.toLowerCase() === rawCategory.toLowerCase()
+  );
   return {
     name: rawName,
     short_name: rawShortName,
     brand: String(parsed.brand || "").trim().slice(0, 80),
-    category: String(parsed.category || cats[0] || "Women").trim(),
+    category: matchedExisting || rawCategory || cats[0] || "Women",
     description: String(parsed.description || "").trim().slice(0, 2e3),
     base_price: typeof parsed.base_price === "number" && Number.isFinite(parsed.base_price) ? Math.max(0, parsed.base_price) : 0,
     size_type: sizeType,
@@ -882,6 +1097,37 @@ async function ensureSeeded() {
   await batch.commit();
   seedChecked = true;
 }
+function normalizeCategoryList(raw) {
+  if (!Array.isArray(raw)) return [...DEFAULT_CATEGORIES];
+  const seen = /* @__PURE__ */ new Set();
+  const clean = [];
+  for (const item of raw) {
+    const c = sanitizeCategoryName(String(item || ""));
+    if (!c) continue;
+    const key = c.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      clean.push(c);
+    }
+  }
+  return clean.length > 0 ? clean : [...DEFAULT_CATEGORIES];
+}
+function normalizeSlides(raw, fallback) {
+  if (!Array.isArray(raw) || raw.length === 0) return fallback;
+  return raw.filter((s) => Boolean(s && typeof s === "object")).map((s) => {
+    const cat = sanitizeCategoryName(String(s.c || "")) || "Women";
+    const toVal = String(s.to || "").trim();
+    const btnVal = String(s.btn || "").trim();
+    return {
+      c: cat,
+      t: String(s.t || "").trim() || cat,
+      d: String(s.d || "").trim(),
+      btn: btnVal || `Shop ${cat.toLowerCase()}`,
+      to: toVal || cat,
+      ...s.img ? { img: String(s.img) } : {}
+    };
+  });
+}
 async function getPublicSettings() {
   await ensureSeeded();
   const snap = await adminDb.collection("settings").doc("public").get();
@@ -892,6 +1138,7 @@ async function getPublicSettings() {
   return {
     ...DEFAULT_SETTINGS,
     ...data,
+    categories: normalizeCategoryList(data.categories),
     aboutBgImage: typeof data.aboutBgImage === "string" ? data.aboutBgImage : "",
     welcomeModal: {
       ...DEFAULT_WELCOME_MODAL,
@@ -901,8 +1148,9 @@ async function getPublicSettings() {
       ...DEFAULT_SOCIAL_LINKS,
       ...data.social && typeof data.social === "object" ? data.social : {}
     },
-    slides: Array.isArray(data.slides) && data.slides.length > 0 ? data.slides : DEFAULT_SETTINGS.slides,
-    catImages: data.catImages || {}
+    slides: normalizeSlides(data.slides, DEFAULT_SETTINGS.slides),
+    catImages: data.catImages && typeof data.catImages === "object" ? data.catImages : {},
+    seasonal: normalizeSeasonalSettings(data.seasonal)
   };
 }
 async function getSecretSummary(webhookUrl) {
@@ -972,8 +1220,23 @@ async function listProducts() {
     ...d.data(),
     id: d.id
   }));
-  products.sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || b.createdAt - a.createdAt);
+  products.sort(
+    (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || b.createdAt - a.createdAt
+  );
   return products;
+}
+async function listPromotions() {
+  const snap = await adminDb.collection("promotions").get();
+  const promos = snap.docs.map((d) => ({
+    ...d.data(),
+    id: d.id
+  }));
+  promos.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+  return promos;
+}
+async function listActivePromotions(now = Date.now()) {
+  const all = await listPromotions();
+  return all.filter((p) => isPromotionActiveNow(p, now));
 }
 async function listOrders(limitCount = 500) {
   const snap = await adminDb.collection("orders").orderBy("createdAt", "desc").limit(limitCount).get();
@@ -1005,10 +1268,15 @@ async function releaseExpiredOrders() {
       }
       const restoreMap = /* @__PURE__ */ new Map();
       for (const item of fresh.items) {
-        restoreMap.set(item.productId, (restoreMap.get(item.productId) || 0) + item.qty);
+        restoreMap.set(
+          item.productId,
+          (restoreMap.get(item.productId) || 0) + item.qty
+        );
       }
       const pids = Array.from(restoreMap.keys());
-      const productRefs = pids.map((pid) => adminDb.collection("products").doc(pid));
+      const productRefs = pids.map(
+        (pid) => adminDb.collection("products").doc(pid)
+      );
       const productSnaps = await Promise.all(productRefs.map((ref) => tx.get(ref)));
       productSnaps.forEach((pSnap, idx) => {
         if (!pSnap.exists) return;
@@ -1067,6 +1335,10 @@ function getRequestOrigin(req) {
   const host = req.headers["x-forwarded-host"]?.split(",")[0] || req.get("host");
   return host ? `${proto}://${host}` : "http://localhost:3000";
 }
+var categoryNameSchema = import_zod.z.string().trim().min(1, "Category name is required").max(40, "Category name must be 40 characters or fewer").refine(
+  (s) => !/["'<>|]/.test(s),
+  "Category name cannot contain quotes or angle brackets"
+);
 adminRouter.get("/me", (req, res) => {
   res.json({
     authenticated: true,
@@ -1079,13 +1351,14 @@ adminRouter.get("/bootstrap", async (req, res) => {
     await releaseExpiredOrders().catch(() => {
     });
     const webhookUrl = `${getSiteUrl(getRequestOrigin(req))}/api/webhooks/korapay`;
-    const [settings, secretSummary, products, orders, expenses, logs] = await Promise.all([
+    const [settings, secretSummary, products, orders, expenses, logs, promotions] = await Promise.all([
       getPublicSettings(),
       getSecretSummary(webhookUrl),
       listProducts(),
       listOrders(1e3),
       listExpenses(500),
-      listActivityLogs(200)
+      listActivityLogs(200),
+      listPromotions()
     ]);
     res.json({
       adminEmail: req.adminEmail,
@@ -1094,7 +1367,8 @@ adminRouter.get("/bootstrap", async (req, res) => {
       products,
       orders,
       expenses,
-      logs
+      logs,
+      promotions
     });
   } catch (err) {
     handleServerError(res, err, "Could not load admin dashboard data.");
@@ -1117,7 +1391,7 @@ var productSchema = import_zod.z.object({
   brand: import_zod.z.string().trim().max(80).optional().default(""),
   slug: import_zod.z.string().trim().max(80).optional(),
   status: import_zod.z.enum(["draft", "published"]).optional().default("published"),
-  cat: import_zod.z.enum(CATEGORIES),
+  cat: categoryNameSchema,
   priceCents: import_zod.z.number().int().min(0).max(1e9),
   costCents: import_zod.z.number().int().min(0).max(1e9).nullable().optional(),
   markupPercent: import_zod.z.number().min(0).max(1e4).nullable().optional(),
@@ -1146,10 +1420,27 @@ adminRouter.post("/products", async (req, res) => {
   try {
     const now = Date.now();
     const id = `sw-${import_crypto3.default.randomBytes(5).toString("hex")}`;
-    const existing = await listProducts();
+    const [existing, settings] = await Promise.all([
+      listProducts(),
+      getPublicSettings()
+    ]);
     const minSort = existing.reduce((m, p) => Math.min(m, p.sortOrder ?? 0), 0);
     const cleanSizes = Array.isArray(parsed.data.sizes) && parsed.data.sizes.length > 0 ? Array.from(new Set(parsed.data.sizes)) : void 0;
     const slug = buildUniqueSlug(parsed.data.slug, parsed.data.name, existing, id);
+    const cleanCat = sanitizeCategoryName(parsed.data.cat);
+    const matchedCat = settings.categories.find(
+      (c) => c.toLowerCase() === cleanCat.toLowerCase()
+    );
+    const finalCat = matchedCat || cleanCat;
+    if (!matchedCat && finalCat) {
+      await adminDb.collection("settings").doc("public").set(
+        {
+          categories: [...settings.categories, finalCat],
+          updatedAt: now
+        },
+        { merge: true }
+      );
+    }
     const product = {
       id,
       name: parsed.data.name,
@@ -1157,7 +1448,7 @@ adminRouter.post("/products", async (req, res) => {
       ...parsed.data.brand ? { brand: parsed.data.brand } : {},
       slug,
       status: parsed.data.status,
-      cat: parsed.data.cat,
+      cat: finalCat,
       priceCents: parsed.data.priceCents,
       costCents: parsed.data.costCents ?? null,
       ...parsed.data.markupPercent !== void 0 ? { markupPercent: parsed.data.markupPercent } : {},
@@ -1206,12 +1497,31 @@ adminRouter.put("/products/:id", async (req, res) => {
       slug: incomingSlug,
       brand: incomingBrand,
       shortName: incomingShortName,
+      cat: incomingCat,
       ...restData
     } = parsed.data;
+    let finalCat = prev.cat;
+    if (incomingCat) {
+      const settings = await getPublicSettings();
+      const cleanCat = sanitizeCategoryName(incomingCat);
+      const matched = settings.categories.find(
+        (c) => c.toLowerCase() === cleanCat.toLowerCase()
+      );
+      finalCat = matched || cleanCat;
+      if (!matched && finalCat) {
+        await adminDb.collection("settings").doc("public").set(
+          {
+            categories: [...settings.categories, finalCat],
+            updatedAt: Date.now()
+          },
+          { merge: true }
+        );
+      }
+    }
     const updated = {
       ...prev,
       ...restData,
-      cat: parsed.data.cat || prev.cat,
+      cat: finalCat,
       id: productId,
       updatedAt: Date.now()
     };
@@ -1281,6 +1591,352 @@ adminRouter.delete("/products/:id", async (req, res) => {
     handleServerError(res, err, "Could not delete product.");
   }
 });
+adminRouter.post("/categories", async (req, res) => {
+  const parsed = import_zod.z.object({ name: categoryNameSchema }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || "Type a category name." });
+    return;
+  }
+  try {
+    const clean = sanitizeCategoryName(parsed.data.name);
+    if (!clean) {
+      res.status(400).json({ error: "Type a category name." });
+      return;
+    }
+    const settings = await getPublicSettings();
+    if (settings.categories.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+      res.status(409).json({ error: "That category already exists." });
+      return;
+    }
+    const nextCategories = [...settings.categories, clean];
+    await adminDb.collection("settings").doc("public").set({ categories: nextCategories, updatedAt: Date.now() }, { merge: true });
+    await recordActivity(
+      req.adminEmail,
+      "category.created",
+      `Added category "${clean}"`
+    );
+    res.status(201).json({ categories: nextCategories, category: clean });
+  } catch (err) {
+    handleServerError(res, err, "Could not add category.");
+  }
+});
+adminRouter.put("/categories/rename", async (req, res) => {
+  const parsed = import_zod.z.object({
+    oldName: categoryNameSchema,
+    newName: categoryNameSchema
+  }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid category name." });
+    return;
+  }
+  try {
+    const oldName = sanitizeCategoryName(parsed.data.oldName);
+    const newName = sanitizeCategoryName(parsed.data.newName);
+    if (!newName || newName === oldName) {
+      res.status(400).json({ error: "Enter a new category name." });
+      return;
+    }
+    const [settings, products, promos] = await Promise.all([
+      getPublicSettings(),
+      listProducts(),
+      listPromotions()
+    ]);
+    const idx = settings.categories.findIndex((c) => c === oldName);
+    if (idx === -1) {
+      res.status(404).json({ error: `Category "${oldName}" was not found.` });
+      return;
+    }
+    if (settings.categories.some(
+      (c, i) => i !== idx && c.toLowerCase() === newName.toLowerCase()
+    )) {
+      res.status(409).json({ error: "That category already exists." });
+      return;
+    }
+    const now = Date.now();
+    const nextCategories = settings.categories.map(
+      (c, i) => i === idx ? newName : c
+    );
+    const nextSlides = settings.slides.map((s) => ({
+      ...s,
+      c: s.c === oldName ? newName : s.c,
+      to: s.to === oldName ? newName : s.to
+    }));
+    const nextCatImages = { ...settings.catImages };
+    if (nextCatImages[oldName]) {
+      nextCatImages[newName] = nextCatImages[oldName];
+      delete nextCatImages[oldName];
+    }
+    const batch = adminDb.batch();
+    batch.set(
+      adminDb.collection("settings").doc("public"),
+      {
+        categories: nextCategories,
+        slides: nextSlides,
+        catImages: nextCatImages,
+        updatedAt: now
+      },
+      { merge: true }
+    );
+    let updatedProducts = 0;
+    for (const p of products) {
+      if (p.cat === oldName) {
+        batch.update(adminDb.collection("products").doc(p.id), {
+          cat: newName,
+          updatedAt: now
+        });
+        updatedProducts++;
+      }
+    }
+    for (const promo of promos) {
+      const hasTargetCat = (promo.targetCategories || []).includes(oldName);
+      const hasDest = promo.buttonDestination === oldName;
+      if (hasTargetCat || hasDest) {
+        batch.update(adminDb.collection("promotions").doc(promo.id), {
+          targetCategories: (promo.targetCategories || []).map(
+            (c) => c === oldName ? newName : c
+          ),
+          buttonDestination: hasDest ? newName : promo.buttonDestination,
+          updatedAt: now
+        });
+      }
+    }
+    await batch.commit();
+    await recordActivity(
+      req.adminEmail,
+      "category.renamed",
+      `Renamed category "${oldName}" \u2192 "${newName}" (${updatedProducts} product(s) updated)`
+    );
+    res.json({
+      categories: nextCategories,
+      slides: nextSlides,
+      catImages: nextCatImages,
+      updatedProducts
+    });
+  } catch (err) {
+    handleServerError(res, err, "Could not rename category.");
+  }
+});
+adminRouter.delete("/categories/:name", async (req, res) => {
+  const target = sanitizeCategoryName(decodeURIComponent(String(req.params.name || "")));
+  if (!target) {
+    res.status(400).json({ error: "Invalid category name." });
+    return;
+  }
+  try {
+    const [settings, products, promos] = await Promise.all([
+      getPublicSettings(),
+      listProducts(),
+      listPromotions()
+    ]);
+    if (settings.categories.length <= 1) {
+      res.status(409).json({ error: "Keep at least one category." });
+      return;
+    }
+    const usedCount = products.filter((p) => p.cat === target).length;
+    if (usedCount > 0) {
+      res.status(409).json({
+        error: `Move the ${usedCount} product(s) in ${target} to another category first.`
+      });
+      return;
+    }
+    const nextCategories = settings.categories.filter((c) => c !== target);
+    const fallbackCat = nextCategories[0] || DEFAULT_CATEGORIES[0];
+    const nextCatImages = { ...settings.catImages };
+    delete nextCatImages[target];
+    const nextSlides = settings.slides.map((s) => ({
+      ...s,
+      c: s.c === target ? fallbackCat : s.c,
+      to: s.to === target ? "All" : s.to
+    }));
+    const now = Date.now();
+    const batch = adminDb.batch();
+    batch.set(
+      adminDb.collection("settings").doc("public"),
+      {
+        categories: nextCategories,
+        catImages: nextCatImages,
+        slides: nextSlides,
+        updatedAt: now
+      },
+      { merge: true }
+    );
+    for (const promo of promos) {
+      if ((promo.targetCategories || []).includes(target) || promo.buttonDestination === target) {
+        batch.update(adminDb.collection("promotions").doc(promo.id), {
+          targetCategories: (promo.targetCategories || []).filter(
+            (c) => c !== target
+          ),
+          buttonDestination: promo.buttonDestination === target ? "All" : promo.buttonDestination,
+          updatedAt: now
+        });
+      }
+    }
+    await batch.commit();
+    await recordActivity(
+      req.adminEmail,
+      "category.deleted",
+      `Deleted unused category "${target}"`
+    );
+    res.json({ categories: nextCategories, catImages: nextCatImages, slides: nextSlides });
+  } catch (err) {
+    handleServerError(res, err, "Could not delete category.");
+  }
+});
+var promotionSchema = import_zod.z.object({
+  title: import_zod.z.string().trim().min(1, "Promotion title is required").max(120),
+  message: import_zod.z.string().trim().max(240).optional().default(""),
+  type: import_zod.z.enum(["spend_over", "sale"]),
+  discountMode: import_zod.z.enum(["percent", "fixed"]).default("percent"),
+  discountPercent: import_zod.z.number().min(0).max(95).default(0),
+  discountCents: import_zod.z.number().int().min(0).max(1e9).default(0),
+  minSpendCents: import_zod.z.number().int().min(0).max(1e9).default(0),
+  appliesTo: import_zod.z.enum(["all", "categories", "products"]).default("all"),
+  targetCategories: import_zod.z.array(categoryNameSchema).max(50).optional().default([]),
+  targetProductIds: import_zod.z.array(import_zod.z.string().trim().max(64)).max(200).optional().default([]),
+  startAt: import_zod.z.number().int().min(0),
+  endAt: import_zod.z.number().int().min(0),
+  active: import_zod.z.boolean().default(true),
+  stackable: import_zod.z.boolean().optional().default(false),
+  showInTopBar: import_zod.z.boolean().default(false),
+  showAsBannerSlide: import_zod.z.boolean().default(false),
+  buttonLabel: import_zod.z.string().trim().max(60).optional().default("Shop now"),
+  buttonDestination: import_zod.z.string().trim().max(60).optional().default("All"),
+  linkedTheme: import_zod.z.enum(["off", ...ACTIVE_SEASONAL_THEMES]).optional().default("off")
+});
+adminRouter.get("/promotions", async (_req, res) => {
+  try {
+    const promotions = await listPromotions();
+    res.json({ promotions });
+  } catch (err) {
+    handleServerError(res, err, "Could not load promotions.");
+  }
+});
+adminRouter.post("/promotions", async (req, res) => {
+  const parsed = promotionSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid promotion data." });
+    return;
+  }
+  const d = parsed.data;
+  if (d.endAt > 0 && d.startAt > 0 && d.endAt <= d.startAt) {
+    res.status(400).json({ error: "End date & time must be after the start date & time." });
+    return;
+  }
+  if (d.discountMode === "percent" && d.discountPercent <= 0) {
+    res.status(400).json({ error: "Discount percentage must be greater than 0%." });
+    return;
+  }
+  if (d.type === "spend_over" && d.discountMode === "fixed" && d.discountCents <= 0) {
+    res.status(400).json({ error: "Discount amount must be greater than zero." });
+    return;
+  }
+  if (d.type === "sale" && d.discountMode !== "percent") {
+    res.status(400).json({ error: "Sale discounts use percentage off." });
+    return;
+  }
+  try {
+    const now = Date.now();
+    const id = `promo-${import_crypto3.default.randomBytes(5).toString("hex")}`;
+    const promo = {
+      id,
+      title: d.title,
+      message: d.message,
+      type: d.type,
+      discountMode: d.type === "sale" ? "percent" : d.discountMode,
+      discountPercent: d.discountMode === "percent" || d.type === "sale" ? d.discountPercent : 0,
+      discountCents: d.type === "spend_over" && d.discountMode === "fixed" ? d.discountCents : 0,
+      minSpendCents: d.type === "spend_over" ? d.minSpendCents : 0,
+      appliesTo: d.type === "sale" ? d.appliesTo : "all",
+      targetCategories: d.type === "sale" && d.appliesTo === "categories" ? d.targetCategories : [],
+      targetProductIds: d.type === "sale" && d.appliesTo === "products" ? d.targetProductIds : [],
+      startAt: d.startAt,
+      endAt: d.endAt,
+      active: d.active,
+      stackable: d.stackable,
+      showInTopBar: d.showInTopBar,
+      showAsBannerSlide: d.showAsBannerSlide,
+      buttonLabel: d.buttonLabel || "Shop now",
+      buttonDestination: d.buttonDestination || "All",
+      linkedTheme: d.linkedTheme || "off",
+      createdAt: now,
+      updatedAt: now
+    };
+    await adminDb.collection("promotions").doc(id).set(promo);
+    await recordActivity(
+      req.adminEmail,
+      "promotion.created",
+      `Created promotion "${promo.title}" (${promo.type}, ${promo.active ? "active" : "paused"})`
+    );
+    res.status(201).json({ promotion: promo });
+  } catch (err) {
+    handleServerError(res, err, "Could not create promotion.");
+  }
+});
+adminRouter.put("/promotions/:id", async (req, res) => {
+  const promoId = String(req.params.id || "").trim();
+  if (!/^[a-zA-Z0-9_\-]{1,64}$/.test(promoId)) {
+    res.status(400).json({ error: "Invalid promotion ID." });
+    return;
+  }
+  const parsed = promotionSchema.partial().safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid promotion data." });
+    return;
+  }
+  try {
+    const docRef = adminDb.collection("promotions").doc(promoId);
+    const snap = await docRef.get();
+    if (!snap.exists) {
+      res.status(404).json({ error: "Promotion not found." });
+      return;
+    }
+    const prev = snap.data();
+    const next = {
+      ...prev,
+      ...parsed.data,
+      id: promoId,
+      updatedAt: Date.now()
+    };
+    if (next.endAt > 0 && next.startAt > 0 && next.endAt <= next.startAt) {
+      res.status(400).json({ error: "End date & time must be after start date & time." });
+      return;
+    }
+    await docRef.set(next);
+    await recordActivity(
+      req.adminEmail,
+      "promotion.updated",
+      `Updated promotion "${next.title}" (${next.active ? "active" : "paused"})`
+    );
+    res.json({ promotion: next });
+  } catch (err) {
+    handleServerError(res, err, "Could not update promotion.");
+  }
+});
+adminRouter.delete("/promotions/:id", async (req, res) => {
+  const promoId = String(req.params.id || "").trim();
+  if (!/^[a-zA-Z0-9_\-]{1,64}$/.test(promoId)) {
+    res.status(400).json({ error: "Invalid promotion ID." });
+    return;
+  }
+  try {
+    const docRef = adminDb.collection("promotions").doc(promoId);
+    const snap = await docRef.get();
+    if (!snap.exists) {
+      res.status(404).json({ error: "Promotion not found." });
+      return;
+    }
+    const prev = snap.data();
+    await docRef.delete();
+    await recordActivity(
+      req.adminEmail,
+      "promotion.deleted",
+      `Deleted promotion "${prev.title}"`
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    handleServerError(res, err, "Could not delete promotion.");
+  }
+});
 var manualOrderSchema = import_zod.z.object({
   customerName: import_zod.z.string().trim().min(1, "Customer name is required").max(120),
   customerEmail: import_zod.z.string().trim().email().max(160).optional().or(import_zod.z.literal("")).default(""),
@@ -1302,7 +1958,10 @@ adminRouter.post("/orders", async (req, res) => {
     return;
   }
   try {
-    const settings = await getPublicSettings();
+    const [settings, activePromos] = await Promise.all([
+      getPublicSettings(),
+      listActivePromotions()
+    ]);
     const input = parsed.data;
     const now = Date.now();
     const orderRef = adminDb.collection("orders").doc();
@@ -1322,16 +1981,15 @@ adminRouter.post("/orders", async (req, res) => {
       const snapByPid = /* @__PURE__ */ new Map();
       uniquePids.forEach((pid, idx) => snapByPid.set(pid, pSnaps[idx]));
       const orderItems = [];
-      let totalCents = 0;
+      const pricingLines = [];
       for (const item of input.items) {
         const pSnap = snapByPid.get(item.productId);
         if (!pSnap || !pSnap.exists) {
           throw new Error("Selected product no longer exists.");
         }
-        const prod = pSnap.data();
+        const prod = { ...pSnap.data(), id: pSnap.id };
         const priceCents = Math.max(0, Math.round(prod.priceCents));
         const costCents = Math.max(0, Math.round(prod.costCents || 0));
-        totalCents += priceCents * item.qty;
         const cleanSize = item.size?.trim() || void 0;
         orderItems.push({
           productId: pSnap.id,
@@ -1341,7 +1999,9 @@ adminRouter.post("/orders", async (req, res) => {
           priceCents,
           costCents
         });
+        pricingLines.push({ product: prod, qty: item.qty });
       }
+      const pricing = calculateOrderPricing(pricingLines, activePromos, now);
       for (const pid of uniquePids) {
         const pSnap = snapByPid.get(pid);
         const prod = pSnap.data();
@@ -1365,7 +2025,11 @@ adminRouter.post("/orders", async (req, res) => {
         customerEmail: input.customerEmail.toLowerCase(),
         customerPhone: sanitizeDigits(input.customerPhone),
         currency: settings.currency,
-        totalCents,
+        subtotalCents: pricing.subtotalCents,
+        discountCents: pricing.discountCents,
+        promotionId: pricing.primaryPromotion?.id || null,
+        promotionTitle: pricing.appliedPromotions.map((p) => p.title).join(" + ") || null,
+        totalCents: pricing.finalTotalCents,
         items: orderItems,
         note: input.note,
         refunds: [],
@@ -1606,9 +2270,11 @@ adminRouter.delete("/expenses/:id", async (req, res) => {
   }
 });
 var slideSchema = import_zod.z.object({
-  c: import_zod.z.enum(CATEGORIES),
+  c: categoryNameSchema,
   t: import_zod.z.string().trim().min(1).max(160),
   d: import_zod.z.string().trim().max(300),
+  btn: import_zod.z.string().trim().max(60).optional(),
+  to: import_zod.z.string().trim().max(40).optional(),
   img: httpUrlSchema.optional().or(import_zod.z.literal(""))
 });
 var welcomeModalSchema = import_zod.z.object({
@@ -1633,9 +2299,24 @@ var socialLinksSchema = import_zod.z.object({
   tiktok: socialUrlSchema.optional().default(""),
   x: socialUrlSchema.optional().default("")
 });
+var seasonalScheduleSchema = import_zod.z.object({
+  startDate: import_zod.z.string().trim().max(20),
+  endDate: import_zod.z.string().trim().max(20)
+});
+var seasonalSettingsSchema = import_zod.z.object({
+  mode: import_zod.z.enum(["off", "manual", "auto"]),
+  theme: import_zod.z.enum(ACTIVE_SEASONAL_THEMES),
+  fallingEffect: import_zod.z.boolean(),
+  decorButtons: import_zod.z.boolean(),
+  decorImages: import_zod.z.boolean(),
+  decorHeaderFooter: import_zod.z.boolean(),
+  intensity: import_zod.z.enum(["light", "medium", "heavy"]),
+  schedules: import_zod.z.record(import_zod.z.string(), seasonalScheduleSchema).optional()
+});
 var publicSettingsSchema = import_zod.z.object({
   storeName: import_zod.z.string().trim().min(1).max(80).optional(),
   currency: import_zod.z.enum(SUPPORTED_CURRENCIES).optional(),
+  categories: import_zod.z.array(categoryNameSchema).min(1).max(60).optional(),
   whatsappEnabled: import_zod.z.boolean().optional(),
   whatsappNumber: import_zod.z.string().trim().max(32).optional(),
   korapayEnabled: import_zod.z.boolean().optional(),
@@ -1648,8 +2329,9 @@ var publicSettingsSchema = import_zod.z.object({
   aboutBgImage: httpUrlSchema.optional().or(import_zod.z.literal("")),
   welcomeModal: welcomeModalSchema.optional(),
   social: socialLinksSchema.optional(),
-  slides: import_zod.z.array(slideSchema).min(1).max(8).optional(),
-  catImages: import_zod.z.record(import_zod.z.string(), httpUrlSchema.or(import_zod.z.literal(""))).optional()
+  slides: import_zod.z.array(slideSchema).min(1).max(12).optional(),
+  catImages: import_zod.z.record(import_zod.z.string(), httpUrlSchema.or(import_zod.z.literal(""))).optional(),
+  seasonal: seasonalSettingsSchema.optional()
 });
 adminRouter.put("/settings", async (req, res) => {
   const parsed = publicSettingsSchema.safeParse(req.body);
@@ -1660,16 +2342,20 @@ adminRouter.put("/settings", async (req, res) => {
   try {
     const current = await getPublicSettings();
     const d = parsed.data;
+    const nextCategories = d.categories !== void 0 ? normalizeCategoryList(d.categories) : current.categories;
     const cleanCatImages = {};
     if (d.catImages) {
-      for (const cat of CATEGORIES) {
-        const val = d.catImages[cat];
-        if (val) cleanCatImages[cat] = val;
+      for (const [rawKey, val] of Object.entries(d.catImages)) {
+        const cleanKey = sanitizeCategoryName(rawKey);
+        if (cleanKey && val) {
+          cleanCatImages[cleanKey] = val;
+        }
       }
     }
     const next = {
       ...current,
       ...d,
+      categories: nextCategories,
       whatsappNumber: d.whatsappNumber !== void 0 ? sanitizeDigits(d.whatsappNumber) : current.whatsappNumber,
       aboutBgImage: d.aboutBgImage !== void 0 ? d.aboutBgImage : current.aboutBgImage || "",
       welcomeModal: d.welcomeModal !== void 0 ? {
@@ -1686,19 +2372,25 @@ adminRouter.put("/settings", async (req, res) => {
         x: d.social.x || ""
       } : current.social || { facebook: "", instagram: "", tiktok: "", x: "" },
       slides: d.slides ? d.slides.map((s) => ({
-        c: s.c,
+        c: sanitizeCategoryName(s.c) || nextCategories[0] || "Women",
         t: s.t,
         d: s.d,
+        btn: s.btn?.trim() || `Shop ${s.c.toLowerCase()}`,
+        to: s.to?.trim() || s.c,
         ...s.img ? { img: s.img } : {}
       })) : current.slides,
       catImages: d.catImages !== void 0 ? cleanCatImages : current.catImages,
+      seasonal: d.seasonal !== void 0 ? normalizeSeasonalSettings({
+        ...d.seasonal,
+        theme: d.seasonal.theme
+      }) : current.seasonal,
       updatedAt: Date.now()
     };
     await adminDb.collection("settings").doc("public").set(next);
     await recordActivity(
       req.adminEmail,
       "settings.updated",
-      `Updated store settings (currency: ${next.currency}, Korapay: ${next.korapayEnabled ? next.korapayMode : "disabled"})`
+      d.seasonal && Object.keys(d).length === 1 ? `Updated seasonal appearance (${next.seasonal.mode}: ${next.seasonal.theme})` : `Updated store settings (currency: ${next.currency}, Korapay: ${next.korapayEnabled ? next.korapayMode : "disabled"})`
     );
     res.json({ settings: next });
   } catch (err) {
@@ -1757,7 +2449,7 @@ var synthesizeSchema = import_zod.z.object({
   imageUrl: import_zod.z.string().trim().max(1500).optional(),
   mime: import_zod.z.enum(["image/jpeg", "image/png", "image/webp"]).optional().default("image/jpeg"),
   brands: import_zod.z.array(import_zod.z.string().trim().max(80)).max(100).optional(),
-  categories: import_zod.z.array(import_zod.z.string().trim().max(60)).max(30).optional(),
+  categories: import_zod.z.array(import_zod.z.string().trim().max(60)).max(60).optional(),
   tone: import_zod.z.string().trim().max(400).optional(),
   currency: import_zod.z.string().trim().max(12).optional()
 });
@@ -1839,7 +2531,7 @@ adminRouter.post(
         imageBase64,
         mimeType,
         brands: input.brands ?? settings.knownBrands ?? [],
-        categories: input.categories && input.categories.length > 0 ? input.categories : CATEGORIES,
+        categories: input.categories && input.categories.length > 0 ? input.categories : settings.categories,
         tone: input.tone || settings.aiTone || DEFAULT_AI_TONE,
         currency: input.currency || settings.currency || "NGN"
       });
@@ -1903,12 +2595,13 @@ adminRouter.get("/export/:type", async (req, res) => {
   const type = String(req.params.type || "").toLowerCase();
   const dateTag = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
   try {
-    const [settings, products, orders, expenses, logs] = await Promise.all([
+    const [settings, products, orders, expenses, logs, promotions] = await Promise.all([
       getPublicSettings(),
       listProducts(),
       listOrders(5e3),
       listExpenses(2e3),
-      listActivityLogs(1e3)
+      listActivityLogs(1e3),
+      listPromotions()
     ]);
     if (type === "orders") {
       const rows = [
@@ -1919,6 +2612,9 @@ adminRouter.get("/export/:type", async (req, res) => {
           "Email",
           "Phone",
           "Items",
+          "Subtotal",
+          "Discount",
+          "Promotion",
           "Total",
           "Currency",
           "Payment Method",
@@ -1935,6 +2631,9 @@ adminRouter.get("/export/:type", async (req, res) => {
           o.customerEmail,
           o.customerPhone,
           o.items.map((i) => `${i.qty} x ${i.name}${i.size ? ` (Size: ${i.size})` : ""}`).join("; "),
+          ((o.subtotalCents ?? o.totalCents) / 100).toFixed(2),
+          ((o.discountCents ?? 0) / 100).toFixed(2),
+          o.promotionTitle || "",
           (o.totalCents / 100).toFixed(2),
           o.currency,
           o.paymentMethod,
@@ -2006,7 +2705,7 @@ adminRouter.get("/export/:type", async (req, res) => {
           p.id,
           p.name,
           p.cat,
-          Array.isArray(p.sizes) && p.sizes.length > 0 ? p.sizes.join(" ") : "Default",
+          Array.isArray(p.sizes) && p.sizes.length > 0 ? p.sizes.join(" ") : "None",
           (p.priceCents / 100).toFixed(2),
           p.costCents != null ? (p.costCents / 100).toFixed(2) : "",
           p.stockQty != null ? p.stockQty : "",
@@ -2024,6 +2723,7 @@ adminRouter.get("/export/:type", async (req, res) => {
         exportedAt: (/* @__PURE__ */ new Date()).toISOString(),
         exportedBy: req.adminEmail,
         settings,
+        promotions,
         products,
         orders,
         expenses,
@@ -2076,12 +2776,22 @@ function buildWhatsAppReceipt(storeName, order) {
   });
   const parts = [
     `Hi ${storeName}, I just placed order ${order.orderNo}:`,
-    ...lines,
+    ...lines
+  ];
+  if (order.discountCents && order.discountCents > 0) {
+    parts.push(
+      `Subtotal: ${formatMoney(order.subtotalCents ?? order.totalCents + order.discountCents, order.currency)}`
+    );
+    parts.push(
+      `Discount${order.promotionTitle ? ` (${order.promotionTitle})` : ""}: -${formatMoney(order.discountCents, order.currency)}`
+    );
+  }
+  parts.push(
     `Total: ${formatMoney(order.totalCents, order.currency)}`,
     `Name: ${order.customerName}`,
     `Phone: ${order.customerPhone}`,
     `Email: ${order.customerEmail}`
-  ];
+  );
   if (order.note) {
     parts.push(`Note: ${order.note}`);
   }
@@ -2096,9 +2806,10 @@ publicRouter.get("/storefront", async (_req, res) => {
   try {
     await releaseExpiredOrders().catch(() => {
     });
-    const [settings, products] = await Promise.all([
+    const [settings, products, promotions] = await Promise.all([
       getPublicSettings(),
-      listProducts()
+      listProducts(),
+      listActivePromotions()
     ]);
     const publicProducts = products.filter((p) => p.status !== "draft").map((p) => ({
       id: p.id,
@@ -2116,7 +2827,7 @@ publicRouter.get("/storefront", async (_req, res) => {
       ...Array.isArray(p.sizes) ? { sizes: p.sizes } : {},
       sortOrder: p.sortOrder
     }));
-    res.json({ settings, products: publicProducts, dbStatus: "connected" });
+    res.json({ settings, products: publicProducts, promotions, dbStatus: "connected" });
   } catch (err) {
     if (isVercelMissingCredentialsError(err)) {
       const seedProducts = buildSeedProducts().map((p) => ({
@@ -2128,11 +2839,14 @@ publicRouter.get("/storefront", async (_req, res) => {
         outOfStock: p.outOfStock,
         images: (p.images || []).map(getImageUrl).filter(Boolean),
         description: p.description || "",
+        ...p.sizeType ? { sizeType: p.sizeType } : {},
+        ...Array.isArray(p.sizes) ? { sizes: p.sizes } : {},
         sortOrder: p.sortOrder
       }));
       res.json({
         settings: DEFAULT_SETTINGS,
         products: seedProducts,
+        promotions: [],
         dbStatus: "iam_pending",
         dbNotice: "Preview catalog shown because FIREBASE_SERVICE_ACCOUNT is not set in Vercel yet. Add your Firebase service account JSON in Vercel Project Settings \u2192 Environment Variables and redeploy to connect live inventory, checkout, and admin updates."
       });
@@ -2148,11 +2862,14 @@ publicRouter.get("/storefront", async (_req, res) => {
         outOfStock: p.outOfStock,
         images: (p.images || []).map(getImageUrl).filter(Boolean),
         description: p.description || "",
+        ...p.sizeType ? { sizeType: p.sizeType } : {},
+        ...Array.isArray(p.sizes) ? { sizes: p.sizes } : {},
         sortOrder: p.sortOrder
       }));
       res.json({
         settings: DEFAULT_SETTINGS,
         products: seedProducts,
+        promotions: [],
         dbStatus: "iam_pending",
         dbNotice: "Preview catalog shown while Firestore IAM is pending. Grant roles/datastore.user to ais-sandbox@ais-europe-west1-267b82424c7c4.iam.gserviceaccount.com in Google Cloud IAM for desl-store to connect live inventory, checkout, and admin updates."
       });
@@ -2176,7 +2893,11 @@ publicRouter.post("/orders", orderRateLimit, async (req, res) => {
     return;
   }
   try {
-    const settings = await getPublicSettings();
+    const now = Date.now();
+    const [settings, activePromos] = await Promise.all([
+      getPublicSettings(),
+      listActivePromotions(now)
+    ]);
     if (input.channel === "korapay" && !settings.korapayEnabled) {
       res.status(400).json({ error: "Online card/bank payment is currently disabled." });
       return;
@@ -2219,7 +2940,6 @@ publicRouter.post("/orders", orderRateLimit, async (req, res) => {
       );
     }
     const uniqueProductIds = Array.from(qtyByProductId.keys());
-    const now = Date.now();
     const orderDocRef = adminDb.collection("orders").doc();
     const createdOrder = await adminDb.runTransaction(async (tx) => {
       const counterRef = adminDb.collection("counters").doc("orders");
@@ -2252,17 +2972,16 @@ publicRouter.post("/orders", orderRateLimit, async (req, res) => {
         }
       }
       const orderItems = [];
-      let totalCents = 0;
+      const pricingLines = [];
       for (const reqItem of mergedItems) {
         const pSnap = productSnapById.get(reqItem.productId);
-        const prod = pSnap.data();
+        const prod = { ...pSnap.data(), id: pSnap.id };
         const allowedSizes = getProductSizes(prod);
         if (allowedSizes.length > 0 && !reqItem.size) {
           throw new Error(`Please choose a size for "${prod.name}".`);
         }
         const priceCents = Math.max(0, Math.round(prod.priceCents));
         const costCents = Math.max(0, Math.round(prod.costCents || 0));
-        totalCents += priceCents * reqItem.qty;
         orderItems.push({
           productId: pSnap.id,
           name: prod.name,
@@ -2271,8 +2990,10 @@ publicRouter.post("/orders", orderRateLimit, async (req, res) => {
           priceCents,
           costCents
         });
+        pricingLines.push({ product: prod, qty: reqItem.qty });
       }
-      if (totalCents <= 0) {
+      const pricing = calculateOrderPricing(pricingLines, activePromos, now);
+      if (pricing.finalTotalCents <= 0) {
         throw new Error("Order total must be greater than zero.");
       }
       for (const pid of uniqueProductIds) {
@@ -2299,7 +3020,11 @@ publicRouter.post("/orders", orderRateLimit, async (req, res) => {
         customerEmail: input.customerEmail.toLowerCase(),
         customerPhone: cleanPhone,
         currency: settings.currency,
-        totalCents,
+        subtotalCents: pricing.subtotalCents,
+        discountCents: pricing.discountCents,
+        promotionId: pricing.primaryPromotion?.id || null,
+        promotionTitle: pricing.appliedPromotions.map((p) => p.title).join(" + ") || null,
+        totalCents: pricing.finalTotalCents,
         items: orderItems,
         note: input.note,
         refunds: [],
@@ -2315,7 +3040,7 @@ publicRouter.post("/orders", orderRateLimit, async (req, res) => {
     await recordActivity(
       createdOrder.customerName,
       "order.created",
-      `Order ${createdOrder.orderNo} placed via ${input.channel === "korapay" ? "Korapay" : "WhatsApp"} (${formatMoney(createdOrder.totalCents, createdOrder.currency)})`
+      `Order ${createdOrder.orderNo} placed via ${input.channel === "korapay" ? "Korapay" : "WhatsApp"} (${formatMoney(createdOrder.totalCents, createdOrder.currency)}${createdOrder.discountCents ? `, saved ${formatMoney(createdOrder.discountCents, createdOrder.currency)}` : ""})`
     );
     if (input.channel === "whatsapp") {
       const waTarget = sanitizeDigits(settings.whatsappNumber);
@@ -2325,6 +3050,9 @@ publicRouter.post("/orders", orderRateLimit, async (req, res) => {
         order: {
           orderNo: createdOrder.orderNo,
           reference: createdOrder.reference,
+          subtotalCents: createdOrder.subtotalCents,
+          discountCents: createdOrder.discountCents,
+          promotionTitle: createdOrder.promotionTitle,
           totalCents: createdOrder.totalCents,
           currency: createdOrder.currency,
           status: createdOrder.status,
@@ -2351,6 +3079,9 @@ publicRouter.post("/orders", orderRateLimit, async (req, res) => {
         order: {
           orderNo: createdOrder.orderNo,
           reference: charge.reference,
+          subtotalCents: createdOrder.subtotalCents,
+          discountCents: createdOrder.discountCents,
+          promotionTitle: createdOrder.promotionTitle,
           totalCents: createdOrder.totalCents,
           currency: createdOrder.currency,
           status: createdOrder.status
@@ -2466,7 +3197,10 @@ async function cancelOrderFromFailedPayment(orderRef, reason) {
     if (order.stockReserved && !order.stockReleased) {
       const restoreMap = /* @__PURE__ */ new Map();
       for (const item of order.items) {
-        restoreMap.set(item.productId, (restoreMap.get(item.productId) || 0) + item.qty);
+        restoreMap.set(
+          item.productId,
+          (restoreMap.get(item.productId) || 0) + item.qty
+        );
       }
       const restoreIds = Array.from(restoreMap.keys());
       const pRefs = restoreIds.map((pid) => adminDb.collection("products").doc(pid));
@@ -2653,6 +3387,9 @@ publicRouter.get("/checkout/verify", verifyRateLimit, async (req, res) => {
         paymentVerified: order.paymentVerified,
         paymentMethod: order.paymentMethod,
         currency: order.currency,
+        subtotalCents: order.subtotalCents,
+        discountCents: order.discountCents,
+        promotionTitle: order.promotionTitle,
         totalCents: order.totalCents,
         customerName: order.customerName,
         items: order.items.map((i) => ({

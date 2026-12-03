@@ -333,37 +333,82 @@ h3,
   pointer-events: none;
 }
 
-/* Category Tiles */
+/* Category Tiles (horizontal scrollable strip with peek) */
 .sw-tiles {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  display: flex;
   gap: 10px;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scroll-padding-left: 16px;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  padding-bottom: 4px;
 }
 
-@media (min-width: 900px) {
-  .sw-tiles {
-    grid-template-columns: repeat(4, 1fr);
-  }
+.sw-tiles::-webkit-scrollbar {
+  display: none;
 }
 
 .sw-tile {
   position: relative;
+  flex: 0 0 128px;
   border: 0;
   padding: 0;
-  aspect-ratio: 4 / 5;
+  aspect-ratio: 3 / 4;
   overflow: hidden;
   text-align: left;
   color: #ffffff;
-  border-radius: 34px;
+  border-radius: 24px;
   cursor: pointer;
+  scroll-snap-align: start;
+}
+
+@media (min-width: 900px) {
+  .sw-tile {
+    flex: 0 0 170px;
+  }
 }
 
 .sw-tile::after {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(180deg, transparent 45%, rgba(8, 8, 20, 0.78));
+  background: linear-gradient(180deg, transparent 42%, rgba(8, 8, 20, 0.8));
   pointer-events: none;
+}
+
+.sw-tile-name {
+  position: absolute;
+  bottom: 28px;
+  left: 12px;
+  right: 10px;
+  z-index: 10;
+  font-size: 18px;
+  font-weight: 800;
+  line-height: 1.05;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sw-tile-count {
+  position: absolute;
+  bottom: 10px;
+  left: 12px;
+  right: 10px;
+  z-index: 10;
+  font-size: 12px;
+  opacity: 0.9;
+}
+
+@media (min-width: 900px) {
+  .sw-tile-name {
+    bottom: 32px;
+    font-size: 22px;
+  }
+  .sw-tile-count {
+    font-size: 13px;
+  }
 }
 
 /* Product Grid & Sharper Cards */
@@ -1032,7 +1077,7 @@ h3,
 
 @media (min-width: 900px) {
   .sw-kpis {
-    grid-template-columns: repeat(6, 1fr);
+    grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
   }
 }
 
@@ -1110,11 +1155,276 @@ h3,
   color: #ffffff;
 }
 
+/* =========================================================
+   PROMOTIONS: TOP BAR, SALE BADGE & CART NUDGE
+   ========================================================= */
+.sw-topbar {
+  background: var(--ink);
+  color: var(--bg);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.sw-topbar-christmas {
+  background: #9f1b1b;
+  color: #ffffff;
+}
+
+.sw-topbar-inner {
+  max-width: 1200px;
+  margin: 0 auto;
+  min-height: 36px;
+  padding: 5px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.sw-topbar-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  padding: 2px 4px;
+  text-align: center;
+}
+
+.sw-topbar-cta {
+  flex: none;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--aink);
+  padding: 2px 9px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.sw-topbar-close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  opacity: 0.75;
+  cursor: pointer;
+}
+
+.sw-topbar-close:hover {
+  opacity: 1;
+}
+
+.sw-sale-badge {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 10;
+  border-radius: 999px;
+  background: #d6453d;
+  color: #ffffff;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+}
+
+.sw-nudge {
+  border: 1px solid var(--line);
+  background: var(--bg);
+  border-radius: 16px;
+  padding: 10px 12px;
+}
+
+.sw-nudge-track {
+  margin-top: 7px;
+  height: 6px;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.sw-nudge-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+
+/* =========================================================
+   SEASONAL THEMES (scoped to Storefront wrapper)
+   ========================================================= */
+[data-seasonal="christmas"] {
+  --accent: #b91c1c;
+  --aink: #ffffff;
+}
+[data-seasonal="new_year"] {
+  --accent: #9e6b00;
+  --aink: #ffffff;
+}
+[data-seasonal="valentine"] {
+  --accent: #be185d;
+  --aink: #ffffff;
+}
+[data-seasonal="easter"] {
+  --accent: #7e3af2;
+  --aink: #ffffff;
+}
+[data-seasonal="eid"] {
+  --accent: #047857;
+  --aink: #ffffff;
+}
+[data-seasonal="halloween"] {
+  --accent: #c2410c;
+  --aink: #ffffff;
+}
+[data-seasonal="black_friday"] {
+  --accent: #18181b;
+  --aink: #facc15;
+}
+[data-seasonal="independence_day"] {
+  --accent: #007a49;
+  --aink: #ffffff;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) [data-seasonal="christmas"] {
+    --accent: #f87171;
+    --aink: #111522;
+  }
+  :root:not([data-theme="light"]) [data-seasonal="new_year"] {
+    --accent: #f5c451;
+    --aink: #111522;
+  }
+  :root:not([data-theme="light"]) [data-seasonal="valentine"] {
+    --accent: #f472b6;
+    --aink: #111522;
+  }
+  :root:not([data-theme="light"]) [data-seasonal="easter"] {
+    --accent: #c4b5fd;
+    --aink: #111522;
+  }
+  :root:not([data-theme="light"]) [data-seasonal="eid"] {
+    --accent: #34d399;
+    --aink: #111522;
+  }
+  :root:not([data-theme="light"]) [data-seasonal="halloween"] {
+    --accent: #fb923c;
+    --aink: #111522;
+  }
+  :root:not([data-theme="light"]) [data-seasonal="black_friday"] {
+    --accent: #facc15;
+    --aink: #111522;
+  }
+  :root:not([data-theme="light"]) [data-seasonal="independence_day"] {
+    --accent: #34d399;
+    --aink: #111522;
+  }
+}
+
+:root[data-theme="dark"] [data-seasonal="christmas"] {
+  --accent: #f87171;
+  --aink: #111522;
+}
+:root[data-theme="dark"] [data-seasonal="new_year"] {
+  --accent: #f5c451;
+  --aink: #111522;
+}
+:root[data-theme="dark"] [data-seasonal="valentine"] {
+  --accent: #f472b6;
+  --aink: #111522;
+}
+:root[data-theme="dark"] [data-seasonal="easter"] {
+  --accent: #c4b5fd;
+  --aink: #111522;
+}
+:root[data-theme="dark"] [data-seasonal="eid"] {
+  --accent: #34d399;
+  --aink: #111522;
+}
+:root[data-theme="dark"] [data-seasonal="halloween"] {
+  --accent: #fb923c;
+  --aink: #111522;
+}
+:root[data-theme="dark"] [data-seasonal="black_friday"] {
+  --accent: #facc15;
+  --aink: #111522;
+}
+:root[data-theme="dark"] [data-seasonal="independence_day"] {
+  --accent: #34d399;
+  --aink: #111522;
+}
+
+/* Christmas snow caps on buttons, cards & header */
+.sw-s-btn[data-seasonal="christmas"] .sw-card-add,
+.sw-s-btn[data-seasonal="christmas"] .sw-btn-primary,
+.sw-s-btn[data-seasonal="christmas"] .sw-banner-cta {
+  box-shadow: inset 0 3px 0 rgba(255, 255, 255, 0.82);
+}
+
+.sw-s-img[data-seasonal="christmas"] .sw-card,
+.sw-s-img[data-seasonal="christmas"] .sw-pdp-media {
+  box-shadow: inset 0 4px 0 rgba(255, 255, 255, 0.72);
+}
+
+.sw-s-hf[data-seasonal="christmas"] .sw-pill-bar {
+  box-shadow: 0 -2px 0 rgba(255, 255, 255, 0.75);
+}
+
+/* Non-Christmas image frame badges */
+.sw-s-img[data-seasonal="black_friday"] .sw-card {
+  border-color: rgba(234, 179, 8, 0.45);
+}
+
+.sw-s-img[data-seasonal="valentine"] .sw-card {
+  border-color: rgba(244, 114, 182, 0.35);
+}
+
+.sw-s-img[data-seasonal="eid"] .sw-card {
+  border-color: rgba(52, 211, 153, 0.35);
+}
+
+.sw-s-img[data-seasonal="halloween"] .sw-card {
+  border-color: rgba(249, 115, 22, 0.38);
+}
+
+/* Soft Christmas string bulbs (<=0.3Hz gentle glow, zero harsh flashing) */
+.sw-xmas-bulb {
+  width: 7px;
+  height: 10px;
+  border-radius: 0 0 6px 6px;
+  opacity: 0.85;
+  animation: sw-twinkle 3.6s ease-in-out infinite;
+}
+
+@keyframes sw-twinkle {
+  0%,
+  100% {
+    opacity: 0.48;
+  }
+  50% {
+    opacity: 0.96;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
     transition: none !important;
+    animation: none !important;
     scroll-behavior: auto !important;
   }
 }

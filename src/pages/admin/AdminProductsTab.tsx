@@ -10,6 +10,7 @@ import {
 import { useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  adminAddCategory,
   adminCreateProduct,
   adminDeleteProduct,
   adminSynthesizeProduct,
@@ -17,8 +18,8 @@ import {
 } from '../../lib/api';
 import { uploadToCloudinary } from '../../lib/cloudinary';
 import {
-  CATEGORIES,
   DEFAULT_AI_TONE,
+  DEFAULT_CATEGORIES,
   getProductSizes,
   SIZE_TYPE_DEFAULTS,
   slugifyProductName,
@@ -28,6 +29,7 @@ import {
   formatMoney,
   getImageUrl,
   majorToCents,
+  sanitizeCategoryName,
   type Category,
   type Product,
   type ProductImageEntry,
@@ -99,7 +101,7 @@ function buildNewDraft(settings: StorePublicSettings): EditorDraft {
     slug: '',
     slugAuto: true,
     status: 'draft',
-    cat: 'Women',
+    cat: settings.categories?.[0] || DEFAULT_CATEGORIES[0],
     base: '',
     markup: String(defaultMarkup),
     price: '',
@@ -130,11 +132,9 @@ function buildEditDraft(
 
   const inferredSizeType: SizeType =
     product.sizeType ||
-    (Array.isArray(product.sizes) && product.sizes.length === 0
-      ? 'none'
-      : product.cat === 'Accessories' && !product.sizes?.length
-        ? 'none'
-        : 'clothing');
+    (Array.isArray(product.sizes) && product.sizes.length > 0
+      ? 'clothing'
+      : 'none');
 
   const resolvedSizes =
     inferredSizeType === 'none' ? [] : getProductSizes(product);
@@ -342,15 +342,39 @@ export function AdminProductsTab({
 
     setSynthesizing(true);
     try {
+      const currentCategories = settings.categories?.length
+        ? settings.categories
+        : DEFAULT_CATEGORIES;
       const cachedDataUrl = dataUrlCacheRef.current.get(mainPhotoUrl);
       const result = await adminSynthesizeProduct({
         image: cachedDataUrl,
         imageUrl: cachedDataUrl ? undefined : mainPhotoUrl,
         brands: knownBrands,
-        categories: CATEGORIES,
+        categories: currentCategories,
         tone: settings.aiTone || DEFAULT_AI_TONE,
         currency: settings.currency,
       });
+
+      const rawCat = sanitizeCategoryName(result.category || '');
+      const existingMatch = rawCat
+        ? currentCategories.find(
+            (c) => c.toLowerCase() === rawCat.toLowerCase()
+          )
+        : undefined;
+
+      let resolvedCat = existingMatch || draft.cat;
+      let addedNewCat: string | null = null;
+
+      if (rawCat && !existingMatch) {
+        try {
+          const added = await adminAddCategory(rawCat);
+          resolvedCat = added.category;
+          addedNewCat = added.category;
+          await onRefresh();
+        } catch {
+          resolvedCat = rawCat;
+        }
+      }
 
       setDraft((prev) => {
         if (!prev) return prev;
@@ -361,9 +385,6 @@ export function AdminProductsTab({
           knownBrands.find(
             (b) => b.toLowerCase() === rawBrand.toLowerCase()
           ) || rawBrand;
-        const nextCat = CATEGORIES.includes(result.category)
-          ? result.category
-          : prev.cat;
         const nextDesc = result.description?.trim() || prev.description;
         const nextSizeType: SizeType =
           result.size_type === 'clothing' ||
@@ -396,7 +417,7 @@ export function AdminProductsTab({
           name: nextName,
           shortName: nextShort.slice(0, 40),
           brand: matchedBrand,
-          cat: nextCat,
+          cat: resolvedCat || prev.cat,
           description: nextDesc,
           base: nextBase,
           price: nextPrice,
@@ -406,7 +427,11 @@ export function AdminProductsTab({
         };
       });
 
-      notify('Product details synthesized. Review and edit before saving.', 'ok');
+      if (addedNewCat) {
+        notify(`Added new category "${addedNewCat}".`, 'ok');
+      } else {
+        notify('Product details synthesized. Review and edit before saving.', 'ok');
+      }
     } catch (err) {
       notify(
         err instanceof Error
@@ -703,7 +728,13 @@ export function AdminProductsTab({
                   updateDraft({ cat: e.target.value as Category })
                 }
               >
-                {CATEGORIES.map((c) => (
+                {Array.from(
+                  new Set(
+                    [...(settings.categories || DEFAULT_CATEGORIES), draft.cat].filter(
+                      Boolean
+                    )
+                  )
+                ).map((c) => (
                   <option key={c} value={c}>
                     {c}
                   </option>

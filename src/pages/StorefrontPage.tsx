@@ -5,23 +5,29 @@ import {
   RefreshCw,
   Tag,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import { HeroCarousel } from '../components/HeroCarousel';
 import { ProductCard } from '../components/ProductCard';
+import { PromoTopBar } from '../components/PromoTopBar';
 import { StoreFooter } from '../components/StoreFooter';
 import { StoreHeader } from '../components/StoreHeader';
 import { useStore } from '../lib/StoreContext';
 import { useTheme } from '../lib/useTheme';
-import { CATEGORIES, CATEGORY_PATTERNS } from '../shared/defaults';
+import { getCategoryPattern } from '../shared/defaults';
+import { getProductSalePricing } from '../shared/promotions';
 import { sanitizeDigits, type Category } from '../shared/types';
 
 export function StorefrontPage() {
   const { theme, setTheme } = useTheme();
   const location = useLocation();
+  const [searchParams] = useSearchParams();
+  const tilesRef = useRef<HTMLDivElement>(null);
+
   const {
     settings,
     products,
+    promotions,
     loading,
     error,
     dbNotice,
@@ -32,11 +38,48 @@ export function StorefrontPage() {
     getProductTotalQty,
     addToCart,
     adjustQty,
+    activeSeasonalTheme,
+    seasonalEnabled,
+    setSeasonalEnabled,
   } = useStore();
 
   const [selectedCat, setSelectedCat] = useState<'All' | Category>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortOrder, setSortOrder] = useState<'' | 'lo' | 'hi'>('');
+
+  // Dynamic live categories: only categories that have at least one published product
+  const liveCategories = useMemo(() => {
+    const productCatSet = new Set(products.map((p) => p.cat));
+    const ordered = settings.categories.filter((c) => productCatSet.has(c));
+    // Include any legacy category appearing in products that isn't in settings.categories yet
+    for (const cat of productCatSet) {
+      if (cat && !ordered.includes(cat)) {
+        ordered.push(cat);
+      }
+    }
+    return ordered;
+  }, [settings.categories, products]);
+
+  // Reset selectedCat if the selected category disappears
+  useEffect(() => {
+    if (selectedCat !== 'All' && !liveCategories.includes(selectedCat)) {
+      setSelectedCat('All');
+    }
+  }, [selectedCat, liveCategories]);
+
+  // Sync optional ?cat= query param (from PDP promo top bar navigation)
+  useEffect(() => {
+    const paramCat = searchParams.get('cat');
+    if (!paramCat) return;
+    if (paramCat.toLowerCase() === 'all') {
+      setSelectedCat('All');
+    } else {
+      const match = liveCategories.find(
+        (c) => c.toLowerCase() === paramCat.trim().toLowerCase()
+      );
+      if (match) setSelectedCat(match);
+    }
+  }, [searchParams, liveCategories]);
 
   useEffect(() => {
     if (location.hash) {
@@ -59,17 +102,43 @@ export function StorefrontPage() {
           .includes(q)
     );
     if (sortOrder === 'lo') {
-      return [...list].sort((a, b) => a.priceCents - b.priceCents);
+      return [...list].sort(
+        (a, b) =>
+          getProductSalePricing(a, promotions).finalPriceCents -
+          getProductSalePricing(b, promotions).finalPriceCents
+      );
     }
     if (sortOrder === 'hi') {
-      return [...list].sort((a, b) => b.priceCents - a.priceCents);
+      return [...list].sort(
+        (a, b) =>
+          getProductSalePricing(b, promotions).finalPriceCents -
+          getProductSalePricing(a, promotions).finalPriceCents
+      );
     }
     return list;
-  }, [products, selectedCat, searchQuery, sortOrder]);
+  }, [products, promotions, selectedCat, searchQuery, sortOrder]);
 
-  const selectCategoryAndScroll = (cat: Category) => {
-    setSelectedCat(cat);
+  const selectCategoryAndScroll = (destination: string) => {
+    const trimmed = String(destination || '').trim();
+    if (!trimmed || trimmed.toLowerCase() === 'all') {
+      setSelectedCat('All');
+    } else {
+      const match = liveCategories.find(
+        (c) => c.toLowerCase() === trimmed.toLowerCase()
+      );
+      setSelectedCat(match || 'All');
+    }
     document.getElementById('shop')?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  const handleTilesKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const container = tilesRef.current;
+    if (!container) return;
+    if (e.key === 'ArrowRight') {
+      container.scrollBy({ left: 160, behavior: 'smooth' });
+    } else if (e.key === 'ArrowLeft') {
+      container.scrollBy({ left: -160, behavior: 'smooth' });
+    }
   };
 
   const waDigits = sanitizeDigits(settings.whatsappNumber);
@@ -77,6 +146,13 @@ export function StorefrontPage() {
 
   return (
     <div id="top" className="min-h-screen">
+      <PromoTopBar
+        promotions={promotions}
+        onSelectDestination={selectCategoryAndScroll}
+        seasonalTheme={seasonalEnabled ? activeSeasonalTheme : 'off'}
+        decorHeaderFooter={settings.seasonal.decorHeaderFooter}
+      />
+
       <StoreHeader
         storeName={settings.storeName}
         cartCount={cartCount}
@@ -85,58 +161,71 @@ export function StorefrontPage() {
         onSelectTheme={setTheme}
         whatsappNumber={settings.whatsappNumber}
         social={settings.social}
+        seasonalTheme={activeSeasonalTheme}
+        decorHeaderFooter={settings.seasonal.decorHeaderFooter}
+        seasonalEnabled={seasonalEnabled}
+        onToggleSeasonal={setSeasonalEnabled}
       />
 
       <main>
         <HeroCarousel
           slides={settings.slides}
+          promotions={promotions}
           catImages={settings.catImages}
           onSelectCategory={selectCategoryAndScroll}
         />
 
-        {/* Shop by category */}
-        <section className="sw-wrap pt-[34px] pb-2">
-          <div className="mb-3.5 flex flex-wrap items-end justify-between gap-3.5">
-            <h2 className="font-display text-[clamp(30px,5vw,50px)] font-extrabold">
-              Shop by category
-            </h2>
-          </div>
+        {/* Shop by category (horizontally scrollable row with peek, hides 0-count categories) */}
+        {liveCategories.length > 0 && (
+          <section className="sw-wrap pt-[30px] pb-2">
+            <div className="mb-3 flex flex-wrap items-end justify-between gap-3.5">
+              <h2 className="font-display text-[clamp(28px,4.5vw,44px)] font-extrabold">
+                Shop by category
+              </h2>
+            </div>
 
-          <div className="sw-tiles">
-            {CATEGORIES.map((cat) => {
-              const count = products.filter((p) => p.cat === cat).length;
-              const catImg = settings.catImages[cat];
-              return (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => selectCategoryAndScroll(cat)}
-                  className="sw-tile"
-                  style={{ background: CATEGORY_PATTERNS[cat] }}
-                >
-                  {catImg && (
-                    <img
-                      src={catImg}
-                      alt={cat}
-                      loading="lazy"
-                      referrerPolicy="no-referrer"
-                      className="absolute inset-0 h-full w-full object-cover"
-                    />
-                  )}
-                  <span className="font-display absolute bottom-[34px] left-3.5 z-10 text-[clamp(26px,4vw,40px)] font-extrabold leading-none">
-                    {cat}
-                  </span>
-                  <span className="absolute bottom-3.5 left-3.5 z-10 text-[14px] opacity-90">
-                    {count} {count === 1 ? 'item' : 'items'}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </section>
+            <div
+              ref={tilesRef}
+              className="sw-tiles"
+              tabIndex={0}
+              role="region"
+              aria-label="Shop by category"
+              onKeyDown={handleTilesKeyDown}
+            >
+              {liveCategories.map((cat) => {
+                const count = products.filter((p) => p.cat === cat).length;
+                if (count <= 0) return null;
+                const catImg = settings.catImages[cat];
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => selectCategoryAndScroll(cat)}
+                    className="sw-tile"
+                    style={{ background: getCategoryPattern(cat) }}
+                  >
+                    {catImg && (
+                      <img
+                        src={catImg}
+                        alt={cat}
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                        className="absolute inset-0 h-full w-full object-cover"
+                      />
+                    )}
+                    <span className="sw-tile-name font-display">{cat}</span>
+                    <span className="sw-tile-count">
+                      {count} {count === 1 ? 'item' : 'items'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
         {/* Product collection */}
-        <section className="sw-wrap pt-[34px] pb-2" id="shop">
+        <section className="sw-wrap pt-[30px] pb-2" id="shop">
           <div className="mb-3.5 flex flex-wrap items-end justify-between gap-3.5">
             <h2 className="font-display text-[clamp(30px,5vw,50px)] font-extrabold">
               The collection
@@ -148,7 +237,7 @@ export function StorefrontPage() {
                 role="group"
                 aria-label="Filter by category"
               >
-                {(['All', ...CATEGORIES] as const).map((cat) => (
+                {(['All', ...liveCategories] as const).map((cat) => (
                   <button
                     key={cat}
                     type="button"
@@ -248,6 +337,7 @@ export function StorefrontPage() {
                   key={p.id}
                   product={p}
                   currency={settings.currency}
+                  promotions={promotions}
                   featured={i % 5 === 2}
                   oneSizeQty={getLineQty(p.id)}
                   totalProductQty={getProductTotalQty(p.id)}
@@ -300,7 +390,7 @@ export function StorefrontPage() {
           </div>
         </section>
 
-        {/* About & How it works section (supports optional admin background image) */}
+        {/* About & How it works section */}
         <section className="sw-wrap pt-10 pb-14" id="about">
           {(() => {
             const aboutBg = settings.aboutBgImage?.trim() || '';
@@ -420,6 +510,9 @@ export function StorefrontPage() {
         storeName={settings.storeName}
         whatsappNumber={settings.whatsappNumber}
         social={settings.social}
+        seasonalTheme={activeSeasonalTheme}
+        decorHeaderFooter={settings.seasonal.decorHeaderFooter}
+        seasonalEnabled={seasonalEnabled}
       />
     </div>
   );

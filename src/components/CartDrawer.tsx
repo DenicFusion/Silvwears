@@ -1,13 +1,15 @@
-import { CheckCircle2, CreditCard, ExternalLink, Loader2, MessageCircle, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { CheckCircle2, CreditCard, ExternalLink, Loader2, MessageCircle, Tag, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   createCheckoutOrder,
   type CreateOrderResponse,
   type PublicProduct,
 } from '../lib/api';
+import { calculateOrderPricing, getProductSalePricing } from '../shared/promotions';
 import {
   formatMoney,
   parseCartKey,
+  type Promotion,
   type StorePublicSettings,
 } from '../shared/types';
 
@@ -16,6 +18,7 @@ interface CartDrawerProps {
   onClose: () => void;
   cart: Record<string, number>;
   products: PublicProduct[];
+  promotions?: Promotion[];
   settings: StorePublicSettings;
   onAdjustQty: (cartKey: string, delta: number) => void;
   onClearCart: () => void;
@@ -27,6 +30,7 @@ export function CartDrawer({
   onClose,
   cart,
   products,
+  promotions = [],
   settings,
   onAdjustQty,
   onClearCart,
@@ -80,9 +84,13 @@ export function CartDrawer({
     );
   }
 
-  const subtotalCents = entries.reduce(
-    (sum, item) => sum + item.product.priceCents * item.qty,
-    0
+  const pricing = useMemo(
+    () =>
+      calculateOrderPricing(
+        entries.map((e) => ({ product: e.product, qty: e.qty })),
+        promotions
+      ),
+    [entries, promotions]
   );
 
   const handleCheckout = async (channel: 'korapay' | 'whatsapp') => {
@@ -124,7 +132,6 @@ export function CartDrawer({
       onRefreshStorefront();
 
       if (channel === 'korapay' && response.checkoutUrl) {
-        // Redirect directly to Korapay hosted checkout
         window.location.assign(response.checkoutUrl);
       }
     } catch (err) {
@@ -143,6 +150,13 @@ export function CartDrawer({
     setError(null);
     onClose();
   };
+
+  const nudge = pricing.spendOverNudge;
+  const nudgeRewardLabel = nudge
+    ? nudge.promotion.discountMode === 'fixed'
+      ? formatMoney(nudge.promotion.discountCents, settings.currency)
+      : `${nudge.promotion.discountPercent}%`
+    : '';
 
   return (
     <>
@@ -183,7 +197,33 @@ export function CartDrawer({
               </div>
             </div>
 
-            <div className="rounded-3xl border border-[var(--line)] bg-[var(--bg)] p-4 text-sm">
+            <div className="space-y-1.5 rounded-3xl border border-[var(--line)] bg-[var(--bg)] p-4 text-sm">
+              {(completedOrder.order.discountCents || 0) > 0 && (
+                <>
+                  <div className="flex justify-between text-[var(--muted)]">
+                    <span>Subtotal</span>
+                    <span>
+                      {formatMoney(
+                        completedOrder.order.subtotalCents ||
+                          completedOrder.order.totalCents,
+                        completedOrder.order.currency
+                      )}
+                    </span>
+                  </div>
+                  <div className="flex justify-between font-medium text-[#2E9E6B]">
+                    <span>
+                      {completedOrder.order.promotionTitle || 'Discount'}
+                    </span>
+                    <span>
+                      −
+                      {formatMoney(
+                        completedOrder.order.discountCents || 0,
+                        completedOrder.order.currency
+                      )}
+                    </span>
+                  </div>
+                </>
+              )}
               <div className="flex justify-between font-bold">
                 <span>Total</span>
                 <span>
@@ -241,9 +281,28 @@ export function CartDrawer({
                 </p>
               ) : (
                 <>
+                  {nudge && (
+                    <div className="sw-nudge mt-3">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold">
+                        <Tag size={13} className="shrink-0 text-[var(--accent)]" />
+                        <span>
+                          Add {formatMoney(nudge.remainingCents, settings.currency)}{' '}
+                          more to get {nudgeRewardLabel} off
+                        </span>
+                      </div>
+                      <div className="sw-nudge-track">
+                        <div
+                          className="sw-nudge-fill"
+                          style={{ width: `${nudge.progressPercent}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
                   {entries.map(({ key, product, size, qty }) => {
                     const productTotal =
                       totalQtyByProduct.get(product.id) || qty;
+                    const sale = getProductSalePricing(product, promotions);
                     return (
                       <div
                         key={key}
@@ -253,8 +312,22 @@ export function CartDrawer({
                           <b className="block leading-snug">{product.name}</b>
                           <span className="text-[13px] text-[var(--muted)]">
                             {size ? `Size: ${size} · ` : ''}
-                            {formatMoney(product.priceCents, settings.currency)}{' '}
-                            each
+                            {sale.discountPercent > 0 ? (
+                              <>
+                                <span className="font-semibold text-[var(--ink)]">
+                                  {formatMoney(sale.finalPriceCents, settings.currency)}
+                                </span>{' '}
+                                <span className="line-through opacity-70">
+                                  {formatMoney(sale.basePriceCents, settings.currency)}
+                                </span>{' '}
+                                each
+                              </>
+                            ) : (
+                              <>
+                                {formatMoney(product.priceCents, settings.currency)}{' '}
+                                each
+                              </>
+                            )}
                           </span>
                         </div>
                         <div className="flex items-center gap-2">
@@ -351,9 +424,30 @@ export function CartDrawer({
               </div>
             )}
 
-            <div className="flex items-center justify-between py-3.5 text-[18px] font-bold">
-              <span>Total</span>
-              <span>{formatMoney(subtotalCents, settings.currency)}</span>
+            <div className="space-y-1 py-3">
+              {pricing.discountCents > 0 && (
+                <>
+                  <div className="flex items-center justify-between text-sm text-[var(--muted)]">
+                    <span>Subtotal</span>
+                    <span>{formatMoney(pricing.subtotalCents, settings.currency)}</span>
+                  </div>
+                  <div className="flex items-center justify-between text-sm font-semibold text-[#2E9E6B]">
+                    <span className="truncate pr-2">
+                      Discount (
+                      {pricing.appliedPromotions.map((p) => p.title).join(', ')})
+                    </span>
+                    <span>
+                      −{formatMoney(pricing.discountCents, settings.currency)}
+                    </span>
+                  </div>
+                </>
+              )}
+              <div className="flex items-center justify-between text-[18px] font-bold">
+                <span>Total</span>
+                <span>
+                  {formatMoney(pricing.finalTotalCents, settings.currency)}
+                </span>
+              </div>
             </div>
 
             <div className="flex flex-col gap-2">

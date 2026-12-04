@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { LAST_SEASONAL_STORAGE_KEY } from '../components/BrandLoader';
 import { CartDrawer } from '../components/CartDrawer';
 import { SeasonalStage } from '../components/seasonal/SeasonalStage';
 import { fetchStorefront, type PublicProduct } from './api';
@@ -193,6 +194,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }),
     [settings.seasonal, promotions, previewTheme]
   );
+
+  useEffect(() => {
+    if (loading) return;
+    try {
+      window.localStorage.setItem(
+        LAST_SEASONAL_STORAGE_KEY,
+        JSON.stringify({
+          theme: activeSeasonalTheme,
+          decorHeaderFooter: settings.seasonal.decorHeaderFooter,
+        })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [loading, activeSeasonalTheme, settings.seasonal.decorHeaderFooter]);
 
   const cartCount = useMemo(
     () => Object.values(cart).reduce((sum, qty) => sum + qty, 0),

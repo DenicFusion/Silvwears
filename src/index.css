@@ -109,7 +109,7 @@ h3,
   color: inherit;
 }
 
-.sw-logo svg {
+.sw-logo svg:first-of-type {
   width: 30px;
   height: 30px;
   flex: none;
@@ -210,7 +210,7 @@ h3,
   font: 800 22px "Bricolage Grotesque", "DM Sans", sans-serif;
 }
 
-.sw-mbrand svg {
+.sw-mbrand svg:first-of-type {
   width: 38px;
   height: 38px;
   flex: none;
@@ -652,7 +652,7 @@ h3,
   color: var(--ink);
 }
 
-.sw-fbrand svg {
+.sw-fbrand svg:first-of-type {
   width: 36px;
   height: 36px;
   flex: none;
@@ -1253,6 +1253,59 @@ h3,
   border-radius: 999px;
   background: var(--accent);
   transition: width 0.25s ease;
+}
+
+/* Brand splash loader (zoom-out + fade-in entrance, smooth exit reveal) */
+.sw-loader {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+  opacity: 1;
+  transition: opacity 0.34s ease, visibility 0.34s ease;
+}
+
+.sw-loader.exiting {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.sw-loader-mark {
+  display: grid;
+  place-items: center;
+  animation:
+    sw-loader-zoom-in 0.5s cubic-bezier(0.22, 1, 0.36, 1) forwards,
+    sw-loader-breathe 1.6s ease-in-out 0.5s infinite;
+  transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.34s ease;
+}
+
+.sw-loader.exiting .sw-loader-mark {
+  animation: none;
+  transform: scale(0.84);
+  opacity: 0;
+}
+
+@keyframes sw-loader-zoom-in {
+  0% {
+    opacity: 0;
+    transform: scale(1.36);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes sw-loader-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(0.95);
+  }
 }
 }
 

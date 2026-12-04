@@ -6,8 +6,9 @@ import {
   Route,
   Routes,
 } from 'react-router-dom';
+import { BrandLoader } from './components/BrandLoader';
 import { WelcomeModal } from './components/WelcomeModal';
-import { StoreProvider } from './lib/StoreContext';
+import { StoreProvider, useStore } from './lib/StoreContext';
 import { AdminPanelPage } from './pages/admin/AdminPanelPage';
 import {
   CheckoutFailedPage,
@@ -17,11 +18,26 @@ import { PrivacyPage, RefundsPage, TermsPage } from './pages/LegalPages';
 import { ProductPage } from './pages/ProductPage';
 import { StorefrontPage } from './pages/StorefrontPage';
 
+function StoreShellContent() {
+  const { loading, activeSeasonalTheme, settings, seasonalEnabled } = useStore();
+  return (
+    <>
+      <BrandLoader
+        loading={loading}
+        seasonalTheme={activeSeasonalTheme}
+        decorHeaderFooter={settings.seasonal.decorHeaderFooter}
+        seasonalEnabled={seasonalEnabled}
+      />
+      <WelcomeModal />
+      <Outlet />
+    </>
+  );
+}
+
 function StoreShell() {
   return (
     <StoreProvider>
-      <WelcomeModal />
-      <Outlet />
+      <StoreShellContent />
     </StoreProvider>
   );
 }

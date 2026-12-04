@@ -16,6 +16,7 @@ export function BrandMark({
   decorHeaderFooter?: boolean;
 }) {
   const gradId = useId();
+  const shadowId = useId();
   const showSantaHat = seasonalTheme === 'christmas' && decorHeaderFooter;
 
   return (
@@ -24,39 +25,80 @@ export function BrandMark({
         aria-hidden="true"
         xmlns="http://www.w3.org/2000/svg"
         viewBox="0 0 64 64"
+        overflow="visible"
         className={className}
       >
         <defs>
           <linearGradient id={gradId} x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0" stopColor="#F7F8FB" />
-            <stop offset="1" stopColor="#9AA2B4" />
+            <stop offset="0" stopColor="#1B2140" />
+            <stop offset="1" stopColor="#3445E8" />
           </linearGradient>
+          <filter id={shadowId} x="-30%" y="-30%" width="160%" height="160%">
+            <feDropShadow
+              dx="0"
+              dy="1"
+              stdDeviation="1.2"
+              floodColor="#0E1428"
+              floodOpacity="0.34"
+            />
+          </filter>
         </defs>
-        <rect width="64" height="64" rx="20" fill="#232A3D" />
+        <rect width="64" height="64" rx="18" fill={`url(#${gradId})`} />
+        <path
+          d="M25 24V19a7 7 0 0 1 14 0V24"
+          fill="none"
+          stroke="#E6EAF5"
+          strokeWidth="4"
+          strokeLinecap="round"
+        />
+        <path
+          d="M14 23H50L53 54H11Z"
+          fill="#F4F6FB"
+          stroke="#F4F6FB"
+          strokeWidth="2"
+          strokeLinejoin="round"
+        />
         <g
           fill="none"
-          stroke={`url(#${gradId})`}
-          strokeWidth="5"
+          stroke="#1B2140"
+          strokeWidth="3.6"
           strokeLinecap="round"
           strokeLinejoin="round"
-          transform="translate(-2 0)"
         >
-          <path d="M29 22C28 14 14 14 14 23C14 31 28 28 28 37C28 46 13 46 12 38" />
-          <path d="M34 20L40 44L46 28L52 44L58 20" />
+          <path d="M29 33C29 29.500 19 29.500 19 34.500C19 39.500 29 38.500 29 43.500C29 48 19 48 19 44.500" />
+          <path d="M32 31L36 47L39.500 36L43 47L47 31" />
         </g>
-      </svg>
 
-      {showSantaHat && (
-        <svg
-          aria-hidden="true"
-          viewBox="0 0 36 28"
-          className="pointer-events-none absolute -top-2.5 -right-2 h-[18px] w-[22px] rotate-[14deg]"
-        >
-          <path d="M6 19 C9 7, 22 2, 30 9 C26 11, 25 16, 26 19 Z" fill="#D63830" />
-          <rect x="4" y="17" width="24" height="6" rx="3" fill="#FFFFFF" />
-          <circle cx="30" cy="9.5" r="3.4" fill="#FFFFFF" />
-        </svg>
-      )}
+        {showSantaHat && (
+          <g>
+            <path
+              d="M 26 12.25 C 31.75 5.75, 39.75 3.5, 45.25 5 C 52.5 7, 57 15, 56.25 27.5 C 56 29.75, 55.25 31, 54.25 31.5 L 51 28.5 C 50.25 22.75, 45.75 15.5, 26 12.25 Z"
+              fill="#E11D17"
+            />
+            <path
+              d="M 44.5 5.25 C 49 8.75, 51.5 14.75, 52.5 24.25 C 54 19.5, 52.25 10.75, 44.5 5.25 Z"
+              fill="#9B0C0A"
+              fillOpacity="0.42"
+            />
+            <path
+              d="M 23 14.25 C 24.25 9.75, 42 10.75, 52.75 25.5 C 53.5 26.75, 52 29.25, 50 28.25 C 41 16.75, 28 14.75, 24 16.5 C 22.5 17, 22.5 15.5, 23 14.25 Z"
+              fill="#FFFFFF"
+              stroke="#D4DCEC"
+              strokeWidth="0.5"
+              filter={`url(#${shadowId})`}
+            />
+            <circle
+              cx="54.75"
+              cy="32.75"
+              r="4.75"
+              fill="#FFFFFF"
+              stroke="#D4DCEC"
+              strokeWidth="0.5"
+              filter={`url(#${shadowId})`}
+            />
+          </g>
+        )}
+      </svg>
     </span>
   );
 }

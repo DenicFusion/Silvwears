@@ -1,13 +1,34 @@
 import { useEffect, useMemo, useState } from 'react';
 import { getCategoryPattern } from '../shared/defaults';
 import { isPromotionActiveNow } from '../shared/promotions';
-import type { BannerSlide, Category, Promotion } from '../shared/types';
+import type {
+  BannerSlide,
+  Category,
+  Promotion,
+  SeasonalThemeId,
+} from '../shared/types';
+
+const SEASON_EMOJI: Partial<Record<SeasonalThemeId, string>> = {
+  christmas: '🎄',
+  new_year: '🎆',
+  valentine: '💗',
+  easter: '🐣',
+  eid: '🌙',
+  halloween: '🎃',
+  black_friday: '🏷️',
+  independence_day: '🇳🇬',
+};
+
+const PROMO_GRADIENT =
+  'linear-gradient(135deg, #C2410C, #7C2D5B 60%, #1E1B4B)';
 
 interface HeroCarouselProps {
   slides: BannerSlide[];
   promotions?: Promotion[];
   catImages: Partial<Record<Category, string>>;
   onSelectCategory: (destination: string) => void;
+  seasonalTheme?: SeasonalThemeId;
+  decorHeaderFooter?: boolean;
 }
 
 export function HeroCarousel({
@@ -15,6 +36,8 @@ export function HeroCarousel({
   promotions = [],
   catImages,
   onSelectCategory,
+  seasonalTheme = 'off',
+  decorHeaderFooter = false,
 }: HeroCarouselProps) {
   const [index, setIndex] = useState(0);
 
@@ -26,9 +49,7 @@ export function HeroCarousel({
         const fallbackCat =
           dest !== 'All' ? dest : slides[0]?.c || 'Women';
         const promoImg =
-          (dest !== 'All' ? catImages[dest] : undefined) ||
-          slides.find((s) => s.img)?.img ||
-          '';
+          dest !== 'All' ? catImages[dest] || '' : '';
         return {
           c: fallbackCat,
           t: p.title,
@@ -40,7 +61,7 @@ export function HeroCarousel({
         };
       });
 
-    return [...slides, ...promoSlides];
+    return [...promoSlides, ...slides];
   }, [slides, promotions, catImages]);
 
   useEffect(() => {
@@ -61,11 +82,18 @@ export function HeroCarousel({
     setIndex((next + combinedSlides.length) % combinedSlides.length);
   };
 
-  const bgImg = active.img || catImages[active.c];
+  const bgImg = active.promoId ? active.img : active.img || catImages[active.c];
+  const bgStyle = active.promoId
+    ? PROMO_GRADIENT
+    : getCategoryPattern(active.c);
   const HeadingTag = safeIndex === 0 ? 'h1' : 'h2';
   const ctaLabel =
     active.btn?.trim() || `Shop ${active.c.toLowerCase()}`;
   const ctaDestination = active.to?.trim() || active.c;
+  const badgeEmoji =
+    decorHeaderFooter && seasonalTheme !== 'off'
+      ? SEASON_EMOJI[seasonalTheme]
+      : undefined;
 
   return (
     <section
@@ -73,10 +101,19 @@ export function HeroCarousel({
       aria-roledescription="carousel"
       aria-label="Featured collections"
     >
+      {badgeEmoji && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute top-2.5 right-4 z-[2] text-[30px] leading-none select-none"
+        >
+          {badgeEmoji}
+        </span>
+      )}
+
       <div className="sw-slide">
         <div
           className="absolute inset-0"
-          style={{ background: getCategoryPattern(active.c) }}
+          style={{ background: bgStyle }}
         >
           {bgImg && (
             <img
@@ -98,7 +135,7 @@ export function HeroCarousel({
           <button
             type="button"
             onClick={() => onSelectCategory(ctaDestination)}
-            className="sw-banner-cta mt-[18px] inline-flex cursor-pointer items-center justify-center rounded-full border-0 bg-[#E0B84A] px-[22px] py-[11px] text-[15px] font-bold text-[#1B1405] transition hover:brightness-95"
+            className="sw-banner-cta relative mt-[18px] inline-flex cursor-pointer items-center justify-center rounded-full border-0 bg-[#E0B84A] px-[22px] py-[11px] text-[15px] font-bold text-[#1B1405] transition hover:brightness-95"
           >
             {ctaLabel}
           </button>

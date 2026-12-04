@@ -173,6 +173,8 @@ export function StorefrontPage() {
           promotions={promotions}
           catImages={settings.catImages}
           onSelectCategory={selectCategoryAndScroll}
+          seasonalTheme={seasonalEnabled ? activeSeasonalTheme : 'off'}
+          decorHeaderFooter={settings.seasonal.decorHeaderFooter}
         />
 
         {/* Shop by category (horizontally scrollable row with peek, hides 0-count categories) */}

@@ -8,12 +8,12 @@ interface ChristmasParticlesProps {
 }
 
 const SCALE_BY_INTENSITY: Record<SeasonalIntensity, number> = {
-  light: 0.55,
+  light: 0.6,
   medium: 1,
-  heavy: 1.4,
+  heavy: 1.6,
 };
 
-const LIGHT_COLORS = ['#E84A43', '#30A46C', '#F2C14E', '#5B7CFF'];
+const SNOW_GLYPHS = ['❄', '❅', '❆'];
 
 export default function ChristmasParticles({
   intensity,
@@ -42,51 +42,40 @@ export default function ChristmasParticles({
     };
     resize();
 
-    const baseCount = window.innerWidth < 768 ? 38 : 76;
+    const baseCount = window.innerWidth < 700 ? 28 : 56;
     const count = Math.max(
       14,
       Math.round(baseCount * SCALE_BY_INTENSITY[intensity])
     );
 
-    const flakes = Array.from({ length: count }, () => ({
+    const flakes = Array.from({ length: count }, (_, i) => ({
       x: Math.random() * window.innerWidth,
       y: Math.random() * window.innerHeight,
-      r: 1.4 + Math.random() * 2.6,
-      vy: 0.45 + Math.random() * 0.95,
-      phase: Math.random() * Math.PI * 2,
-      alpha: 0.35 + Math.random() * 0.5,
+      r: 9 + Math.random() * 12,
+      v: 0.4 + Math.random() * 0.9,
+      w: Math.random() * 6,
+      g: SNOW_GLYPHS[i % SNOW_GLYPHS.length],
+      o: 0.55 + Math.random() * 0.45,
     }));
-
-    const isDark = () =>
-      document.documentElement.dataset.theme === 'dark' ||
-      (document.documentElement.dataset.theme !== 'light' &&
-        window.matchMedia('(prefers-color-scheme: dark)').matches);
 
     const tick = () => {
       if (!paused) {
         const w = window.innerWidth;
         const h = window.innerHeight;
         ctx.clearRect(0, 0, w, h);
-        const dark = isDark();
+        ctx.fillStyle = '#8FB8FF';
 
-        for (const f of flakes) {
-          f.y += f.vy;
-          f.phase += 0.015;
-          f.x += Math.sin(f.phase) * 0.42;
-
-          if (f.y > h + 8) {
-            f.y = -8;
-            f.x = Math.random() * w;
+        for (const p of flakes) {
+          p.y += p.v;
+          p.w += 0.02;
+          p.x += Math.sin(p.w) * 0.5;
+          if (p.y > h + 20) {
+            p.y = -20;
+            p.x = Math.random() * w;
           }
-          if (f.x > w + 8) f.x = -8;
-          if (f.x < -8) f.x = w + 8;
-
-          ctx.beginPath();
-          ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
-          ctx.fillStyle = dark
-            ? `rgba(255, 255, 255, ${f.alpha})`
-            : `rgba(218, 230, 255, ${Math.min(0.9, f.alpha + 0.2)})`;
-          ctx.fill();
+          ctx.globalAlpha = p.o;
+          ctx.font = `${p.r}px serif`;
+          ctx.fillText(p.g, p.x, p.y);
         }
       }
       rafId = window.requestAnimationFrame(tick);
@@ -110,21 +99,7 @@ export default function ChristmasParticles({
   return (
     <>
       {decorHeaderFooter && (
-        <div
-          aria-hidden="true"
-          className="sw-xmas-lights pointer-events-none fixed top-0 right-0 left-0 z-[19] flex h-4 justify-between overflow-hidden px-3"
-        >
-          {Array.from({ length: 18 }).map((_, i) => (
-            <span
-              key={i}
-              className="sw-xmas-bulb"
-              style={{
-                background: LIGHT_COLORS[i % LIGHT_COLORS.length],
-                animationDelay: `${(i % 4) * 0.9}s`,
-              }}
-            />
-          ))}
-        </div>
+        <div aria-hidden="true" className="sw-xmas-lights-strip" />
       )}
 
       {fallingEffect && (

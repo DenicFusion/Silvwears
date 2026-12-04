@@ -227,7 +227,7 @@ export function ProductPage() {
                   </span>
 
                   {product.outOfStock && (
-                    <span className="absolute top-3.5 right-3.5 z-10 rounded-full bg-[#12151F]/85 px-3 py-1 text-xs font-bold text-white">
+                    <span className="absolute top-3.5 left-3.5 z-10 rounded-full bg-[#12151F]/85 px-3 py-1 text-xs font-bold text-white">
                       Sold out
                     </span>
                   )}

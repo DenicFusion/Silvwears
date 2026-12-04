@@ -15,6 +15,17 @@ interface StoreFooterProps {
   seasonalEnabled?: boolean;
 }
 
+const SEASON_FOOTER_ROW: Partial<Record<SeasonalThemeId, string>> = {
+  christmas: '🎁 ❄ 🎄 ❄ 🎁',
+  halloween: '🦇 🎃 🕸️ 🎃 🦇',
+  valentine: '💗 🌹 💗 🌹 💗',
+  easter: '🥚 🐣 🌷 🐣 🥚',
+  eid: '🌙 ✨ 🕌 ✨ 🌙',
+  new_year: '🎉 ✨ 🎆 ✨ 🎉',
+  black_friday: '🏷️ ★ 🏷️ ★ 🏷️',
+  independence_day: '🇳🇬 ✨ 🇳🇬 ✨ 🇳🇬',
+};
+
 export function StoreFooter({
   storeName = 'Silv Wears',
   whatsappNumber = '',
@@ -29,26 +40,25 @@ export function StoreFooter({
   const waDigits = sanitizeDigits(whatsappNumber);
   const waHref = `https://wa.me/${waDigits}`;
 
+  const effectiveTheme = seasonalEnabled ? seasonalTheme : 'off';
   const showChristmasDrift =
-    seasonalEnabled && decorHeaderFooter && seasonalTheme === 'christmas';
+    decorHeaderFooter && effectiveTheme === 'christmas';
+  const seasonalRow =
+    decorHeaderFooter && effectiveTheme !== 'off'
+      ? SEASON_FOOTER_ROW[effectiveTheme]
+      : undefined;
 
   return (
-    <footer id="contact" className="sw-footer relative">
-      {showChristmasDrift && (
+    <footer
+      id="contact"
+      className={`sw-footer relative ${showChristmasDrift ? 'sw-footer-xmas' : ''}`}
+    >
+      {seasonalRow && (
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute -top-3.5 right-0 left-0 h-4 overflow-hidden"
+          className="pt-3.5 text-center text-[20px] tracking-[6px] select-none"
         >
-          <svg
-            viewBox="0 0 1200 24"
-            preserveAspectRatio="none"
-            className="h-full w-full"
-          >
-            <path
-              d="M0 24 L0 12 C90 2, 180 18, 280 10 C380 2, 470 18, 580 10 C690 2, 790 18, 900 10 C1010 2, 1110 16, 1200 9 L1200 24 Z"
-              fill="var(--surface)"
-            />
-          </svg>
+          {seasonalRow}
         </div>
       )}
 

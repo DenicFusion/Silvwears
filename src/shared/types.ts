@@ -73,6 +73,14 @@ export interface RefundRecord {
   who: string;
 }
 
+export interface DeliveryAddress {
+  state: string;
+  lga: string;
+  city: string;
+  street: string;
+  landmark?: string;
+}
+
 export interface Order {
   id: string;
   orderNo: string;
@@ -85,6 +93,7 @@ export interface Order {
   customerName: string;
   customerEmail: string;
   customerPhone: string;
+  deliveryAddress?: DeliveryAddress;
   currency: CurrencyCode;
   subtotalCents?: number;
   discountCents?: number;

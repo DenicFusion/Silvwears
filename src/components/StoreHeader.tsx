@@ -1,3 +1,4 @@
+import { Heart } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { ThemeMode } from '../lib/useTheme';
@@ -12,6 +13,9 @@ interface StoreHeaderProps {
   storeName: string;
   cartCount: number;
   onOpenCart: () => void;
+  wishlistCount?: number;
+  onOpenWishlist?: () => void;
+  onHomeReset?: () => void;
   theme: ThemeMode;
   onSelectTheme: (mode: ThemeMode) => void;
   whatsappNumber?: string;
@@ -27,6 +31,9 @@ export function StoreHeader({
   storeName,
   cartCount,
   onOpenCart,
+  wishlistCount = 0,
+  onOpenWishlist,
+  onHomeReset,
   theme,
   onSelectTheme,
   whatsappNumber = '',
@@ -64,7 +71,8 @@ export function StoreHeader({
       <header className="sw-header">
         <div className="sw-pill-bar">
           <Link
-            to="/"
+            to="/#top"
+            onClick={() => onHomeReset?.()}
             className="sw-logo"
             aria-label={`${storeName} home`}
           >
@@ -94,6 +102,24 @@ export function StoreHeader({
                   About
                 </Link>
               </>
+            )}
+
+            {onOpenWishlist && (
+              <button
+                type="button"
+                onClick={onOpenWishlist}
+                aria-label={`Open saved wishlist, ${wishlistCount} items`}
+                className="sw-ib"
+              >
+                <Heart
+                  size={17}
+                  strokeWidth={2}
+                  className={
+                    wishlistCount > 0 ? 'fill-[#E11D48] text-[#E11D48]' : ''
+                  }
+                />
+                {wishlistCount > 0 && <b>{wishlistCount}</b>}
+              </button>
             )}
 
             <button
@@ -160,7 +186,13 @@ export function StoreHeader({
         </div>
 
         <div className="sw-mlinks">
-          <Link to="/#top" onClick={() => setMenuOpen(false)}>
+          <Link
+            to="/#top"
+            onClick={() => {
+              setMenuOpen(false);
+              onHomeReset?.();
+            }}
+          >
             Home
           </Link>
           <Link to="/#about" onClick={() => setMenuOpen(false)}>
@@ -169,6 +201,23 @@ export function StoreHeader({
           <Link to="/#shop" onClick={() => setMenuOpen(false)}>
             Shop
           </Link>
+          {onOpenWishlist && (
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                onOpenWishlist();
+              }}
+              className="flex w-full cursor-pointer items-center justify-between border-x-0 border-t-0 border-b border-[var(--line)] bg-transparent py-[15px] text-left font-display text-[26px] font-bold text-inherit"
+            >
+              <span>Saved items</span>
+              {wishlistCount > 0 && (
+                <span className="rounded-full bg-[var(--accent)] px-2.5 py-0.5 font-sans text-xs font-bold text-[var(--aink)]">
+                  {wishlistCount}
+                </span>
+              )}
+            </button>
+          )}
           <Link to="/#contact" onClick={() => setMenuOpen(false)}>
             Contact
           </Link>

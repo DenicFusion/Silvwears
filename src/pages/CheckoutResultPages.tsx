@@ -7,18 +7,33 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { PromoTopBar } from '../components/PromoTopBar';
 import { StoreFooter } from '../components/StoreFooter';
 import { StoreHeader } from '../components/StoreHeader';
 import {
   verifyCheckoutReference,
   type CheckoutVerifyResponse,
 } from '../lib/api';
+import { useStore } from '../lib/StoreContext';
 import { useTheme } from '../lib/useTheme';
 import { formatMoney } from '../shared/types';
 
 export function CheckoutSuccessPage() {
   const { theme, setTheme } = useTheme();
+  const navigate = useNavigate();
+  const {
+    settings,
+    promotions,
+    cartCount,
+    setDrawerOpen,
+    wishlistCount,
+    setWishlistOpen,
+    activeSeasonalTheme,
+    seasonalEnabled,
+    setSeasonalEnabled,
+  } = useStore();
+
   const [params] = useSearchParams();
   const reference = params.get('reference') || params.get('trxref') || '';
   const [loading, setLoading] = useState(true);
@@ -51,15 +66,36 @@ export function CheckoutSuccessPage() {
     runVerify();
   }, [runVerify]);
 
+  const formattedAddress = data?.order.deliveryAddress
+    ? `${data.order.deliveryAddress.street}, ${data.order.deliveryAddress.city}, ${data.order.deliveryAddress.lga} LGA, ${data.order.deliveryAddress.state}${data.order.deliveryAddress.landmark ? ` (${data.order.deliveryAddress.landmark})` : ''}`
+    : '';
+
   return (
-    <div className="min-h-screen">
+    <div id="top" className="min-h-screen">
+      <PromoTopBar
+        promotions={promotions}
+        onSelectDestination={(dest) =>
+          navigate(`/?cat=${encodeURIComponent(dest)}#shop`)
+        }
+        seasonalTheme={seasonalEnabled ? activeSeasonalTheme : 'off'}
+        decorHeaderFooter={settings.seasonal.decorHeaderFooter}
+      />
+
       <StoreHeader
-        storeName="Silv Wears"
-        cartCount={0}
-        onOpenCart={() => {}}
+        storeName={settings.storeName}
+        cartCount={cartCount}
+        onOpenCart={() => setDrawerOpen(true)}
+        wishlistCount={wishlistCount}
+        onOpenWishlist={() => setWishlistOpen(true)}
         theme={theme}
         onSelectTheme={setTheme}
+        whatsappNumber={settings.whatsappNumber}
+        social={settings.social}
         showNavLinks={false}
+        seasonalTheme={activeSeasonalTheme}
+        decorHeaderFooter={settings.seasonal.decorHeaderFooter}
+        seasonalEnabled={seasonalEnabled}
+        onToggleSeasonal={setSeasonalEnabled}
       />
 
       <main className="sw-wrap py-12">
@@ -122,6 +158,12 @@ export function CheckoutSuccessPage() {
                   <span className="text-[var(--muted)]">Method</span>
                   <span>{data.order.paymentMethod}</span>
                 </div>
+                {formattedAddress && (
+                  <div className="mt-1 flex justify-between gap-4 py-1">
+                    <span className="shrink-0 text-[var(--muted)]">Delivery</span>
+                    <span className="text-right font-medium">{formattedAddress}</span>
+                  </div>
+                )}
                 <div className="mt-3 border-t border-[var(--line)] pt-3">
                   {data.order.items.map((item, idx) => (
                     <div key={idx} className="flex justify-between py-1">
@@ -197,7 +239,7 @@ export function CheckoutSuccessPage() {
                 have been returned to stock.
               </p>
               <Link to="/" className="sw-btn-primary inline-block no-underline">
-                Return to Silv Wears
+                Return to {settings.storeName}
               </Link>
             </div>
           ) : (
@@ -228,25 +270,62 @@ export function CheckoutSuccessPage() {
           )}
         </div>
       </main>
-      <StoreFooter storeName="Silv Wears" />
+
+      <StoreFooter
+        storeName={settings.storeName}
+        whatsappNumber={settings.whatsappNumber}
+        social={settings.social}
+        seasonalTheme={activeSeasonalTheme}
+        decorHeaderFooter={settings.seasonal.decorHeaderFooter}
+        seasonalEnabled={seasonalEnabled}
+      />
     </div>
   );
 }
 
 export function CheckoutFailedPage() {
   const { theme, setTheme } = useTheme();
+  const navigate = useNavigate();
+  const {
+    settings,
+    promotions,
+    cartCount,
+    setDrawerOpen,
+    wishlistCount,
+    setWishlistOpen,
+    activeSeasonalTheme,
+    seasonalEnabled,
+    setSeasonalEnabled,
+  } = useStore();
   const [params] = useSearchParams();
   const ref = params.get('reference');
 
   return (
-    <div className="min-h-screen">
+    <div id="top" className="min-h-screen">
+      <PromoTopBar
+        promotions={promotions}
+        onSelectDestination={(dest) =>
+          navigate(`/?cat=${encodeURIComponent(dest)}#shop`)
+        }
+        seasonalTheme={seasonalEnabled ? activeSeasonalTheme : 'off'}
+        decorHeaderFooter={settings.seasonal.decorHeaderFooter}
+      />
+
       <StoreHeader
-        storeName="Silv Wears"
-        cartCount={0}
-        onOpenCart={() => {}}
+        storeName={settings.storeName}
+        cartCount={cartCount}
+        onOpenCart={() => setDrawerOpen(true)}
+        wishlistCount={wishlistCount}
+        onOpenWishlist={() => setWishlistOpen(true)}
         theme={theme}
         onSelectTheme={setTheme}
+        whatsappNumber={settings.whatsappNumber}
+        social={settings.social}
         showNavLinks={false}
+        seasonalTheme={activeSeasonalTheme}
+        decorHeaderFooter={settings.seasonal.decorHeaderFooter}
+        seasonalEnabled={seasonalEnabled}
+        onToggleSeasonal={setSeasonalEnabled}
       />
 
       <main className="sw-wrap py-12">
@@ -271,7 +350,15 @@ export function CheckoutFailedPage() {
           </div>
         </div>
       </main>
-      <StoreFooter storeName="Silv Wears" />
+
+      <StoreFooter
+        storeName={settings.storeName}
+        whatsappNumber={settings.whatsappNumber}
+        social={settings.social}
+        seasonalTheme={activeSeasonalTheme}
+        decorHeaderFooter={settings.seasonal.decorHeaderFooter}
+        seasonalEnabled={seasonalEnabled}
+      />
     </div>
   );
 }

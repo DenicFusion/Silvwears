@@ -1,10 +1,22 @@
-import { CheckCircle2, CreditCard, ExternalLink, Loader2, MessageCircle, Tag, X } from 'lucide-react';
+import {
+  CheckCircle2,
+  CreditCard,
+  ExternalLink,
+  Loader2,
+  MapPin,
+  MessageCircle,
+  Tag,
+  X,
+} from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   createCheckoutOrder,
   type CreateOrderResponse,
   type PublicProduct,
 } from '../lib/api';
+import { getCategoryPattern } from '../shared/defaults';
+import { getLgasForState, NIGERIA_STATES } from '../shared/nigeriaStates';
 import { calculateOrderPricing, getProductSalePricing } from '../shared/promotions';
 import {
   formatMoney,
@@ -25,6 +37,52 @@ interface CartDrawerProps {
   onRefreshStorefront: () => void;
 }
 
+const CHECKOUT_PROFILE_KEY = 'sw-checkout-profile';
+
+interface SavedProfile {
+  customerName: string;
+  customerPhone: string;
+  customerEmail: string;
+  state: string;
+  lga: string;
+  city: string;
+  street: string;
+  landmark: string;
+  note: string;
+}
+
+function readSavedProfile(): SavedProfile {
+  const empty: SavedProfile = {
+    customerName: '',
+    customerPhone: '',
+    customerEmail: '',
+    state: 'Oyo',
+    lga: '',
+    city: '',
+    street: '',
+    landmark: '',
+    note: '',
+  };
+  try {
+    const raw = window.localStorage.getItem(CHECKOUT_PROFILE_KEY);
+    if (!raw) return empty;
+    const parsed = JSON.parse(raw) as Partial<SavedProfile>;
+    return {
+      customerName: typeof parsed.customerName === 'string' ? parsed.customerName : '',
+      customerPhone: typeof parsed.customerPhone === 'string' ? parsed.customerPhone : '',
+      customerEmail: typeof parsed.customerEmail === 'string' ? parsed.customerEmail : '',
+      state: typeof parsed.state === 'string' && parsed.state ? parsed.state : 'Oyo',
+      lga: typeof parsed.lga === 'string' ? parsed.lga : '',
+      city: typeof parsed.city === 'string' ? parsed.city : '',
+      street: typeof parsed.street === 'string' ? parsed.street : '',
+      landmark: typeof parsed.landmark === 'string' ? parsed.landmark : '',
+      note: typeof parsed.note === 'string' ? parsed.note : '',
+    };
+  } catch {
+    return empty;
+  }
+}
+
 export function CartDrawer({
   open,
   onClose,
@@ -37,13 +95,54 @@ export function CartDrawer({
   onRefreshStorefront,
 }: CartDrawerProps) {
   const closeBtnRef = useRef<HTMLButtonElement>(null);
-  const [customerName, setCustomerName] = useState('');
-  const [customerPhone, setCustomerPhone] = useState('');
-  const [customerEmail, setCustomerEmail] = useState('');
-  const [note, setNote] = useState('');
+  const [initial] = useState<SavedProfile>(readSavedProfile);
+  const [customerName, setCustomerName] = useState(initial.customerName);
+  const [customerPhone, setCustomerPhone] = useState(initial.customerPhone);
+  const [customerEmail, setCustomerEmail] = useState(initial.customerEmail);
+  const [stateName, setStateName] = useState(initial.state);
+  const [lga, setLga] = useState(initial.lga);
+  const [customLga, setCustomLga] = useState('');
+  const [city, setCity] = useState(initial.city);
+  const [street, setStreet] = useState(initial.street);
+  const [landmark, setLandmark] = useState(initial.landmark);
+  const [note, setNote] = useState(initial.note);
   const [submitting, setSubmitting] = useState<'korapay' | 'whatsapp' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [completedOrder, setCompletedOrder] = useState<CreateOrderResponse | null>(null);
+
+  const stateLgas = useMemo(() => getLgasForState(stateName), [stateName]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        CHECKOUT_PROFILE_KEY,
+        JSON.stringify({
+          customerName,
+          customerPhone,
+          customerEmail,
+          state: stateName,
+          lga: lga === '__other__' ? customLga : lga,
+          city,
+          street,
+          landmark,
+          note,
+        })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [
+    customerName,
+    customerPhone,
+    customerEmail,
+    stateName,
+    lga,
+    customLga,
+    city,
+    street,
+    landmark,
+    note,
+  ]);
 
   useEffect(() => {
     if (open) {
@@ -93,6 +192,18 @@ export function CartDrawer({
     [entries, promotions]
   );
 
+  const handleStateChange = (nextState: string) => {
+    setStateName(nextState);
+    const nextLgas = getLgasForState(nextState);
+    if (!nextLgas.includes(lga)) {
+      setLga('');
+      setCustomLga('');
+    }
+  };
+
+  const resolvedLga =
+    lga === '__other__' ? customLga.trim() : lga.trim();
+
   const handleCheckout = async (channel: 'korapay' | 'whatsapp') => {
     setError(null);
     if (entries.length === 0) {
@@ -111,6 +222,22 @@ export function CartDrawer({
       setError('Please enter a valid email address.');
       return;
     }
+    if (!stateName.trim()) {
+      setError('Please select your delivery state.');
+      return;
+    }
+    if (resolvedLga.length < 2) {
+      setError('Please select or enter your Local Government Area (LGA).');
+      return;
+    }
+    if (city.trim().length < 2) {
+      setError('Please enter your town, city, or area.');
+      return;
+    }
+    if (street.trim().length < 4) {
+      setError('Please enter your full street address and house number.');
+      return;
+    }
 
     setSubmitting(channel);
     try {
@@ -119,6 +246,13 @@ export function CartDrawer({
         customerName: customerName.trim(),
         customerPhone: customerPhone.trim(),
         customerEmail: customerEmail.trim(),
+        deliveryAddress: {
+          state: stateName.trim(),
+          lga: resolvedLga,
+          city: city.trim(),
+          street: street.trim(),
+          ...(landmark.trim() ? { landmark: landmark.trim() } : {}),
+        },
         note: note.trim(),
         items: entries.map((e) => ({
           productId: e.product.id,
@@ -303,13 +437,38 @@ export function CartDrawer({
                     const productTotal =
                       totalQtyByProduct.get(product.id) || qty;
                     const sale = getProductSalePricing(product, promotions);
+                    const thumb = product.images?.[0];
+                    const productUrl = `/product/${encodeURIComponent(product.slug || product.id)}`;
+
                     return (
                       <div
                         key={key}
-                        className="grid grid-cols-[1fr_auto] items-center gap-x-2.5 gap-y-1 border-b border-[var(--line)] py-3.5"
+                        className="flex items-center gap-3 border-b border-[var(--line)] py-3.5"
                       >
-                        <div>
-                          <b className="block leading-snug">{product.name}</b>
+                        <Link
+                          to={productUrl}
+                          onClick={resetAndClose}
+                          className="h-16 w-14 shrink-0 overflow-hidden rounded-xl border border-[var(--line)]"
+                          style={{ background: getCategoryPattern(product.cat) }}
+                        >
+                          {thumb && (
+                            <img
+                              src={thumb}
+                              alt={product.name}
+                              referrerPolicy="no-referrer"
+                              className="h-full w-full object-cover"
+                            />
+                          )}
+                        </Link>
+
+                        <div className="min-w-0 flex-1">
+                          <Link
+                            to={productUrl}
+                            onClick={resetAndClose}
+                            className="block truncate font-bold leading-snug text-[var(--ink)] no-underline hover:underline"
+                          >
+                            {product.name}
+                          </Link>
                           <span className="text-[13px] text-[var(--muted)]">
                             {size ? `Size: ${size} · ` : ''}
                             {sale.discountPercent > 0 ? (
@@ -330,7 +489,8 @@ export function CartDrawer({
                             )}
                           </span>
                         </div>
-                        <div className="flex items-center gap-2">
+
+                        <div className="flex shrink-0 items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => onAdjustQty(key, -1)}
@@ -361,7 +521,7 @@ export function CartDrawer({
 
                   <div className="mt-4 space-y-2.5 pb-4">
                     <p className="text-xs font-bold tracking-wide text-[var(--muted)] uppercase">
-                      Checkout details
+                      Contact details
                     </p>
                     <label className="block text-[13px] text-[var(--muted)]">
                       Full name
@@ -400,13 +560,110 @@ export function CartDrawer({
                         className="sw-admin-input mt-1"
                       />
                     </label>
+
+                    <div className="flex items-center gap-1.5 pt-2">
+                      <MapPin size={14} className="text-[var(--accent)]" />
+                      <p className="text-xs font-bold tracking-wide text-[var(--muted)] uppercase">
+                        Delivery address (Nigeria)
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <label className="block text-[13px] text-[var(--muted)]">
+                        State
+                        <select
+                          required
+                          value={stateName}
+                          onChange={(e) => handleStateChange(e.target.value)}
+                          className="sw-admin-input mt-1"
+                        >
+                          <option value="">Select state…</option>
+                          {NIGERIA_STATES.map((st) => (
+                            <option key={st} value={st}>
+                              {st}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="block text-[13px] text-[var(--muted)]">
+                        LGA
+                        <select
+                          required
+                          value={stateLgas.includes(lga) ? lga : lga ? '__other__' : ''}
+                          onChange={(e) => setLga(e.target.value)}
+                          disabled={!stateName}
+                          className="sw-admin-input mt-1 disabled:opacity-50"
+                        >
+                          <option value="">Select LGA…</option>
+                          {stateLgas.map((item) => (
+                            <option key={item} value={item}>
+                              {item}
+                            </option>
+                          ))}
+                          <option value="__other__">Other (specify)</option>
+                        </select>
+                      </label>
+                    </div>
+
+                    {lga === '__other__' && (
+                      <label className="block text-[13px] text-[var(--muted)]">
+                        Enter LGA name
+                        <input
+                          type="text"
+                          required
+                          value={customLga}
+                          onChange={(e) => setCustomLga(e.target.value)}
+                          placeholder="Enter Local Government Area"
+                          className="sw-admin-input mt-1"
+                        />
+                      </label>
+                    )}
+
+                    <label className="block text-[13px] text-[var(--muted)]">
+                      Town / City / Area
+                      <input
+                        type="text"
+                        required
+                        autoComplete="address-level2"
+                        value={city}
+                        onChange={(e) => setCity(e.target.value)}
+                        placeholder="e.g. Iseyin, Lekki Phase 1, Wuse II"
+                        className="sw-admin-input mt-1"
+                      />
+                    </label>
+
+                    <label className="block text-[13px] text-[var(--muted)]">
+                      Street address &amp; house number
+                      <input
+                        type="text"
+                        required
+                        autoComplete="street-address"
+                        value={street}
+                        onChange={(e) => setStreet(e.target.value)}
+                        placeholder="No. 14 Oluwole Street, Saki Road"
+                        className="sw-admin-input mt-1"
+                      />
+                    </label>
+
+                    <label className="block text-[13px] text-[var(--muted)]">
+                      Nearest bus stop / landmark (optional)
+                      <input
+                        type="text"
+                        value={landmark}
+                        onChange={(e) => setLandmark(e.target.value)}
+                        placeholder="Opposite First Bank / Yellow Gate"
+                        className="sw-admin-input mt-1"
+                      />
+                    </label>
+
                     <label className="block text-[13px] text-[var(--muted)]">
                       Size, color or delivery note (optional)
                       <input
                         type="text"
                         value={note}
                         onChange={(e) => setNote(e.target.value)}
-                        placeholder="Size M, Lagos delivery"
+                        placeholder="Call on arrival, drop with security"
                         className="sw-admin-input mt-1"
                       />
                     </label>

@@ -1,4 +1,4 @@
-import { ArrowLeft, ChevronLeft, ChevronRight, ShoppingBag } from 'lucide-react';
+import { ArrowLeft, Check, ChevronLeft, ChevronRight, Heart, Share2, ShoppingBag } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ProductCard } from '../components/ProductCard';
@@ -26,6 +26,10 @@ export function ProductPage() {
     refreshStorefront,
     cartCount,
     setDrawerOpen,
+    wishlistCount,
+    setWishlistOpen,
+    isWishlisted,
+    toggleWishlist,
     getLineQty,
     getProductTotalQty,
     addToCart,
@@ -45,6 +49,7 @@ export function ProductPage() {
   const [photoIdx, setPhotoIdx] = useState(0);
   const [selectedSize, setSelectedSize] = useState<string>('');
   const [sizeError, setSizeError] = useState<string | null>(null);
+  const [copiedShare, setCopiedShare] = useState(false);
 
   useEffect(() => {
     setPhotoIdx(0);
@@ -112,6 +117,30 @@ export function ProductPage() {
     addToCart(product.id, hasSizes ? selectedSize : undefined);
   };
 
+  const handleShareProduct = async () => {
+    if (!product) return;
+    const url = window.location.href;
+    try {
+      if (typeof navigator.share === 'function') {
+        await navigator.share({
+          title: `${product.name} — ${settings.storeName}`,
+          text: `Check out ${product.name} on ${settings.storeName}`,
+          url,
+        });
+        return;
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedShare(true);
+      window.setTimeout(() => setCopiedShare(false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
   return (
     <div id="top" className="min-h-screen">
       <PromoTopBar
@@ -127,6 +156,8 @@ export function ProductPage() {
         storeName={settings.storeName}
         cartCount={cartCount}
         onOpenCart={() => setDrawerOpen(true)}
+        wishlistCount={wishlistCount}
+        onOpenWishlist={() => setWishlistOpen(true)}
         theme={theme}
         onSelectTheme={setTheme}
         whatsappNumber={settings.whatsappNumber}
@@ -296,15 +327,60 @@ export function ProductPage() {
 
               {/* Product Details */}
               <div className="rounded-[34px] border border-[var(--line)] bg-[var(--surface)] p-6 sm:p-7">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-block rounded-full border border-[var(--line)] bg-[var(--bg)] px-3 py-1 text-xs font-semibold text-[var(--muted)]">
-                    {product.cat}
-                  </span>
-                  {product.brand && (
-                    <span className="text-xs font-semibold tracking-wide text-[var(--muted)]">
-                      {product.brand}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-block rounded-full border border-[var(--line)] bg-[var(--bg)] px-3 py-1 text-xs font-semibold text-[var(--muted)]">
+                      {product.cat}
                     </span>
-                  )}
+                    {product.brand && (
+                      <span className="text-xs font-semibold tracking-wide text-[var(--muted)]">
+                        {product.brand}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => toggleWishlist(product.id)}
+                      aria-label={
+                        isWishlisted(product.id)
+                          ? `Remove ${product.name} from wishlist`
+                          : `Save ${product.name} to wishlist`
+                      }
+                      aria-pressed={isWishlisted(product.id)}
+                      className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--line)] bg-[var(--bg)] px-3 text-xs font-semibold text-[var(--ink)] transition hover:border-[var(--ink)]"
+                    >
+                      <Heart
+                        size={15}
+                        className={
+                          isWishlisted(product.id)
+                            ? 'fill-[#E11D48] text-[#E11D48]'
+                            : ''
+                        }
+                      />
+                      <span>{isWishlisted(product.id) ? 'Saved' : 'Save'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleShareProduct}
+                      aria-label={`Share ${product.name}`}
+                      className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--line)] bg-[var(--bg)] px-3 text-xs font-semibold text-[var(--ink)] transition hover:border-[var(--ink)]"
+                    >
+                      {copiedShare ? (
+                        <>
+                          <Check size={14} className="text-[#2E9E6B]" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Share2 size={14} />
+                          <span>Share</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </div>
 
                 <h1 className="font-display mt-3 text-[clamp(28px,4.5vw,44px)] font-extrabold leading-[1.06]">
@@ -493,9 +569,12 @@ export function ProductPage() {
                       key={rel.id}
                       product={rel}
                       currency={settings.currency}
+                      storeName={settings.storeName}
                       promotions={promotions}
                       oneSizeQty={getLineQty(rel.id)}
                       totalProductQty={getProductTotalQty(rel.id)}
+                      wishlisted={isWishlisted(rel.id)}
+                      onToggleWishlist={toggleWishlist}
                       onAddOneSize={(pid) => addToCart(pid)}
                       onAdjustOneSize={adjustQty}
                     />

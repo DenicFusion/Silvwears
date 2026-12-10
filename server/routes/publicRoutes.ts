@@ -53,6 +53,14 @@ const verifyRateLimit = createRateLimiter({
   keyPrefix: 'verify',
 });
 
+const deliveryAddressSchema = z.object({
+  state: z.string().trim().min(2, 'Please select your delivery state').max(60),
+  lga: z.string().trim().min(2, 'Please select or enter your LGA').max(80),
+  city: z.string().trim().min(2, 'Please enter your town or city').max(80),
+  street: z.string().trim().min(4, 'Please enter your street address').max(200),
+  landmark: z.string().trim().max(160).optional().default(''),
+});
+
 const createOrderSchema = z.object({
   channel: z.enum(['korapay', 'whatsapp']),
   customerName: z.string().trim().min(2, 'Please enter your name').max(120),
@@ -62,6 +70,7 @@ const createOrderSchema = z.object({
     .trim()
     .min(7, 'Please enter a valid phone number')
     .max(32),
+  deliveryAddress: deliveryAddressSchema.optional(),
   note: z.string().trim().max(500).optional().default(''),
   items: z
     .array(
@@ -74,6 +83,13 @@ const createOrderSchema = z.object({
     .min(1, 'Your cart is empty')
     .max(50),
 });
+
+function formatDeliveryAddressLine(order: Order): string {
+  const addr = order.deliveryAddress;
+  if (!addr) return '';
+  const base = `${addr.street}, ${addr.city}, ${addr.lga} LGA, ${addr.state} State`;
+  return addr.landmark ? `${base} (Landmark: ${addr.landmark})` : base;
+}
 
 function buildWhatsAppReceipt(storeName: string, order: Order): string {
   const lines = order.items.map((item) => {
@@ -98,7 +114,10 @@ function buildWhatsAppReceipt(storeName: string, order: Order): string {
     `Phone: ${order.customerPhone}`,
     `Email: ${order.customerEmail}`
   );
-  if (order.note) {
+  const addrLine = formatDeliveryAddressLine(order);
+  if (addrLine) {
+    parts.push(`Delivery: ${addrLine}`);
+  } else if (order.note) {
     parts.push(`Note: ${order.note}`);
   }
   return parts.join('\n');
@@ -349,6 +368,14 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
 
       tx.set(counterRef, { value: nextNum, updatedAt: now }, { merge: true });
 
+      const formattedAddr = input.deliveryAddress
+        ? `${input.deliveryAddress.street}, ${input.deliveryAddress.city}, ${input.deliveryAddress.lga} LGA, ${input.deliveryAddress.state}${input.deliveryAddress.landmark ? ` (Landmark: ${input.deliveryAddress.landmark})` : ''}`
+        : '';
+      const combinedNote = [formattedAddr, input.note]
+        .filter(Boolean)
+        .join(' · ')
+        .slice(0, 500);
+
       const orderData: Omit<Order, 'id'> = {
         orderNo,
         reference,
@@ -360,6 +387,9 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
         customerName: input.customerName,
         customerEmail: input.customerEmail.toLowerCase(),
         customerPhone: cleanPhone,
+        ...(input.deliveryAddress
+          ? { deliveryAddress: input.deliveryAddress }
+          : {}),
         currency: settings.currency,
         subtotalCents: pricing.subtotalCents,
         discountCents: pricing.discountCents,
@@ -368,7 +398,7 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
           pricing.appliedPromotions.map((p) => p.title).join(' + ') || null,
         totalCents: pricing.finalTotalCents,
         items: orderItems,
-        note: input.note,
+        note: combinedNote,
         refunds: [],
         stockReserved: true,
         stockReleased: false,
@@ -824,6 +854,10 @@ publicRouter.get('/checkout/verify', verifyRateLimit, async (req: Request, res: 
         promotionTitle: order.promotionTitle,
         totalCents: order.totalCents,
         customerName: order.customerName,
+        ...(order.deliveryAddress
+          ? { deliveryAddress: order.deliveryAddress }
+          : {}),
+        ...(order.note ? { note: order.note } : {}),
         items: order.items.map((i) => ({
           name: i.name,
           ...(i.size ? { size: i.size } : {}),

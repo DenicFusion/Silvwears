@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  ArrowLeft,
   CreditCard,
   MessageSquare,
   RefreshCw,
@@ -18,6 +19,8 @@ import { getCategoryPattern } from '../shared/defaults';
 import { getProductSalePricing } from '../shared/promotions';
 import { sanitizeDigits, type Category } from '../shared/types';
 
+const HOME_PRODUCT_LIMIT = 8;
+
 export function StorefrontPage() {
   const { theme, setTheme } = useTheme();
   const location = useLocation();
@@ -34,6 +37,10 @@ export function StorefrontPage() {
     refreshStorefront,
     cartCount,
     setDrawerOpen,
+    wishlistCount,
+    setWishlistOpen,
+    isWishlisted,
+    toggleWishlist,
     getLineQty,
     getProductTotalQty,
     addToCart,
@@ -46,12 +53,12 @@ export function StorefrontPage() {
   const [selectedCat, setSelectedCat] = useState<'All' | Category>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortOrder, setSortOrder] = useState<'' | 'lo' | 'hi'>('');
+  const [collectionMode, setCollectionMode] = useState(false);
 
   // Dynamic live categories: only categories that have at least one published product
   const liveCategories = useMemo(() => {
     const productCatSet = new Set(products.map((p) => p.cat));
     const ordered = settings.categories.filter((c) => productCatSet.has(c));
-    // Include any legacy category appearing in products that isn't in settings.categories yet
     for (const cat of productCatSet) {
       if (cat && !ordered.includes(cat)) {
         ordered.push(cat);
@@ -71,6 +78,7 @@ export function StorefrontPage() {
   useEffect(() => {
     const paramCat = searchParams.get('cat');
     if (!paramCat) return;
+    setCollectionMode(true);
     if (paramCat.toLowerCase() === 'all') {
       setSelectedCat('All');
     } else {
@@ -82,6 +90,9 @@ export function StorefrontPage() {
   }, [searchParams, liveCategories]);
 
   useEffect(() => {
+    if (location.hash === '#top') {
+      setCollectionMode(false);
+    }
     if (location.hash) {
       const targetId = location.hash.replace(/^#/, '');
       const el = document.getElementById(targetId);
@@ -118,17 +129,40 @@ export function StorefrontPage() {
     return list;
   }, [products, promotions, selectedCat, searchQuery, sortOrder]);
 
-  const selectCategoryAndScroll = (destination: string) => {
-    const trimmed = String(destination || '').trim();
-    if (!trimmed || trimmed.toLowerCase() === 'all') {
-      setSelectedCat('All');
-    } else {
-      const match = liveCategories.find(
-        (c) => c.toLowerCase() === trimmed.toLowerCase()
-      );
-      setSelectedCat(match || 'All');
+  const displayedProducts = useMemo(() => {
+    if (collectionMode) return filteredProducts;
+    return filteredProducts.slice(0, HOME_PRODUCT_LIMIT);
+  }, [collectionMode, filteredProducts]);
+
+  const enterCollectionView = (destination?: string) => {
+    if (typeof destination === 'string') {
+      const trimmed = destination.trim();
+      if (!trimmed || trimmed.toLowerCase() === 'all') {
+        setSelectedCat('All');
+      } else {
+        const match = liveCategories.find(
+          (c) => c.toLowerCase() === trimmed.toLowerCase()
+        );
+        setSelectedCat(match || 'All');
+      }
     }
-    document.getElementById('shop')?.scrollIntoView({ behavior: 'smooth' });
+    setCollectionMode(true);
+    window.requestAnimationFrame(() => {
+      const target = document.getElementById('shop');
+      if (target) {
+        target.scrollIntoView({ behavior: 'smooth' });
+      } else {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    });
+  };
+
+  const resetHomeView = () => {
+    setCollectionMode(false);
+    setSelectedCat('All');
+    setSearchQuery('');
+    setSortOrder('');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleTilesKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -148,7 +182,7 @@ export function StorefrontPage() {
     <div id="top" className="min-h-screen">
       <PromoTopBar
         promotions={promotions}
-        onSelectDestination={selectCategoryAndScroll}
+        onSelectDestination={enterCollectionView}
         seasonalTheme={seasonalEnabled ? activeSeasonalTheme : 'off'}
         decorHeaderFooter={settings.seasonal.decorHeaderFooter}
       />
@@ -157,6 +191,9 @@ export function StorefrontPage() {
         storeName={settings.storeName}
         cartCount={cartCount}
         onOpenCart={() => setDrawerOpen(true)}
+        wishlistCount={wishlistCount}
+        onOpenWishlist={() => setWishlistOpen(true)}
+        onHomeReset={resetHomeView}
         theme={theme}
         onSelectTheme={setTheme}
         whatsappNumber={settings.whatsappNumber}
@@ -168,17 +205,19 @@ export function StorefrontPage() {
       />
 
       <main>
-        <HeroCarousel
-          slides={settings.slides}
-          promotions={promotions}
-          catImages={settings.catImages}
-          onSelectCategory={selectCategoryAndScroll}
-          seasonalTheme={seasonalEnabled ? activeSeasonalTheme : 'off'}
-          decorHeaderFooter={settings.seasonal.decorHeaderFooter}
-        />
+        {!collectionMode && (
+          <HeroCarousel
+            slides={settings.slides}
+            promotions={promotions}
+            catImages={settings.catImages}
+            onSelectCategory={enterCollectionView}
+            seasonalTheme={seasonalEnabled ? activeSeasonalTheme : 'off'}
+            decorHeaderFooter={settings.seasonal.decorHeaderFooter}
+          />
+        )}
 
         {/* Shop by category (horizontally scrollable row with peek, hides 0-count categories) */}
-        {liveCategories.length > 0 && (
+        {!collectionMode && liveCategories.length > 0 && (
           <section className="sw-wrap pt-[30px] pb-2">
             <div className="mb-3 flex flex-wrap items-end justify-between gap-3.5">
               <h2 className="font-display text-[clamp(28px,4.5vw,44px)] font-extrabold">
@@ -202,7 +241,7 @@ export function StorefrontPage() {
                   <button
                     key={cat}
                     type="button"
-                    onClick={() => selectCategoryAndScroll(cat)}
+                    onClick={() => enterCollectionView(cat)}
                     className="sw-tile"
                     style={{ background: getCategoryPattern(cat) }}
                   >
@@ -227,53 +266,70 @@ export function StorefrontPage() {
         )}
 
         {/* Product collection */}
-        <section className="sw-wrap pt-[30px] pb-2" id="shop">
+        <section
+          className={`sw-wrap ${collectionMode ? 'pt-6' : 'pt-[30px]'} pb-2`}
+          id="shop"
+        >
           <div className="mb-3.5 flex flex-wrap items-end justify-between gap-3.5">
-            <h2 className="font-display text-[clamp(30px,5vw,50px)] font-extrabold">
-              The collection
-            </h2>
-
-            <div className="flex flex-wrap items-center gap-2.5">
-              <div
-                className="flex flex-wrap gap-1.5"
-                role="group"
-                aria-label="Filter by category"
-              >
-                {(['All', ...liveCategories] as const).map((cat) => (
-                  <button
-                    key={cat}
-                    type="button"
-                    aria-pressed={selectedCat === cat}
-                    onClick={() => setSelectedCat(cat)}
-                    className="sw-chip"
-                  >
-                    {cat}
-                  </button>
-                ))}
-              </div>
-
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search items"
-                aria-label="Search items"
-                className="sw-input min-w-[140px] flex-1"
-              />
-
-              <select
-                value={sortOrder}
-                onChange={(e) =>
-                  setSortOrder(e.target.value as '' | 'lo' | 'hi')
-                }
-                aria-label="Sort products"
-                className="sw-input cursor-pointer"
-              >
-                <option value="">Featured</option>
-                <option value="lo">Price: low to high</option>
-                <option value="hi">Price: high to low</option>
-              </select>
+            <div className="flex flex-wrap items-center gap-3">
+              <h2 className="font-display text-[clamp(30px,5vw,50px)] font-extrabold">
+                The collection
+              </h2>
+              {collectionMode && (
+                <button
+                  type="button"
+                  onClick={resetHomeView}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--line)] bg-[var(--surface)] px-3.5 py-1.5 text-xs font-bold text-[var(--ink)] transition hover:border-[var(--ink)]"
+                >
+                  <ArrowLeft size={14} />
+                  <span>Home view</span>
+                </button>
+              )}
             </div>
+
+            {collectionMode && (
+              <div className="flex w-full flex-wrap items-center gap-2.5 lg:w-auto">
+                <div
+                  className="flex flex-wrap gap-1.5"
+                  role="group"
+                  aria-label="Filter by category"
+                >
+                  {(['All', ...liveCategories] as const).map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      aria-pressed={selectedCat === cat}
+                      onClick={() => setSelectedCat(cat)}
+                      className="sw-chip"
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search items"
+                  aria-label="Search items"
+                  className="sw-input min-w-[140px] flex-1"
+                />
+
+                <select
+                  value={sortOrder}
+                  onChange={(e) =>
+                    setSortOrder(e.target.value as '' | 'lo' | 'hi')
+                  }
+                  aria-label="Sort products"
+                  className="sw-input cursor-pointer"
+                >
+                  <option value="">Featured</option>
+                  <option value="lo">Price: low to high</option>
+                  <option value="hi">Price: high to low</option>
+                </select>
+              </div>
+            )}
           </div>
 
           {dbNotice && !error && (
@@ -328,26 +384,45 @@ export function StorefrontPage() {
                 </div>
               ))}
             </div>
-          ) : filteredProducts.length === 0 ? (
+          ) : displayedProducts.length === 0 ? (
             <div className="rounded-[26px] border border-[var(--line)] bg-[var(--surface)] p-8 text-[var(--muted)]">
               No items match your search.
             </div>
           ) : (
-            <div className="sw-grid">
-              {filteredProducts.map((p, i) => (
-                <ProductCard
-                  key={p.id}
-                  product={p}
-                  currency={settings.currency}
-                  promotions={promotions}
-                  featured={i % 5 === 2}
-                  oneSizeQty={getLineQty(p.id)}
-                  totalProductQty={getProductTotalQty(p.id)}
-                  onAddOneSize={(pid) => addToCart(pid)}
-                  onAdjustOneSize={adjustQty}
-                />
-              ))}
-            </div>
+            <>
+              <div className="sw-grid">
+                {displayedProducts.map((p, i) => (
+                  <ProductCard
+                    key={p.id}
+                    product={p}
+                    currency={settings.currency}
+                    storeName={settings.storeName}
+                    promotions={promotions}
+                    featured={i % 5 === 2}
+                    oneSizeQty={getLineQty(p.id)}
+                    totalProductQty={getProductTotalQty(p.id)}
+                    wishlisted={isWishlisted(p.id)}
+                    onToggleWishlist={toggleWishlist}
+                    onAddOneSize={(pid) => addToCart(pid)}
+                    onAdjustOneSize={adjustQty}
+                  />
+                ))}
+              </div>
+
+              {!collectionMode && products.length > 0 && (
+                <div className="mt-7 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => enterCollectionView('All')}
+                    className="sw-btn-primary px-8 py-3 text-[15px] transition hover:brightness-110"
+                  >
+                    {filteredProducts.length > HOME_PRODUCT_LIMIT
+                      ? `View more (${filteredProducts.length} items)`
+                      : 'View collection filters'}
+                  </button>
+                </div>
+              )}
+            </>
           )}
 
           {/* Perks cards */}

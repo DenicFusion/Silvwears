@@ -96,9 +96,9 @@ export default function App() {
           <Route element={<StoreShell />}>
             <Route path="/" element={<StorefrontPage />} />
             <Route path="/product/:id" element={<ProductPage />} />
+            <Route path="/checkout/success" element={<CheckoutSuccessPage />} />
+            <Route path="/checkout/failed" element={<CheckoutFailedPage />} />
           </Route>
-          <Route path="/checkout/success" element={<CheckoutSuccessPage />} />
-          <Route path="/checkout/failed" element={<CheckoutFailedPage />} />
           <Route path="/privacy" element={<PrivacyPage />} />
           <Route path="/terms" element={<TermsPage />} />
           <Route path="/refunds" element={<RefundsPage />} />

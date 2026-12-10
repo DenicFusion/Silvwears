@@ -9,6 +9,8 @@ import {
 } from 'react';
 import { LAST_SEASONAL_STORAGE_KEY } from '../components/BrandLoader';
 import { CartDrawer } from '../components/CartDrawer';
+import { FloatingActions } from '../components/FloatingActions';
+import { WishlistDrawer } from '../components/WishlistDrawer';
 import { SeasonalStage } from '../components/seasonal/SeasonalStage';
 import { fetchStorefront, type PublicProduct } from './api';
 import { DEFAULT_CATEGORIES, DEFAULT_SETTINGS } from '../shared/defaults';
@@ -46,6 +48,12 @@ interface StoreContextValue {
   addToCart: (productId: string, size?: string) => void;
   adjustQty: (cartKey: string, delta: number) => void;
   clearCart: () => void;
+  wishlistIds: string[];
+  wishlistCount: number;
+  wishlistOpen: boolean;
+  setWishlistOpen: (open: boolean) => void;
+  isWishlisted: (productId: string) => boolean;
+  toggleWishlist: (productId: string) => void;
   activeSeasonalTheme: SeasonalThemeId;
   seasonalEnabled: boolean;
   setSeasonalEnabled: (enabled: boolean) => void;
@@ -70,6 +78,26 @@ function readSavedCart(): Record<string, number> {
     return clean;
   } catch {
     return {};
+  }
+}
+
+const WISHLIST_STORAGE_KEY = 'sw-wishlist';
+
+function readSavedWishlist(): string[] {
+  try {
+    const saved = window.localStorage.getItem(WISHLIST_STORAGE_KEY);
+    if (!saved) return [];
+    const parsed = JSON.parse(saved) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return Array.from(
+      new Set(
+        parsed
+          .map((item) => (typeof item === 'string' ? item.trim() : ''))
+          .filter(Boolean)
+      )
+    );
+  } catch {
+    return [];
   }
 }
 
@@ -102,6 +130,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [dbNotice, setDbNotice] = useState<string | null>(null);
   const [cart, setCart] = useState<Record<string, number>>(readSavedCart);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [wishlistIds, setWishlistIds] = useState<string[]>(readSavedWishlist);
+  const [wishlistOpen, setWishlistOpen] = useState(false);
   const [seasonalEnabled, setSeasonalEnabledState] = useState<boolean>(readSeasonalEnabled);
   const [previewTheme, setPreviewTheme] = useState<ActiveSeasonalThemeId | null>(readPreviewTheme);
 
@@ -166,6 +196,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // ignore storage quota errors
     }
   }, [cart]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(WISHLIST_STORAGE_KEY, JSON.stringify(wishlistIds));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [wishlistIds]);
 
   const setSeasonalEnabled = useCallback((enabled: boolean) => {
     setSeasonalEnabledState(enabled);
@@ -289,6 +327,25 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const clearCart = useCallback(() => setCart({}), []);
 
+  const isWishlisted = useCallback(
+    (productId: string) => wishlistIds.includes(productId),
+    [wishlistIds]
+  );
+
+  const toggleWishlist = useCallback((productId: string) => {
+    setWishlistIds((prev) =>
+      prev.includes(productId)
+        ? prev.filter((id) => id !== productId)
+        : [productId, ...prev]
+    );
+  }, []);
+
+  const wishlistCount = useMemo(() => {
+    if (products.length === 0) return wishlistIds.length;
+    const validIds = new Set(products.map((p) => p.id));
+    return wishlistIds.filter((id) => validIds.has(id)).length;
+  }, [wishlistIds, products]);
+
   const value = useMemo<StoreContextValue>(
     () => ({
       settings,
@@ -307,6 +364,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       addToCart,
       adjustQty,
       clearCart,
+      wishlistIds,
+      wishlistCount,
+      wishlistOpen,
+      setWishlistOpen,
+      isWishlisted,
+      toggleWishlist,
       activeSeasonalTheme,
       seasonalEnabled,
       setSeasonalEnabled,
@@ -329,6 +392,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       addToCart,
       adjustQty,
       clearCart,
+      wishlistIds,
+      wishlistCount,
+      wishlistOpen,
+      isWishlisted,
+      toggleWishlist,
       activeSeasonalTheme,
       seasonalEnabled,
       setSeasonalEnabled,
@@ -363,6 +431,24 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           onAdjustQty={adjustQty}
           onClearCart={clearCart}
           onRefreshStorefront={refreshStorefront}
+        />
+        <WishlistDrawer
+          open={wishlistOpen}
+          onClose={() => setWishlistOpen(false)}
+          wishlistIds={wishlistIds}
+          products={products}
+          promotions={promotions}
+          currency={settings.currency}
+          cartCount={cartCount}
+          getProductTotalQty={getProductTotalQty}
+          onToggleWishlist={toggleWishlist}
+          onAddToCart={(pid) => addToCart(pid)}
+          onOpenCart={() => setDrawerOpen(true)}
+        />
+        <FloatingActions
+          storeName={settings.storeName}
+          whatsappNumber={settings.whatsappNumber}
+          whatsappEnabled={settings.whatsappEnabled}
         />
         <SeasonalStage
           activeTheme={activeSeasonalTheme}

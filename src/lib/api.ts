@@ -3,6 +3,7 @@ import type {
   AdminPaymentSecretSummary,
   BannerSlide,
   Category,
+  DeliveryAddress,
   Expense,
   Order,
   OrderStatus,
@@ -80,6 +81,8 @@ export interface CheckoutVerifyResponse {
     promotionTitle?: string | null;
     totalCents: number;
     customerName: string;
+    deliveryAddress?: DeliveryAddress;
+    note?: string;
     items: Array<{ name: string; size?: string; qty: number; priceCents: number }>;
     createdAt: number;
   };
@@ -164,6 +167,7 @@ export async function createCheckoutOrder(payload: {
   customerName: string;
   customerEmail: string;
   customerPhone: string;
+  deliveryAddress?: DeliveryAddress;
   note?: string;
   items: Array<{ productId: string; size?: string; qty: number }>;
 }): Promise<CreateOrderResponse> {

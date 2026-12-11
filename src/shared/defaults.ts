@@ -1,17 +1,19 @@
-import type {
-  ActiveSeasonalThemeId,
-  BannerSlide,
-  Category,
-  CurrencyCode,
-  ExpenseCategory,
-  ItemRequestSettings,
-  OrderStatus,
-  Product,
-  SeasonalSchedule,
-  SeasonalSettings,
-  SocialLinks,
-  StorePublicSettings,
-  WelcomeModalSettings,
+import {
+  getImageUrl,
+  type ActiveSeasonalThemeId,
+  type BannerSlide,
+  type Category,
+  type CurrencyCode,
+  type ExpenseCategory,
+  type ItemRequestSettings,
+  type OrderStatus,
+  type Product,
+  type SeasonalSchedule,
+  type SeasonalSettings,
+  type SizeType,
+  type SocialLinks,
+  type StorePublicSettings,
+  type WelcomeModalSettings,
 } from './types.js';
 
 export const DEFAULT_CATEGORIES: Category[] = ['Women', 'Men', 'Kids', 'Accessories'];
@@ -20,10 +22,188 @@ export const DEFAULT_CATEGORIES: Category[] = ['Women', 'Men', 'Kids', 'Accessor
 export const CATEGORIES: Category[] = DEFAULT_CATEGORIES;
 
 export const SIZE_TYPE_DEFAULTS = {
-  clothing: ['XS', 'S', 'M', 'L', 'XL'],
-  shoes: ['36', '37', '38', '39', '40', '41', '42', '43', '44', '45'],
+  clothing: ['S', 'M', 'L', 'XL', 'XXL'],
+  shoes: ['38', '39', '40', '41', '42', '43', '44', '45', '46'],
   none: [] as string[],
 };
+
+const US_TO_NG_SHOE: Record<string, string> = {
+  '5': '38',
+  '5.5': '38',
+  '6': '39',
+  '6.5': '39',
+  '7': '40',
+  '7.5': '40',
+  '8': '41',
+  '8.5': '42',
+  '9': '42',
+  '9.5': '43',
+  '10': '43',
+  '10.5': '44',
+  '11': '44',
+  '11.5': '45',
+  '12': '45',
+  '12.5': '46',
+  '13': '46',
+  '13.5': '47',
+  '14': '47',
+};
+
+const UK_TO_NG_SHOE: Record<string, string> = {
+  '5': '38',
+  '5.5': '39',
+  '6': '40',
+  '6.5': '40',
+  '7': '41',
+  '7.5': '42',
+  '8': '42',
+  '8.5': '43',
+  '9': '43',
+  '9.5': '44',
+  '10': '44',
+  '10.5': '45',
+  '11': '45',
+  '11.5': '46',
+  '12': '46',
+  '13': '47',
+};
+
+const US_DRESS_TO_LETTER: Record<string, string> = {
+  '0': 'XS',
+  '2': 'XS',
+  '4': 'S',
+  '6': 'S',
+  '8': 'M',
+  '10': 'M',
+  '12': 'L',
+  '14': 'XL',
+  '16': 'XXL',
+  '18': 'XXXL',
+};
+
+function convertSingleToNigerianSize(raw: string, sizeType?: SizeType): string {
+  const s = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+
+  const usMatch = s.match(/^(?:US|U\.S\.?)\s+(.+)$/i);
+  if (usMatch) {
+    const val = usMatch[1].trim();
+    if (sizeType === 'shoes' || US_TO_NG_SHOE[val]) {
+      if (US_TO_NG_SHOE[val]) return US_TO_NG_SHOE[val];
+    }
+    if (sizeType === 'clothing' && US_DRESS_TO_LETTER[val]) {
+      return US_DRESS_TO_LETTER[val];
+    }
+    return val.toUpperCase();
+  }
+
+  const ukMatch = s.match(/^(?:UK|U\.K\.?)\s+(.+)$/i);
+  if (ukMatch) {
+    const val = ukMatch[1].trim();
+    if ((sizeType === 'shoes' || UK_TO_NG_SHOE[val]) && UK_TO_NG_SHOE[val]) {
+      return UK_TO_NG_SHOE[val];
+    }
+    return val.toUpperCase();
+  }
+
+  const euMatch = s.match(/^(?:EU|EUR|NG)\s+(\d{2}(?:\.\d)?)$/i);
+  if (euMatch) {
+    return euMatch[1].replace(/\.0$/, '');
+  }
+
+  return s;
+}
+
+export function normalizeNigerianSizes(
+  rawSizes: unknown,
+  sizeType?: SizeType
+): { sizes: string[]; changed: boolean } {
+  if (sizeType === 'none') {
+    const hadItems = Array.isArray(rawSizes) && rawSizes.length > 0;
+    return { sizes: [], changed: hadItems };
+  }
+  if (!Array.isArray(rawSizes)) {
+    return { sizes: [], changed: false };
+  }
+
+  const seen = new Set<string>();
+  const out: string[] = [];
+  let changed = false;
+
+  for (const item of rawSizes) {
+    const orig = String(item || '').trim();
+    if (!orig) {
+      changed = true;
+      continue;
+    }
+    const mapped = convertSingleToNigerianSize(orig, sizeType);
+    if (!mapped) {
+      changed = true;
+      continue;
+    }
+    if (mapped !== orig) {
+      changed = true;
+    }
+    const key = mapped.toLowerCase();
+    if (seen.has(key)) {
+      changed = true;
+      continue;
+    }
+    seen.add(key);
+    out.push(mapped);
+  }
+
+  return { sizes: out, changed };
+}
+
+export function fillMissingCategoryImages(
+  products: Array<Pick<Product, 'cat' | 'images' | 'status'>>,
+  categories: string[],
+  existingCatImages: Record<string, string> | undefined
+): { catImages: Record<string, string>; changed: boolean } {
+  const nextCatImages: Record<string, string> = { ...(existingCatImages || {}) };
+  let changed = false;
+
+  const allCats = new Set<string>(categories.filter(Boolean));
+  for (const p of products) {
+    if (p.cat) allCats.add(p.cat);
+  }
+
+  for (const cat of allCats) {
+    const currentKey = Object.keys(nextCatImages).find(
+      (k) => k.toLowerCase() === cat.toLowerCase()
+    );
+    const existingUrl = currentKey ? nextCatImages[currentKey]?.trim() : '';
+    if (existingUrl) {
+      if (currentKey && currentKey !== cat && !nextCatImages[cat]) {
+        nextCatImages[cat] = existingUrl;
+        changed = true;
+      }
+      continue;
+    }
+
+    const publishedMatch = products.find(
+      (p) =>
+        p.status !== 'draft' &&
+        p.cat.toLowerCase() === cat.toLowerCase() &&
+        Boolean(getImageUrl(p.images?.[0]))
+    );
+    const anyMatch =
+      publishedMatch ||
+      products.find(
+        (p) =>
+          p.cat.toLowerCase() === cat.toLowerCase() &&
+          Boolean(getImageUrl(p.images?.[0]))
+      );
+    const imgUrl = anyMatch ? getImageUrl(anyMatch.images?.[0]) : '';
+    if (imgUrl) {
+      nextCatImages[cat] = imgUrl;
+      changed = true;
+    }
+  }
+
+  return { catImages: nextCatImages, changed };
+}
 
 export function slugifyProductName(input: string): string {
   return String(input || '')
@@ -48,7 +228,7 @@ export function getProductSizes(product: {
     return [];
   }
   if (Array.isArray(product.sizes)) {
-    return product.sizes.map((s) => s.trim()).filter(Boolean);
+    return normalizeNigerianSizes(product.sizes, product.sizeType).sizes;
   }
   if (product.sizeType === 'shoes') {
     return SIZE_TYPE_DEFAULTS.shoes;

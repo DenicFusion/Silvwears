@@ -9,7 +9,7 @@ import { StoreFooter } from '../components/StoreFooter';
 import { StoreHeader } from '../components/StoreHeader';
 import { useStore } from '../lib/StoreContext';
 import { useTheme } from '../lib/useTheme';
-import { DEFAULT_ITEM_REQUEST, getCategoryPattern } from '../shared/defaults';
+import { DEFAULT_ITEM_REQUEST, fillMissingCategoryImages, getCategoryPattern } from '../shared/defaults';
 import { getProductSalePricing } from '../shared/promotions';
 import { sanitizeDigits, type Category } from '../shared/types';
 
@@ -60,6 +60,11 @@ export function StorefrontPage() {
     }
     return ordered;
   }, [settings.categories, products]);
+
+  const effectiveCatImages = useMemo(
+    () => fillMissingCategoryImages(products, liveCategories, settings.catImages).catImages,
+    [products, liveCategories, settings.catImages]
+  );
 
   // Reset selectedCat if the selected category disappears
   useEffect(() => {
@@ -212,7 +217,7 @@ export function StorefrontPage() {
           <HeroCarousel
             slides={settings.slides}
             promotions={promotions}
-            catImages={settings.catImages}
+            catImages={effectiveCatImages}
             onSelectCategory={enterCollectionView}
             seasonalTheme={seasonalEnabled ? activeSeasonalTheme : 'off'}
             decorHeaderFooter={settings.seasonal.decorHeaderFooter}
@@ -239,7 +244,7 @@ export function StorefrontPage() {
               {liveCategories.map((cat) => {
                 const count = products.filter((p) => p.cat === cat).length;
                 if (count <= 0) return null;
-                const catImg = settings.catImages[cat];
+                const catImg = effectiveCatImages[cat];
                 return (
                   <button
                     key={cat}

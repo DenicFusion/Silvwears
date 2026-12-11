@@ -38,6 +38,7 @@ import {
   listProducts,
   recordActivity,
   releaseExpiredOrders,
+  syncCatalogCategoriesAndSizes,
 } from '../storeService.js';
 
 export const publicRouter = Router();
@@ -171,11 +172,16 @@ function getRequestOrigin(req: Request): string {
 publicRouter.get('/storefront', async (_req: Request, res: Response) => {
   try {
     await releaseExpiredOrders().catch(() => {});
-    const [settings, products, promotions] = await Promise.all([
+    const [rawSettings, rawProducts, promotions] = await Promise.all([
       getPublicSettings(),
       listProducts(),
       listActivePromotions(),
     ]);
+
+    const { settings, products } = await syncCatalogCategoriesAndSizes(
+      rawProducts,
+      rawSettings
+    );
 
     const publicProducts = products
       .filter((p) => p.status !== 'draft')

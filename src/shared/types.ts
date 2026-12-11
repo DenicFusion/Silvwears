@@ -40,6 +40,7 @@ export interface ProductColor {
   imageUrl?: string;
   source?: 'uploaded' | 'web';
   sourcePageUrl?: string;
+  watermarkStatus?: 'clean' | 'minor' | 'cleaned';
 }
 
 export function normalizeHexColor(input: string | null | undefined): string {

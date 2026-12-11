@@ -9,6 +9,7 @@ import {
   Palette,
   Plus,
   Sparkles,
+  Wand2,
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -21,6 +22,7 @@ import {
   adminDeleteProduct,
   adminDismissProductColors,
   adminFetchImageData,
+  adminRemoveWatermark,
   adminScanStoreColors,
   adminSynthesizeProduct,
   adminUpdateProduct,
@@ -34,6 +36,7 @@ import {
   DEFAULT_AI_TONE,
   DEFAULT_CATEGORIES,
   getProductSizes,
+  normalizeNigerianSizes,
   SIZE_TYPE_DEFAULTS,
   slugifyProductName,
 } from '../../shared/defaults';
@@ -220,6 +223,7 @@ export function AdminProductsTab({
   const [synthesizing, setSynthesizing] = useState(false);
   const [detectingColors, setDetectingColors] = useState(false);
   const [searchingWebColors, setSearchingWebColors] = useState(false);
+  const [cleaningKey, setCleaningKey] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   // Store-wide AI color scan & admin review state
@@ -507,11 +511,15 @@ export function AdminProductsTab({
           result.size_type === 'none'
             ? result.size_type
             : prev.sizeType;
+        const synthSizes =
+          Array.isArray(result.sizes) && result.sizes.length > 0
+            ? normalizeNigerianSizes(result.sizes, nextSizeType).sizes
+            : SIZE_TYPE_DEFAULTS[nextSizeType];
         const nextSizes =
           nextSizeType === 'none'
             ? ''
-            : Array.isArray(result.sizes) && result.sizes.length > 0
-              ? result.sizes.join(', ')
+            : synthSizes.length > 0
+              ? synthSizes.join(', ')
               : SIZE_TYPE_DEFAULTS[nextSizeType].join(', ');
 
         const markupNum =
@@ -584,7 +592,18 @@ export function AdminProductsTab({
       if (!cleanName) continue;
       let rawUrl = c.imageUrl?.trim() || '';
 
-      if (
+      if (rawUrl && rawUrl.startsWith('data:image/') && canCloudinary) {
+        try {
+          const hosted = await uploadRemoteDataUrlToCloudinary(
+            rawUrl,
+            `${productName || 'product'}-${cleanName}`
+          );
+          uploadedCache.set(rawUrl, hosted);
+          rawUrl = hosted.url;
+        } catch {
+          // ignore if upload fails
+        }
+      } else if (
         rawUrl &&
         rawUrl.startsWith('https://') &&
         !rawUrl.startsWith('https://res.cloudinary.com/')
@@ -684,7 +703,7 @@ export function AdminProductsTab({
       });
       if (!colors || colors.length === 0) {
         notify(
-          'No clean, watermark-free colorway photos were found online for this item.',
+          'No matching colorway photos were found online for this item.',
           'info'
         );
         return;
@@ -703,7 +722,7 @@ export function AdminProductsTab({
         return { ...prev, aiDetectedColors: merged };
       });
       notify(
-        `Found ${colors.length} clean web colorway photo(s) without watermarks for review.`,
+        `Found ${colors.length} web colorway photo(s) for review.`,
         'ok'
       );
     } catch (err) {
@@ -713,6 +732,92 @@ export function AdminProductsTab({
       );
     } finally {
       setSearchingWebColors(false);
+    }
+  };
+
+  const cleanColorPhotoWithAi = async (
+    rawUrl: string,
+    label: string
+  ): Promise<string> => {
+    const res = rawUrl.startsWith('data:image/')
+      ? await adminRemoveWatermark({ image: rawUrl })
+      : await adminRemoveWatermark({ imageUrl: rawUrl });
+
+    if (isCloudinaryConfigured()) {
+      try {
+        const hosted = await uploadRemoteDataUrlToCloudinary(
+          res.dataUrl,
+          `${label}-cleaned`
+        );
+        return hosted.url;
+      } catch {
+        return res.dataUrl;
+      }
+    }
+    return res.dataUrl;
+  };
+
+  const handleCleanDraftWatermark = async (idx: number) => {
+    if (!draft?.aiDetectedColors?.[idx]?.imageUrl) return;
+    const target = draft.aiDetectedColors[idx];
+    const key = `draft-${idx}`;
+    setCleaningKey(key);
+    try {
+      const cleanedUrl = await cleanColorPhotoWithAi(
+        target.imageUrl!,
+        `${draft.name || 'product'}-${target.name}`
+      );
+      setDraft((prev) => {
+        if (!prev?.aiDetectedColors) return prev;
+        const nextList = prev.aiDetectedColors.map((c, i) =>
+          i === idx
+            ? { ...c, imageUrl: cleanedUrl, watermarkStatus: 'cleaned' as const }
+            : c
+        );
+        return { ...prev, aiDetectedColors: nextList };
+      });
+      notify(`Watermark cleaned for "${target.name}". Review and tap + Use.`, 'ok');
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : 'Could not clean watermark.',
+        'err'
+      );
+    } finally {
+      setCleaningKey(null);
+    }
+  };
+
+  const handleCleanReviewWatermark = async (productId: string, colorIdx: number) => {
+    const prod = products.find((p) => p.id === productId);
+    const curr = reviewEdits[productId] || {
+      colors: prod?.pendingColors || [],
+      images: prod?.images || [],
+    };
+    const target = curr.colors[colorIdx];
+    if (!target?.imageUrl) return;
+    const key = `review-${productId}-${colorIdx}`;
+    setCleaningKey(key);
+    try {
+      const cleanedUrl = await cleanColorPhotoWithAi(
+        target.imageUrl,
+        `${prod?.name || 'product'}-${target.name}`
+      );
+      updateReviewColors(productId, (latest) => ({
+        ...latest,
+        colors: latest.colors.map((c, i) =>
+          i === colorIdx
+            ? { ...c, imageUrl: cleanedUrl, watermarkStatus: 'cleaned' as const }
+            : c
+        ),
+      }));
+      notify(`Watermark cleaned for "${target.name}". Review and approve.`, 'ok');
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : 'Could not clean watermark.',
+        'err'
+      );
+    } finally {
+      setCleaningKey(null);
     }
   };
 
@@ -830,7 +935,12 @@ export function AdminProductsTab({
 
     const cleanSlug = slugifyProductName(draft.slug || cleanName);
     const parsedSizes =
-      draft.sizeType === 'none' ? [] : parseSizesInput(draft.sizesText);
+      draft.sizeType === 'none'
+        ? []
+        : normalizeNigerianSizes(
+            parseSizesInput(draft.sizesText),
+            draft.sizeType
+          ).sizes;
     const cleanColors = dedupeProductColors(draft.colors);
 
     const payload = {
@@ -1124,6 +1234,7 @@ export function AdminProductsTab({
       synthesizing ||
       detectingColors ||
       searchingWebColors ||
+      cleaningKey !== null ||
       uploading;
     const wordCount = countWords(draft.description);
     const priceCents = majorToCents(Number(draft.price));
@@ -1533,48 +1644,80 @@ export function AdminProductsTab({
               </div>
 
               <div className="mt-2.5 flex flex-wrap gap-2">
-                {draft.aiDetectedColors.map((ac, aIdx) => (
-                  <div
-                    key={`${ac.name}-${aIdx}`}
-                    className="flex max-w-full flex-wrap items-center gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-2 py-1.5 text-xs"
-                  >
-                    <span
-                      className="h-4 w-4 shrink-0 rounded-full border border-black/20"
-                      style={{ backgroundColor: normalizeHexColor(ac.hex) }}
-                    />
-                    {ac.imageUrl && (
-                      <img
-                        src={ac.imageUrl}
-                        alt={ac.name}
-                        referrerPolicy="no-referrer"
-                        className="h-8 w-8 shrink-0 rounded object-cover"
-                      />
-                    )}
-                    <div className="min-w-0">
-                      <div className="font-semibold">{ac.name}</div>
-                      {ac.source === 'web' && (
-                        <div className="text-[10px] text-[var(--muted)]">
-                          Web · No watermark
-                        </div>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() =>
-                        handleApplyDetectedToDraft(
-                          [ac],
-                          (draft.aiDetectedColors || []).filter(
-                            (_, i) => i !== aIdx
-                          )
-                        )
-                      }
-                      className="font-semibold text-[var(--accent)] hover:underline"
+                {draft.aiDetectedColors.map((ac, aIdx) => {
+                  const cleaningThis = cleaningKey === `draft-${aIdx}`;
+                  const wmLabel =
+                    ac.watermarkStatus === 'cleaned'
+                      ? 'Web · Watermark cleaned'
+                      : ac.watermarkStatus === 'minor'
+                        ? 'Web · Light watermark'
+                        : 'Web · Clean';
+                  return (
+                    <div
+                      key={`${ac.name}-${aIdx}`}
+                      className="flex max-w-full flex-wrap items-center gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-2.5 py-1.5 text-xs"
                     >
-                      + Use
-                    </button>
-                  </div>
-                ))}
+                      <span
+                        className="h-4 w-4 shrink-0 rounded-full border border-black/20"
+                        style={{ backgroundColor: normalizeHexColor(ac.hex) }}
+                      />
+                      {ac.imageUrl && (
+                        <img
+                          src={ac.imageUrl}
+                          alt={ac.name}
+                          referrerPolicy="no-referrer"
+                          className="h-10 w-10 shrink-0 rounded object-cover"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <div className="font-semibold">{ac.name}</div>
+                        {ac.source === 'web' && (
+                          <div
+                            className={`text-[10px] font-medium ${
+                              ac.watermarkStatus === 'minor'
+                                ? 'text-[#B88B14]'
+                                : ac.watermarkStatus === 'cleaned'
+                                  ? 'text-[#2E9E6B]'
+                                  : 'text-[var(--muted)]'
+                            }`}
+                          >
+                            {wmLabel}
+                          </div>
+                        )}
+                      </div>
+                      {ac.imageUrl && ac.source === 'web' && ac.watermarkStatus !== 'cleaned' && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleCleanDraftWatermark(aIdx)}
+                          className="inline-flex items-center gap-1 rounded border border-[var(--line)] bg-[var(--bg)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ink)] hover:border-[var(--accent)]"
+                        >
+                          {cleaningThis ? (
+                            <Loader2 size={10} className="animate-spin" />
+                          ) : (
+                            <Wand2 size={10} />
+                          )}
+                          <span>{cleaningThis ? 'Cleaning…' : 'Remove watermark'}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          handleApplyDetectedToDraft(
+                            [ac],
+                            (draft.aiDetectedColors || []).filter(
+                              (_, i) => i !== aIdx
+                            )
+                          )
+                        }
+                        className="font-semibold text-[var(--accent)] hover:underline"
+                      >
+                        + Use
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1847,15 +1990,15 @@ export function AdminProductsTab({
               className="h-4 w-4 shrink-0 accent-[var(--accent)]"
             />
             <span>
-              Search web for extra colorways &amp; clean unwatermarked product photos
+              Search web for extra colorways &amp; product photos
             </span>
           </label>
 
           {pendingQueue.length === 0 ? (
             <p className="m-0 text-xs text-[var(--muted)]">
               Run <b>Scan missing colors</b> to inspect product photos across the
-              store with AI, search online for clean unwatermarked colorway photos,
-              and stage them here for your approval.
+              store with AI, search online for colorway photos, and stage them
+              here for your approval.
             </p>
           ) : (
             <div className="mt-1 min-w-0 space-y-3">
@@ -2016,10 +2159,43 @@ export function AdminProductsTab({
 
                             {isWeb && c.imageUrl && (
                               <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--muted)]">
-                                <span className="inline-flex items-center gap-1 rounded bg-[var(--accent)]/12 px-1.5 py-0.5 font-semibold text-[var(--accent)]">
+                                <span
+                                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-semibold ${
+                                    c.watermarkStatus === 'minor'
+                                      ? 'bg-[#E0B84A]/20 text-[#9A7409]'
+                                      : c.watermarkStatus === 'cleaned'
+                                        ? 'bg-[#2E9E6B]/15 text-[#2E9E6B]'
+                                        : 'bg-[var(--accent)]/12 text-[var(--accent)]'
+                                  }`}
+                                >
                                   <Globe size={10} />
-                                  <span>Web photo · No watermark</span>
+                                  <span>
+                                    {c.watermarkStatus === 'cleaned'
+                                      ? 'Web photo · Watermark cleaned'
+                                      : c.watermarkStatus === 'minor'
+                                        ? 'Web photo · Light watermark (review)'
+                                        : 'Web photo · Clean'}
+                                  </span>
                                 </span>
+                                {c.watermarkStatus !== 'cleaned' && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy || cleaningKey !== null}
+                                    onClick={() => handleCleanReviewWatermark(p.id, cIdx)}
+                                    className="inline-flex items-center gap-1 rounded border border-[var(--line)] bg-[var(--bg)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ink)] hover:border-[var(--accent)]"
+                                  >
+                                    {cleaningKey === `review-${p.id}-${cIdx}` ? (
+                                      <Loader2 size={10} className="animate-spin" />
+                                    ) : (
+                                      <Wand2 size={10} />
+                                    )}
+                                    <span>
+                                      {cleaningKey === `review-${p.id}-${cIdx}`
+                                        ? 'Cleaning…'
+                                        : 'Remove watermark (AI)'}
+                                    </span>
+                                  </button>
+                                )}
                                 <span>Added to gallery on approve</span>
                               </div>
                             )}

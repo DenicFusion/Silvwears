@@ -11,6 +11,7 @@ import {
   DEFAULT_MAP_URL,
   DEFAULT_STORE_ADDRESS,
   EXPENSE_CATEGORIES,
+  normalizeNigerianSizes,
   ORDER_STATUSES,
   slugifyProductName,
   SUPPORTED_CURRENCIES,
@@ -38,6 +39,7 @@ import { adminDb } from '../firebaseAdmin.js';
 import {
   analyzeProductColorsFromImages,
   findWebColorImagesForProduct,
+  removeWatermarkWithAi,
   synthesizeProductFromImage,
   type GeminiImagePart,
 } from '../gemini.js';
@@ -49,6 +51,7 @@ import {
   type AdminRequest,
 } from '../middleware.js';
 import {
+  autoAssignCategoryImage,
   getDecryptedKorapaySecret,
   getPublicSettings,
   getSecretSummary,
@@ -64,6 +67,7 @@ import {
   recordActivity,
   releaseExpiredOrders,
   saveKorapaySecretKey,
+  syncCatalogCategoriesAndSizes,
 } from '../storeService.js';
 
 export const adminRouter = Router();
@@ -104,9 +108,9 @@ adminRouter.get('/bootstrap', async (req: AdminRequest, res: Response) => {
     await releaseExpiredOrders().catch(() => {});
     const webhookUrl = `${getSiteUrl(getRequestOrigin(req))}/api/webhooks/korapay`;
     const [
-      settings,
+      rawSettings,
       secretSummary,
-      products,
+      rawProducts,
       orders,
       expenses,
       logs,
@@ -122,6 +126,11 @@ adminRouter.get('/bootstrap', async (req: AdminRequest, res: Response) => {
       listPromotions(),
       listItemRequests(200),
     ]);
+
+    const { settings, products } = await syncCatalogCategoriesAndSizes(
+      rawProducts,
+      rawSettings
+    );
 
     res.json({
       adminEmail: req.adminEmail,
@@ -167,6 +176,7 @@ const productColorSchema = z.object({
   imageUrl: httpUrlSchema.optional().or(z.literal('')),
   source: z.enum(['uploaded', 'web']).optional(),
   sourcePageUrl: httpUrlSchema.optional().or(z.literal('')),
+  watermarkStatus: z.enum(['clean', 'minor', 'cleaned']).optional(),
 });
 
 function sanitizeProductColors(
@@ -177,6 +187,7 @@ function sanitizeProductColors(
         imageUrl?: string;
         source?: 'uploaded' | 'web';
         sourcePageUrl?: string;
+        watermarkStatus?: 'clean' | 'minor' | 'cleaned';
       }>
     | null
     | undefined,
@@ -206,6 +217,9 @@ function sanitizeProductColors(
       ...(cleanImg ? { imageUrl: cleanImg } : {}),
       ...(options?.preserveSource && item.source ? { source: item.source } : {}),
       ...(cleanSourcePage ? { sourcePageUrl: cleanSourcePage } : {}),
+      ...(options?.preserveSource && item.watermarkStatus
+        ? { watermarkStatus: item.watermarkStatus }
+        : {}),
     });
     if (out.length >= 20) break;
   }
@@ -264,10 +278,12 @@ adminRouter.post('/products', async (req: AdminRequest, res: Response) => {
       getPublicSettings(),
     ]);
     const minSort = existing.reduce((m, p) => Math.min(m, p.sortOrder ?? 0), 0);
+    const normalizedSizes = normalizeNigerianSizes(
+      parsed.data.sizes,
+      parsed.data.sizeType
+    ).sizes;
     const cleanSizes =
-      Array.isArray(parsed.data.sizes) && parsed.data.sizes.length > 0
-        ? Array.from(new Set(parsed.data.sizes))
-        : undefined;
+      normalizedSizes.length > 0 ? normalizedSizes : undefined;
     const slug = buildUniqueSlug(parsed.data.slug, parsed.data.name, existing, id);
     const cleanCat = sanitizeCategoryName(parsed.data.cat);
 
@@ -276,17 +292,20 @@ adminRouter.post('/products', async (req: AdminRequest, res: Response) => {
       (c) => c.toLowerCase() === cleanCat.toLowerCase()
     );
     const finalCat = matchedCat || cleanCat;
+    let currentSettings = settings;
     if (!matchedCat && finalCat) {
+      const nextCategories = [...settings.categories, finalCat];
       await adminDb
         .collection('settings')
         .doc('public')
         .set(
           {
-            categories: [...settings.categories, finalCat],
+            categories: nextCategories,
             updatedAt: now,
           },
           { merge: true }
         );
+      currentSettings = { ...settings, categories: nextCategories };
     }
 
     const cleanColors = sanitizeProductColors(parsed.data.colors);
@@ -317,6 +336,9 @@ adminRouter.post('/products', async (req: AdminRequest, res: Response) => {
     };
 
     await adminDb.collection('products').doc(id).set(product);
+    await autoAssignCategoryImage(finalCat, product.images, currentSettings).catch(
+      () => {}
+    );
     await recordActivity(
       req.adminEmail!,
       'product.created',
@@ -418,8 +440,12 @@ adminRouter.put('/products/:id', async (req: AdminRequest, res: Response) => {
     }
 
     if (incomingSizes !== undefined) {
-      if (Array.isArray(incomingSizes) && incomingSizes.length > 0) {
-        updated.sizes = Array.from(new Set(incomingSizes));
+      const normalized = normalizeNigerianSizes(
+        incomingSizes,
+        parsed.data.sizeType ?? prev.sizeType
+      ).sizes;
+      if (normalized.length > 0) {
+        updated.sizes = normalized;
       } else {
         delete updated.sizes;
       }
@@ -444,6 +470,7 @@ adminRouter.put('/products/:id', async (req: AdminRequest, res: Response) => {
     }
 
     await docRef.set(updated);
+    await autoAssignCategoryImage(finalCat, updated.images).catch(() => {});
     await recordActivity(
       req.adminEmail!,
       'product.updated',
@@ -1793,6 +1820,7 @@ function mergeColorCandidates(
     hex: string;
     imageUrl: string;
     sourcePageUrl?: string;
+    watermarkStatus?: 'clean' | 'minor' | 'cleaned';
   }>
 ): ProductColor[] {
   const byKey = new Map<string, ProductColor>();
@@ -1830,6 +1858,7 @@ function mergeColorCandidates(
         imageUrl: w.imageUrl,
         source: 'web',
         ...(w.sourcePageUrl ? { sourcePageUrl: w.sourcePageUrl } : {}),
+        ...(w.watermarkStatus ? { watermarkStatus: w.watermarkStatus } : {}),
       });
     } else if (!prev.imageUrl && w.imageUrl) {
       byKey.set(key, {
@@ -1837,6 +1866,7 @@ function mergeColorCandidates(
         imageUrl: w.imageUrl,
         source: 'web',
         ...(w.sourcePageUrl ? { sourcePageUrl: w.sourcePageUrl } : {}),
+        ...(w.watermarkStatus ? { watermarkStatus: w.watermarkStatus } : {}),
       });
     }
   }
@@ -2176,6 +2206,49 @@ adminRouter.post('/fetch-image-data', async (req: AdminRequest, res: Response) =
     res.status(502).json({ error: 'Could not fetch remote image.' });
   }
 });
+
+const removeWatermarkSchema = z.object({
+  image: z.string().max(6_500_000).optional(),
+  imageUrl: z.string().trim().max(1500).optional(),
+  mime: z.enum(['image/jpeg', 'image/png', 'image/webp']).optional().default('image/jpeg'),
+});
+
+adminRouter.post(
+  '/remove-watermark',
+  synthesizeRateLimit,
+  async (req: AdminRequest, res: Response) => {
+    const parsed = removeWatermarkSchema.safeParse(req.body);
+    if (!parsed.success || (!parsed.data.image && !parsed.data.imageUrl)) {
+      res.status(400).json({ error: 'Provide a photo URL or image data to clean.' });
+      return;
+    }
+
+    try {
+      const resolved = await resolveImageForGemini(parsed.data);
+      if (!resolved) {
+        res.status(400).json({ error: 'Could not read image for watermark cleanup.' });
+        return;
+      }
+
+      const cleaned = await removeWatermarkWithAi({
+        imageBase64: resolved.imageBase64,
+        mimeType: resolved.mimeType,
+      });
+
+      res.json({
+        dataUrl: `data:${cleaned.mimeType};base64,${cleaned.imageBase64}`,
+        mimeType: cleaned.mimeType,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('paid GEMINI_API_KEY')) {
+        res.status(402).json({ error: msg });
+        return;
+      }
+      sendGeminiError(res, err, 'Could not clean watermark from this image right now.');
+    }
+  }
+);
 
 const approveColorsSchema = z.object({
   items: z

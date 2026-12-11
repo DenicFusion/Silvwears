@@ -7,7 +7,7 @@ import {
   Loader2,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   adminAddCategory,
   adminDeleteCategory,
@@ -146,6 +146,14 @@ export function AdminSettingsTab({
   const [catImages, setCatImages] = useState<Record<string, string>>(
     settings.catImages || {}
   );
+
+  useEffect(() => {
+    setCategories(
+      settings.categories?.length ? settings.categories : DEFAULT_CATEGORIES
+    );
+    setSlides(settings.slides);
+    setCatImages(settings.catImages || {});
+  }, [settings.categories, settings.slides, settings.catImages]);
 
   const [replacingSecret, setReplacingSecret] = useState(!secretSummary.hasSecretKey);
   const [newSecretKey, setNewSecretKey] = useState('');

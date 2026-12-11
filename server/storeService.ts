@@ -5,10 +5,13 @@ import {
   DEFAULT_SETTINGS,
   DEFAULT_SOCIAL_LINKS,
   DEFAULT_WELCOME_MODAL,
+  fillMissingCategoryImages,
+  normalizeNigerianSizes,
 } from '../src/shared/defaults.js';
 import { isPromotionActiveNow } from '../src/shared/promotions.js';
 import { normalizeSeasonalSettings } from '../src/shared/seasonal.js';
 import {
+  getImageUrl,
   sanitizeCategoryName,
   type ActivityLog,
   type AdminPaymentSecretSummary,
@@ -17,6 +20,7 @@ import {
   type ItemRequest,
   type Order,
   type Product,
+  type ProductImageEntry,
   type Promotion,
   type StorePublicSettings,
 } from '../src/shared/types.js';
@@ -67,6 +71,125 @@ export async function ensureSeeded(): Promise<void> {
   batch.set(metaRef, { seededAt: now, version: 1 });
   await batch.commit();
   seedChecked = true;
+}
+
+let catalogSyncPromise: Promise<{
+  catImages: Record<string, string>;
+  fixedProductIds: string[];
+}> | null = null;
+
+/**
+ * Idempotent cold-start backfill (skips no-op writes) to:
+ * 1) Auto-assign a product photo to any category missing one in settings/public.catImages
+ * 2) Convert any legacy "US ..." or "UK ..." shoe/clothing sizes to Nigerian retail sizes
+ */
+export async function syncCatalogCategoriesAndSizes(
+  products: Product[],
+  settings: StorePublicSettings
+): Promise<{
+  settings: StorePublicSettings;
+  products: Product[];
+}> {
+  const { catImages: filledCatImages, changed: catChanged } =
+    fillMissingCategoryImages(products, settings.categories, settings.catImages);
+
+  const sizeFixes: Array<{ id: string; sizes: string[] }> = [];
+  const normalizedProducts = products.map((p) => {
+    const { sizes: nextSizes, changed } = normalizeNigerianSizes(
+      p.sizes,
+      p.sizeType
+    );
+    if (changed) {
+      sizeFixes.push({ id: p.id, sizes: nextSizes });
+      return { ...p, sizes: nextSizes };
+    }
+    return p;
+  });
+
+  const nextSettings = catChanged
+    ? { ...settings, catImages: filledCatImages }
+    : settings;
+
+  if (!catalogSyncPromise && (catChanged || sizeFixes.length > 0)) {
+    catalogSyncPromise = (async () => {
+      const now = Date.now();
+      const batch = adminDb.batch();
+      let writes = 0;
+
+      if (catChanged) {
+        batch.set(
+          adminDb.collection('settings').doc('public'),
+          { catImages: filledCatImages, updatedAt: now },
+          { merge: true }
+        );
+        writes++;
+      }
+
+      for (const fix of sizeFixes.slice(0, 450)) {
+        batch.update(adminDb.collection('products').doc(fix.id), {
+          sizes: fix.sizes,
+          updatedAt: now,
+        });
+        writes++;
+      }
+
+      if (writes > 0) {
+        await batch.commit();
+      }
+      return {
+        catImages: filledCatImages,
+        fixedProductIds: sizeFixes.map((f) => f.id),
+      };
+    })().catch((err) => {
+      catalogSyncPromise = null;
+      throw err;
+    });
+
+    await catalogSyncPromise.catch(() => {});
+  } else if (!catalogSyncPromise) {
+    catalogSyncPromise = Promise.resolve({
+      catImages: filledCatImages,
+      fixedProductIds: [],
+    });
+  }
+
+  return {
+    settings: nextSettings,
+    products: normalizedProducts,
+  };
+}
+
+export async function autoAssignCategoryImage(
+  category: string,
+  images: ProductImageEntry[] | undefined,
+  currentSettings?: StorePublicSettings
+): Promise<void> {
+  const cleanCat = sanitizeCategoryName(category);
+  const firstImg = getImageUrl(images?.[0]);
+  if (!cleanCat || !firstImg) return;
+
+  const settings = currentSettings || (await getPublicSettings());
+  const existingKey = Object.keys(settings.catImages || {}).find(
+    (k) => k.toLowerCase() === cleanCat.toLowerCase()
+  );
+  const existingUrl = existingKey ? settings.catImages[existingKey]?.trim() : '';
+  if (existingUrl) return;
+
+  const nextCatImages = {
+    ...(settings.catImages || {}),
+    [cleanCat]: firstImg,
+  };
+
+  await adminDb
+    .collection('settings')
+    .doc('public')
+    .set(
+      {
+        catImages: nextCatImages,
+        updatedAt: Date.now(),
+      },
+      { merge: true }
+    );
 }
 
 export function normalizeCategoryList(raw: unknown): string[] {

@@ -536,6 +536,17 @@ export async function adminFetchImageData(
   });
 }
 
+export async function adminRemoveWatermark(payload: {
+  image?: string;
+  imageUrl?: string;
+  mime?: 'image/jpeg' | 'image/png' | 'image/webp';
+}): Promise<{ dataUrl: string; mimeType: string }> {
+  return adminFetch('/api/admin/remove-watermark', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function adminApproveProductColors(
   items: Array<{
     productId: string;

@@ -1,4 +1,5 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { normalizeNigerianSizes } from '../src/shared/defaults.js';
 import { normalizeHexColor, sanitizeCategoryName } from '../src/shared/types.js';
 
 export interface GeminiImagePart {
@@ -17,6 +18,7 @@ export interface WebFoundColorImage {
   hex: string;
   imageUrl: string;
   sourcePageUrl?: string;
+  watermarkStatus: 'clean' | 'minor';
 }
 
 export interface SynthesizeProductInput {
@@ -61,19 +63,15 @@ const BLOCKED_WATERMARK_HOSTS = [
   'canstockphoto.com',
   'pond5.com',
   'agefotostock.com',
-  'stockcake.com',
   'bigstockphoto.com',
   'vectorstock.com',
   'megapixl.com',
   'colourbox.com',
   'panthermedia.net',
-  'freepik.com',
-  'pinimg.com',
-  'pinterest.com',
 ];
 
 const BAD_IMAGE_URL_RE =
-  /(watermark|shutterstock|gettyimages|alamy|istockphoto|dreamstime|123rf|depositphotos|vecteezy|placeholder|no[-_]?image|avatar|favicon|sprite|spacer|1x1|blank\.|\.svg(\?|$)|\.gif(\?|$))/i;
+  /(shutterstock|gettyimages|alamy|istockphoto|dreamstime|123rf|depositphotos|vecteezy|placeholder|no[-_]?image|avatar|favicon|sprite|spacer|1x1|blank\.|\.svg(\?|$)|\.gif(\?|$))/i;
 
 function getModelQueue(): string[] {
   const envModel = process.env.GEMINI_MODEL?.trim() || '';
@@ -304,7 +302,8 @@ Rules:
 - category: pick the best fit from the store's current categories (${cats.join(', ') || 'Women, Men, Kids, Accessories'}). If nothing in that list fits the item well, return a new short category name (1 to 2 words, singular, Title Case, like "Hoodie" or "Wrist Watch").
 - description: a crisp promotional blurb of 10 to 20 words, in this tone: ${input.tone || 'warm and confident'}. Plain text, no emojis, no hype claims you cannot see in the photos.
 - base_price: your estimate of the raw cost / market value as a number in ${input.currency || 'NGN'}. It is only a starting point for the owner to review.
-- size_type: "clothing", "shoes" or "none". sizes: sensible default sizes for that type (empty array for none).
+- size_type: "clothing", "shoes" or "none".
+- sizes: ALWAYS use standard Nigerian retail sizes — NEVER use "US" or "UK" labels (do not write "US 7" or "UK 8"). For "shoes", use Nigerian/EU numbers like ["38", "39", "40", "41", "42", "43", "44", "45", "46"] (choose the realistic range for that footwear). For "clothing", use ["S", "M", "L", "XL", "XXL"] or standard waist numbers like ["30", "32", "34", "36", "38"]. For "none", return [].
 - colors: inspect EVERY image (Image 0 to Image ${normalizedImages.length - 1}) and list every distinct available color of the garment/accessory shown (ignore background props/walls/skin tones). For each color return:
   - name: concise retail color name in Title Case (e.g. "Midnight Black", "Royal Blue", "Cream", "Olive Green").
   - hex: accurate 6-digit hex color code (e.g. "#1E3A8A").
@@ -375,6 +374,11 @@ Rules:
     (c) => c.toLowerCase() === rawCategory.toLowerCase()
   );
 
+  const rawSizes = Array.isArray(parsed.sizes)
+    ? parsed.sizes.map((s) => String(s).trim()).filter(Boolean).slice(0, 20)
+    : [];
+  const normalizedSizes = normalizeNigerianSizes(rawSizes, sizeType).sizes;
+
   return {
     name: rawName,
     short_name: rawShortName,
@@ -386,9 +390,7 @@ Rules:
         ? Math.max(0, parsed.base_price)
         : 0,
     size_type: sizeType,
-    sizes: Array.isArray(parsed.sizes)
-      ? parsed.sizes.map((s) => String(s).trim()).filter(Boolean).slice(0, 20)
-      : [],
+    sizes: normalizedSizes,
     colors: sanitizeDetectedColors(parsed.colors, normalizedImages.length),
   };
 }
@@ -498,6 +500,9 @@ function normalizeCandidateUrl(raw: string, baseUrl: string): string | null {
   }
 }
 
+const BROWSER_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
 function extractImageUrlsFromHtml(html: string, pageUrl: string): string[] {
   const found: string[] = [];
   const seen = new Set<string>();
@@ -509,7 +514,7 @@ function extractImageUrlsFromHtml(html: string, pageUrl: string): string[] {
     found.push(clean);
   };
 
-  // 1. OpenGraph & Twitter product meta images (usually clean primary product photo)
+  // 1. OpenGraph & Twitter product meta images
   const metaMatches = html.matchAll(
     /<meta[^>]+(?:property|name)=["'](?:og:image(?::secure_url)?|twitter:image(?::src)?)["'][^>]*content=["']([^"']+)["'][^>]*>/gi
   );
@@ -556,16 +561,40 @@ function extractImageUrlsFromHtml(html: string, pageUrl: string): string[] {
     }
   }
 
-  // 3. Fallback large product <img> URLs on ecommerce pages
-  const imgMatches = html.matchAll(
-    /<img[^>]+(?:src|data-src|data-original)=["']([^"']+\.(?:jpe?g|png|webp)[^"']*)["'][^>]*>/gi
+  // 3. Embedded product media URLs inside JSON/script hydration data or attributes
+  const embeddedImgMatches = html.matchAll(
+    /https?:\\?\/\\?\/[^"'\s<>\\]+\.(?:jpe?g|png|webp)(?:\?[^"'\s<>\\]*)?/gi
   );
-  for (const m of imgMatches) {
-    if (m[1]) push(m[1]);
+  for (const m of embeddedImgMatches) {
+    if (m[0]) push(m[0]);
     if (found.length >= 16) break;
   }
 
-  return found.slice(0, 12);
+  // 4. High-res srcset candidates on <img> / <source>
+  const srcsetMatches = html.matchAll(
+    /(?:data-srcset|srcset)=["']([^"']+)["']/gi
+  );
+  for (const m of srcsetMatches) {
+    const entries = String(m[1] || '')
+      .split(',')
+      .map((s) => s.trim().split(/\s+/)[0])
+      .filter(Boolean);
+    if (entries.length > 0) {
+      push(entries[entries.length - 1]);
+    }
+    if (found.length >= 18) break;
+  }
+
+  // 5. Fallback product <img> URLs on ecommerce pages
+  const imgMatches = html.matchAll(
+    /<img[^>]+(?:src|data-src|data-original|data-lazy-src)=["']([^"']+\.(?:jpe?g|png|webp)[^"']*)["'][^>]*>/gi
+  );
+  for (const m of imgMatches) {
+    if (m[1]) push(m[1]);
+    if (found.length >= 20) break;
+  }
+
+  return found.slice(0, 14);
 }
 
 interface DownloadedCandidateImage {
@@ -585,8 +614,7 @@ async function fetchCandidateImage(
       redirect: 'follow',
       signal: AbortSignal.timeout(4500),
       headers: {
-        'User-Agent':
-          'Mozilla/5.0 (compatible; SilvWearsCatalogBot/1.0)',
+        'User-Agent': BROWSER_USER_AGENT,
         Accept: 'image/jpeg,image/png,image/webp,image/*;q=0.8',
       },
     });
@@ -614,8 +642,8 @@ async function fetchCandidateImage(
     if (!mimeType) return null;
 
     const buf = Buffer.from(await res.arrayBuffer());
-    // Skip icons/pixels (< 10KB) and huge files (> 4MB)
-    if (buf.length < 10_000 || buf.length > 4 * 1024 * 1024) {
+    // Skip icons/pixels (< 8KB) and huge files (> 4MB)
+    if (buf.length < 8_000 || buf.length > 4 * 1024 * 1024) {
       return null;
     }
 
@@ -652,15 +680,15 @@ export async function findWebColorImagesForProduct(input: {
     .filter(Boolean)
     .join(', ');
 
-  const searchPrompt = `Find clean, official retail or brand product pages showing this exact fashion item and its different available colors:
+  const searchPrompt = `Search the web for retail, brand, fashion store, or catalog product pages showing this fashion item and its available colorways:
 Item: "${productLabel || 'apparel item shown in attached photo'}"
 Already uploaded color(s): ${existingDesc || 'not specified'}
 
 Instructions:
-- Search official brand websites and clean retail stores (such as Nike, Adidas, ASOS, Zara, Nordstrom, Foot Locker, StockX, JD Sports, Farfetch, or Shopify boutiques) for this exact style/model.
-- Prioritize finding DIFFERENT available colorways than the ones already uploaded (as well as clean product pages for the primary colorway if needed).
-- STRICTLY AVOID watermarked stock photo websites (no Shutterstock, Getty Images, Alamy, iStock, Dreamstime, 123RF, Depositphotos, Vecteezy).
-- List each colorway found and the clean official retailer/product page URL.`;
+- Search e-commerce stores, fashion retailers, marketplaces (Amazon, ASOS, Zara, Nike, Adidas, Jumia, AliExpress, Etsy, Shopify boutiques, lookbooks) for this item or close colorway listings of the same style.
+- Prioritize finding DIFFERENT available colors of the item, as well as clean product pages for the existing color if helpful.
+- Avoid heavy paid-stock agency pages (no Shutterstock, Getty Images, Alamy, iStock, Dreamstime).
+- Include the product/colorway page URLs in your answer.`;
 
   const searchParts: Array<
     { text: string } | { inlineData: { mimeType: string; data: string } }
@@ -674,8 +702,7 @@ Instructions:
     });
   }
 
-  // Step 1: Google Search Grounding (using active model only, no deprecated fallback)
-  let groundingResponseText = '';
+  // Step 1: Google Search Grounding (using active models only)
   const candidatePageUrls: string[] = [];
   const seenPageUrls = new Set<string>();
 
@@ -706,7 +733,7 @@ Instructions:
           ...(thinkingConfig ? { thinkingConfig } : {}),
         },
       });
-      groundingResponseText = searchRes.text || '';
+      const groundingResponseText = searchRes.text || '';
       const chunks =
         searchRes.candidates?.[0]?.groundingMetadata?.groundingChunks;
       if (Array.isArray(chunks)) {
@@ -717,7 +744,6 @@ Instructions:
           }
         }
       }
-      // Also capture any explicit HTTPS URLs mentioned in grounded answer
       const inlineUrls = groundingResponseText.match(/https:\/\/[^\s"'<>]+/g) || [];
       for (const u of inlineUrls) {
         addPageUrl(u);
@@ -726,6 +752,40 @@ Instructions:
     } catch (err) {
       if (!isRetryableModelError(err)) {
         throw err;
+      }
+    }
+  }
+
+  // Fallback text-only grounded query if multimodal search didn't trigger web links
+  if (candidatePageUrls.length === 0 && productLabel) {
+    for (const model of getModelQueue()) {
+      try {
+        const thinkingConfig = getThinkingConfig(model);
+        const retryRes = await ai.models.generateContent({
+          model,
+          contents: {
+            parts: [
+              {
+                text: `Find online retail store product pages showing different colors of "${productLabel}". Avoid stock watermark agencies. List direct product page URLs.`,
+              },
+            ],
+          },
+          config: {
+            tools: [{ googleSearch: {} }],
+            ...(thinkingConfig ? { thinkingConfig } : {}),
+          },
+        });
+        const chunks = retryRes.candidates?.[0]?.groundingMetadata?.groundingChunks;
+        if (Array.isArray(chunks)) {
+          for (const chunk of chunks) {
+            if (typeof chunk?.web?.uri === 'string') addPageUrl(chunk.web.uri);
+          }
+        }
+        const urls = (retryRes.text || '').match(/https:\/\/[^\s"'<>]+/g) || [];
+        for (const u of urls) addPageUrl(u);
+        break;
+      } catch (err) {
+        if (!isRetryableModelError(err)) break;
       }
     }
   }
@@ -740,14 +800,13 @@ Instructions:
   const directCandidates: DownloadedCandidateImage[] = [];
 
   await Promise.allSettled(
-    candidatePageUrls.slice(0, 6).map(async (pageUrl) => {
+    candidatePageUrls.slice(0, 8).map(async (pageUrl) => {
       try {
         const res = await fetch(pageUrl, {
           redirect: 'follow',
           signal: AbortSignal.timeout(4500),
           headers: {
-            'User-Agent':
-              'Mozilla/5.0 (compatible; SilvWearsCatalogBot/1.0)',
+            'User-Agent': BROWSER_USER_AGENT,
             Accept: 'text/html,application/xhtml+xml,image/jpeg,image/png,image/webp',
           },
         });
@@ -774,7 +833,7 @@ Instructions:
                 : null;
           if (mimeType && !isWatermarkOrStockUrl(finalPageUrl)) {
             const buf = Buffer.from(await res.arrayBuffer());
-            if (buf.length >= 10_000 && buf.length <= 4 * 1024 * 1024) {
+            if (buf.length >= 8_000 && buf.length <= 4 * 1024 * 1024) {
               directCandidates.push({
                 imageBase64: buf.toString('base64'),
                 mimeType,
@@ -787,7 +846,7 @@ Instructions:
         }
 
         if (!ct.includes('html')) return;
-        const html = (await res.text()).slice(0, 350_000);
+        const html = (await res.text()).slice(0, 420_000);
         const extracted = extractImageUrlsFromHtml(html, finalPageUrl);
         for (const imgUrl of extracted) {
           if (!seenImageUrls.has(imgUrl)) {
@@ -804,7 +863,7 @@ Instructions:
   // Step 3: Download top image leads in parallel
   const fetchedLeads = await Promise.all(
     imageLeads
-      .slice(0, 8)
+      .slice(0, 10)
       .map((lead) => fetchCandidateImage(lead.imageUrl, lead.sourcePageUrl))
   );
 
@@ -814,21 +873,24 @@ Instructions:
     if (!item || usedFinalUrls.has(item.imageUrl)) continue;
     usedFinalUrls.add(item.imageUrl);
     candidates.push(item);
-    if (candidates.length >= 7) break;
+    if (candidates.length >= 9) break;
   }
 
   if (candidates.length === 0) {
     return [];
   }
 
-  // Step 4: Strict Gemini Vision verification for exact product match & ZERO watermarks
-  const auditPrompt = `You are a strict quality auditor for a fashion ecommerce catalog.
+  // Step 4: Gemini Vision review — keep clean AND light-watermark matches so admin can review & pick
+  const auditPrompt = `You are a fashion merchandiser auditing web candidate images for admin review.
 ${input.coverImage ? 'Reference Product photo is shown first. ' : ''}Product title: "${productLabel || 'fashion item'}".
 Below are ${candidates.length} candidate web photo(s) labeled Candidate 0 through Candidate ${candidates.length - 1}.
 
 For EACH candidate (0 to ${candidates.length - 1}), inspect carefully and judge:
-1. matchesProduct: true ONLY if this photo shows the SAME product style/model/garment type as the Reference Product / product title (in the same or another available colorway). Return false if it is a website screenshot, unrelated item, multi-product collage ad, size chart, logo graphic, or wrong clothing/shoe type.
-2. noWatermark: true ONLY if the image is 100% CLEAN with ZERO watermarks, ZERO faint stock-agency text or grids, ZERO corner logos/stamps overlaid across the item, and ZERO promotional banner text. If ANY watermark, stock overlay, or stamp is present, you MUST return noWatermark: false.
+1. matchesProduct: true if this photo shows this product or a closely matching style/variant in the same garment/shoe type (including different colors). Return false ONLY if it is an unrelated category, website screenshot/UI chrome, blank graphic, brand logo icon, or size chart.
+2. watermarkSeverity:
+   - "clean": No visible watermark or stamp anywhere.
+   - "minor": Acceptable light corner brand/store watermark, small price badge, or faint mark that leaves the item clearly visible for admin review.
+   - "heavy": Dense tiled/diagonal stock-agency watermarks (X grids or big agency text stamps across the product itself).
 3. colorName: Title Case colorway name shown on the item (1-3 words, e.g. "Midnight Black", "Royal Blue", "Burgundy", "Cream White").
 4. hex: accurate 6-digit hex color code for the item's main colorway in that candidate photo.`;
 
@@ -866,14 +928,17 @@ For EACH candidate (0 to ${candidates.length - 1}), inspect carefully and judge:
           properties: {
             candidateIndex: { type: Type.INTEGER },
             matchesProduct: { type: Type.BOOLEAN },
-            noWatermark: { type: Type.BOOLEAN },
+            watermarkSeverity: {
+              type: Type.STRING,
+              enum: ['clean', 'minor', 'heavy'],
+            },
             colorName: { type: Type.STRING },
             hex: { type: Type.STRING },
           },
           required: [
             'candidateIndex',
             'matchesProduct',
-            'noWatermark',
+            'watermarkSeverity',
             'colorName',
             'hex',
           ],
@@ -888,17 +953,16 @@ For EACH candidate (0 to ${candidates.length - 1}), inspect carefully and judge:
     candidates?: Array<{
       candidateIndex?: number;
       matchesProduct?: boolean;
-      noWatermark?: boolean;
+      watermarkSeverity?: 'clean' | 'minor' | 'heavy';
       colorName?: string;
       hex?: string;
     }>;
   };
 
-  const out: WebFoundColorImage[] = [];
-  const seenColorNames = new Set<string>();
+  const scored: WebFoundColorImage[] = [];
 
   for (const verdict of parsedAudit.candidates || []) {
-    if (!verdict.matchesProduct || !verdict.noWatermark) continue;
+    if (!verdict.matchesProduct || verdict.watermarkSeverity === 'heavy') continue;
     const idx =
       typeof verdict.candidateIndex === 'number'
         ? Math.round(verdict.candidateIndex)
@@ -912,20 +976,95 @@ For EACH candidate (0 to ${candidates.length - 1}), inspect carefully and judge:
       .slice(0, 40);
     if (!cleanName) continue;
 
-    const key = cleanName.toLowerCase();
-    if (seenColorNames.has(key)) continue;
-    seenColorNames.add(key);
-
     const cand = candidates[idx];
-    out.push({
+    scored.push({
       name: cleanName,
       hex: normalizeHexColor(verdict.hex),
       imageUrl: cand.imageUrl,
       sourcePageUrl: cand.sourcePageUrl,
+      watermarkStatus: verdict.watermarkSeverity === 'minor' ? 'minor' : 'clean',
     });
+  }
 
+  // Prioritize clean images first, then minor-watermark ones for admin review
+  scored.sort((a, b) => {
+    if (a.watermarkStatus === b.watermarkStatus) return 0;
+    return a.watermarkStatus === 'clean' ? -1 : 1;
+  });
+
+  const out: WebFoundColorImage[] = [];
+  const seenColorNames = new Set<string>();
+  for (const item of scored) {
+    const key = item.name.toLowerCase();
+    if (seenColorNames.has(key)) continue;
+    seenColorNames.add(key);
+    out.push(item);
     if (out.length >= 6) break;
   }
 
   return out;
+}
+
+export async function removeWatermarkWithAi(
+  image: GeminiImagePart
+): Promise<{
+  imageBase64: string;
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+}> {
+  const ai = getGeminiClient();
+  const prompt =
+    'Remove any watermarks, corner logos, text stamps, and promotional badges from this product photo while preserving the exact product design, colors, textures, background, and lighting naturally.';
+
+  try {
+    const response = await ai.models.generateContent({
+      model: 'gemini-3.1-flash-lite-image',
+      contents: {
+        parts: [
+          {
+            inlineData: {
+              mimeType: image.mimeType,
+              data: image.imageBase64,
+            },
+          },
+          { text: prompt },
+        ],
+      },
+    });
+
+    for (const part of response.candidates?.[0]?.content?.parts ?? []) {
+      if (part.thought) continue;
+      if (part.inlineData?.data) {
+        const mimeRaw = (part.inlineData.mimeType || 'image/png').toLowerCase();
+        const mimeType: 'image/jpeg' | 'image/png' | 'image/webp' = mimeRaw.includes('webp')
+          ? 'image/webp'
+          : mimeRaw.includes('jpeg') || mimeRaw.includes('jpg')
+            ? 'image/jpeg'
+            : 'image/png';
+        return {
+          imageBase64: part.inlineData.data,
+          mimeType,
+        };
+      }
+    }
+
+    throw new Error('AI image editor did not return a cleaned image.');
+  } catch (err) {
+    const status = getErrorStatus(err);
+    const msg = err instanceof Error ? err.message : String(err || '');
+    if (
+      status === 400 ||
+      status === 403 ||
+      status === 404 ||
+      status === 429 ||
+      msg.includes('PERMISSION_DENIED') ||
+      msg.includes('RESOURCE_EXHAUSTED') ||
+      msg.includes('API_KEY_INVALID') ||
+      msg.includes('NOT_FOUND')
+    ) {
+      throw new Error(
+        'AI watermark removal requires a paid GEMINI_API_KEY in Settings -> Secrets. You can still approve this photo as-is or upload another.'
+      );
+    }
+    throw err;
+  }
 }

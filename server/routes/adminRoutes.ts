@@ -37,6 +37,7 @@ import {
 import { adminDb } from '../firebaseAdmin.js';
 import {
   analyzeProductColorsFromImages,
+  findWebColorImagesForProduct,
   synthesizeProductFromImage,
   type GeminiImagePart,
 } from '../gemini.js';
@@ -164,10 +165,22 @@ const productColorSchema = z.object({
   name: z.string().trim().min(1, 'Color name is required').max(40),
   hex: z.string().trim().max(16).optional().default('#6B7280'),
   imageUrl: httpUrlSchema.optional().or(z.literal('')),
+  source: z.enum(['uploaded', 'web']).optional(),
+  sourcePageUrl: httpUrlSchema.optional().or(z.literal('')),
 });
 
 function sanitizeProductColors(
-  raw: Array<{ name: string; hex?: string; imageUrl?: string }> | null | undefined
+  raw:
+    | Array<{
+        name: string;
+        hex?: string;
+        imageUrl?: string;
+        source?: 'uploaded' | 'web';
+        sourcePageUrl?: string;
+      }>
+    | null
+    | undefined,
+  options?: { preserveSource?: boolean }
 ): ProductColor[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
@@ -183,10 +196,16 @@ function sanitizeProductColors(
     if (seen.has(key)) continue;
     seen.add(key);
     const cleanImg = typeof item.imageUrl === 'string' ? item.imageUrl.trim() : '';
+    const cleanSourcePage =
+      options?.preserveSource && typeof item.sourcePageUrl === 'string'
+        ? item.sourcePageUrl.trim()
+        : '';
     out.push({
       name: cleanName,
       hex: normalizeHexColor(item.hex),
       ...(cleanImg ? { imageUrl: cleanImg } : {}),
+      ...(options?.preserveSource && item.source ? { source: item.source } : {}),
+      ...(cleanSourcePage ? { sourcePageUrl: cleanSourcePage } : {}),
     });
     if (out.length >= 20) break;
   }
@@ -1525,7 +1544,7 @@ adminRouter.post('/settings/test-korapay', async (req: AdminRequest, res: Respon
 
 const synthesizeRateLimit = createRateLimiter({
   windowMs: 10 * 60 * 1000,
-  max: 60,
+  max: 240,
   keyPrefix: 'ai-synthesize',
 });
 
@@ -1555,7 +1574,19 @@ const synthesizeSchema = z.object({
 const analyzeColorsSchema = z.object({
   images: z.array(imageSourceSchema).min(1, 'Upload at least one image first.').max(8),
   name: z.string().trim().max(160).optional(),
+  brand: z.string().trim().max(80).optional(),
   cat: z.string().trim().max(40).optional(),
+  includeWebSearch: z.boolean().optional().default(false),
+  webOnly: z.boolean().optional().default(false),
+  existingColors: z
+    .array(
+      z.object({
+        name: z.string().trim().max(40),
+        hex: z.string().trim().max(16).optional().default('#6B7280'),
+      })
+    )
+    .max(20)
+    .optional(),
 });
 
 function isDisallowedImageHost(hostname: string): boolean {
@@ -1564,6 +1595,7 @@ function isDisallowedImageHost(hostname: string): boolean {
     h === 'localhost' ||
     h === '0.0.0.0' ||
     h === '::1' ||
+    h === '[::1]' ||
     h === 'metadata.google.internal' ||
     h.endsWith('.local') ||
     h.endsWith('.internal')
@@ -1578,7 +1610,25 @@ function isDisallowedImageHost(hostname: string): boolean {
     const oct = Number(match172[1]);
     if (oct >= 16 && oct <= 31) return true;
   }
+  if (h.startsWith('[')) {
+    return true;
+  }
   return false;
+}
+
+function toFastVisionUrl(rawUrl: string): string {
+  if (!rawUrl.startsWith('https://res.cloudinary.com/')) {
+    return rawUrl;
+  }
+  const marker = '/image/upload/';
+  const idx = rawUrl.indexOf(marker);
+  if (idx === -1) return rawUrl;
+  const after = rawUrl.slice(idx + marker.length);
+  // Insert lightweight resize/compression only when not already transformed
+  if (/^(?:v\d+\/|silvwears\/)/.test(after)) {
+    return `${rawUrl.slice(0, idx + marker.length)}w_768,c_limit,q_auto:good,f_jpg/${after}`;
+  }
+  return rawUrl;
 }
 
 async function resolveImageForGemini(input: {
@@ -1646,8 +1696,10 @@ async function resolveImageForGemini(input: {
     throw new Error('Product image URL must be a public https:// image.');
   }
 
-  const imgRes = await fetch(parsedUrl.toString(), {
-    signal: AbortSignal.timeout(10000),
+  const fetchTarget = toFastVisionUrl(parsedUrl.toString());
+  const imgRes = await fetch(fetchTarget, {
+    signal: AbortSignal.timeout(5000),
+    headers: { Accept: 'image/jpeg,image/png,image/webp,image/*;q=0.8' },
   });
   if (!imgRes.ok) {
     throw new Error('Could not load stored product photo for analysis.');
@@ -1728,8 +1780,79 @@ function mapDetectedColorsToUrls(
       name: c.name,
       hex: normalizeHexColor(c.hex),
       ...(linkedUrl ? { imageUrl: linkedUrl } : {}),
+      source: 'uploaded' as const,
     };
   });
+}
+
+function mergeColorCandidates(
+  existingApproved: ProductColor[],
+  uploadedDetected: ProductColor[],
+  webFound: Array<{
+    name: string;
+    hex: string;
+    imageUrl: string;
+    sourcePageUrl?: string;
+  }>
+): ProductColor[] {
+  const byKey = new Map<string, ProductColor>();
+
+  for (const c of existingApproved) {
+    const key = c.name.trim().toLowerCase();
+    if (!key) continue;
+    byKey.set(key, {
+      name: c.name.trim(),
+      hex: normalizeHexColor(c.hex),
+      ...(c.imageUrl?.trim() ? { imageUrl: c.imageUrl.trim() } : {}),
+      source: 'uploaded',
+    });
+  }
+
+  for (const c of uploadedDetected) {
+    const key = c.name.trim().toLowerCase();
+    if (!key) continue;
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, c);
+    } else if (!prev.imageUrl && c.imageUrl) {
+      byKey.set(key, { ...prev, imageUrl: c.imageUrl });
+    }
+  }
+
+  for (const w of webFound) {
+    const key = w.name.trim().toLowerCase();
+    if (!key) continue;
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, {
+        name: w.name,
+        hex: normalizeHexColor(w.hex),
+        imageUrl: w.imageUrl,
+        source: 'web',
+        ...(w.sourcePageUrl ? { sourcePageUrl: w.sourcePageUrl } : {}),
+      });
+    } else if (!prev.imageUrl && w.imageUrl) {
+      byKey.set(key, {
+        ...prev,
+        imageUrl: w.imageUrl,
+        source: 'web',
+        ...(w.sourcePageUrl ? { sourcePageUrl: w.sourcePageUrl } : {}),
+      });
+    }
+  }
+
+  return Array.from(byKey.values()).slice(0, 20);
+}
+
+function isFatalAiError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return (
+    msg.includes('GEMINI_API_KEY') ||
+    msg.includes('API_KEY_INVALID') ||
+    msg.includes('PERMISSION_DENIED') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('429')
+  );
 }
 
 adminRouter.post(
@@ -1826,11 +1949,38 @@ adminRouter.post(
         return;
       }
 
-      const detected = await analyzeProductColorsFromImages(
-        resolved.map(({ imageBase64, mimeType }) => ({ imageBase64, mimeType })),
-        { name: parsed.data.name, cat: parsed.data.cat }
-      );
-      const colors = mapDetectedColorsToUrls(detected, resolved);
+      const uploadedPromise = parsed.data.webOnly
+        ? Promise.resolve([])
+        : analyzeProductColorsFromImages(
+            resolved.map(({ imageBase64, mimeType }) => ({ imageBase64, mimeType })),
+            { name: parsed.data.name, cat: parsed.data.cat }
+          ).then((det) => mapDetectedColorsToUrls(det, resolved));
+
+      const webPromise =
+        parsed.data.includeWebSearch || parsed.data.webOnly
+          ? findWebColorImagesForProduct({
+              name: parsed.data.name,
+              brand: parsed.data.brand,
+              cat: parsed.data.cat,
+              coverImage: {
+                imageBase64: resolved[0].imageBase64,
+                mimeType: resolved[0].mimeType,
+              },
+              existingColors: parsed.data.existingColors || [],
+            })
+          : Promise.resolve([]);
+
+      const [uploadedColors, webColors] = await Promise.all([
+        uploadedPromise,
+        webPromise.catch((err) => {
+          if (parsed.data.webOnly || isFatalAiError(err)) throw err;
+          return [];
+        }),
+      ]);
+
+      const colors = parsed.data.webOnly
+        ? mergeColorCandidates([], [], webColors)
+        : mergeColorCandidates([], uploadedColors, webColors);
 
       res.json({ colors });
     } catch (err) {
@@ -1840,7 +1990,8 @@ adminRouter.post(
 );
 
 const scanStoreColorsSchema = z.object({
-  productIds: z.array(z.string().trim().min(1).max(64)).min(1).max(4),
+  productIds: z.array(z.string().trim().min(1).max(64)).min(1).max(2),
+  includeWebSearch: z.boolean().optional().default(true),
 });
 
 adminRouter.post(
@@ -1850,7 +2001,7 @@ adminRouter.post(
     const parsed = scanStoreColorsSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
-        error: parsed.error.issues[0]?.message || 'Select up to 4 products per scan batch.',
+        error: parsed.error.issues[0]?.message || 'Select up to 2 products per scan batch.',
       });
       return;
     }
@@ -1876,14 +2027,19 @@ adminRouter.post(
           continue;
         }
 
+        const settledImages = await Promise.allSettled(
+          imgUrls.map((url) => resolveImageForGemini({ imageUrl: url }))
+        );
         const resolved: Array<GeminiImagePart & { sourceUrl: string }> = [];
         let loadErr: string | null = null;
-        for (const url of imgUrls) {
-          try {
-            const item = await resolveImageForGemini({ imageUrl: url });
-            if (item) resolved.push(item);
-          } catch (e) {
-            loadErr = e instanceof Error ? e.message : 'Could not load image';
+        for (const outcome of settledImages) {
+          if (outcome.status === 'fulfilled' && outcome.value) {
+            resolved.push(outcome.value);
+          } else if (outcome.status === 'rejected') {
+            loadErr =
+              outcome.reason instanceof Error
+                ? outcome.reason.message
+                : 'Could not load image';
           }
         }
 
@@ -1896,11 +2052,40 @@ adminRouter.post(
           continue;
         }
 
-        const detected = await analyzeProductColorsFromImages(
+        const visionPromise = analyzeProductColorsFromImages(
           resolved.map(({ imageBase64, mimeType }) => ({ imageBase64, mimeType })),
           { name: prod.name, cat: prod.cat }
+        ).then((det) => mapDetectedColorsToUrls(det, resolved));
+
+        const webPromise = parsed.data.includeWebSearch
+          ? findWebColorImagesForProduct({
+              name: prod.name,
+              brand: prod.brand,
+              cat: prod.cat,
+              coverImage: {
+                imageBase64: resolved[0].imageBase64,
+                mimeType: resolved[0].mimeType,
+              },
+              existingColors: Array.isArray(prod.colors) ? prod.colors : [],
+            }).catch((err) => {
+              if (isFatalAiError(err)) throw err;
+              return [];
+            })
+          : Promise.resolve([]);
+
+        const [uploadedColors, webColors] = await Promise.all([
+          visionPromise,
+          webPromise,
+        ]);
+
+        const pendingColors = sanitizeProductColors(
+          mergeColorCandidates(
+            Array.isArray(prod.colors) ? prod.colors : [],
+            uploadedColors,
+            webColors
+          ),
+          { preserveSource: true }
         );
-        const pendingColors = mapDetectedColorsToUrls(detected, resolved);
 
         await docRef.update({
           pendingColors,
@@ -1916,6 +2101,81 @@ adminRouter.post(
     }
   }
 );
+
+const fetchImageDataSchema = z.object({
+  url: httpUrlSchema,
+});
+
+adminRouter.post('/fetch-image-data', async (req: AdminRequest, res: Response) => {
+  const parsed = fetchImageDataSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid image URL.' });
+    return;
+  }
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(parsed.data.url);
+  } catch {
+    res.status(400).json({ error: 'Invalid image URL.' });
+    return;
+  }
+
+  if (parsedUrl.protocol !== 'https:' || isDisallowedImageHost(parsedUrl.hostname)) {
+    res.status(400).json({ error: 'Only public https:// image URLs are allowed.' });
+    return;
+  }
+
+  try {
+    const imgRes = await fetch(parsedUrl.toString(), {
+      redirect: 'follow',
+      signal: AbortSignal.timeout(6000),
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; SilvWearsCatalogBot/1.0)',
+        Accept: 'image/jpeg,image/png,image/webp,image/*;q=0.8',
+      },
+    });
+    if (!imgRes.ok) {
+      res.status(400).json({ error: 'Could not download remote image.' });
+      return;
+    }
+
+    const finalParsed = new URL(imgRes.url || parsedUrl.toString());
+    if (
+      finalParsed.protocol !== 'https:' ||
+      isDisallowedImageHost(finalParsed.hostname)
+    ) {
+      res.status(400).json({ error: 'Blocked redirect image host.' });
+      return;
+    }
+
+    const ct = (imgRes.headers.get('content-type') || '').toLowerCase();
+    const mimeType = ct.includes('png')
+      ? 'image/png'
+      : ct.includes('webp')
+        ? 'image/webp'
+        : ct.includes('jpeg') || ct.includes('jpg')
+          ? 'image/jpeg'
+          : null;
+    if (!mimeType) {
+      res.status(400).json({ error: 'URL did not return a JPEG, PNG, or WebP image.' });
+      return;
+    }
+
+    const buf = Buffer.from(await imgRes.arrayBuffer());
+    if (buf.length > 4 * 1024 * 1024) {
+      res.status(400).json({ error: 'Remote image exceeds 4 MB.' });
+      return;
+    }
+
+    res.json({
+      dataUrl: `data:${mimeType};base64,${buf.toString('base64')}`,
+      mimeType,
+    });
+  } catch {
+    res.status(502).json({ error: 'Could not fetch remote image.' });
+  }
+});
 
 const approveColorsSchema = z.object({
   items: z

@@ -42,7 +42,7 @@ export function securityHeaders(
     "script-src 'self' 'unsafe-inline' https://apis.google.com https://accounts.google.com https://korablobstorage.blob.core.windows.net",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com data:",
-    "img-src 'self' data: blob: https://res.cloudinary.com https://firebasestorage.googleapis.com https://*.googleusercontent.com https://storage.googleapis.com",
+    "img-src 'self' data: blob: https:",
     "connect-src 'self' https://api.cloudinary.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://api.korapay.com https://*.firebaseapp.com https://apis.google.com",
     "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://checkout.korapay.com",
     "object-src 'none'",

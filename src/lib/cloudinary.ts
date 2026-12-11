@@ -13,7 +13,7 @@ export interface CloudinaryUploadOptions {
 
 const IMAGE_EXTENSION_RE = /\.(jpe?g|png|webp|gif|avif|bmp|heic|heif)$/i;
 
-function isCloudinaryConfigured(): boolean {
+export function isCloudinaryConfigured(): boolean {
   const cloudName = String(
     import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || ''
   ).trim();
@@ -249,4 +249,28 @@ export async function uploadRequestPhoto(file: File): Promise<string> {
     ({ dataUrl } = await resizeImageToJpeg(file, 520, 0.5));
   }
   return dataUrl;
+}
+
+export async function uploadRemoteDataUrlToCloudinary(
+  dataUrl: string,
+  filenameBase: string = 'color-variant'
+): Promise<CloudinaryUploadResult> {
+  const match = dataUrl.match(/^data:(image\/(?:jpeg|png|webp));base64,(.+)$/);
+  if (!match) {
+    throw new Error('Invalid image data for upload.');
+  }
+  const mime = match[1];
+  const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
+  const binary = atob(match[2]);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const safeName = filenameBase.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 40) || 'color-variant';
+  const file = new File([bytes], `${safeName}.${ext}`, { type: mime });
+  return uploadToCloudinary(file, {
+    folder: 'silvwears/products',
+    maxDim: 1400,
+    quality: 0.86,
+  });
 }

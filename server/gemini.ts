@@ -1,4 +1,4 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { normalizeHexColor, sanitizeCategoryName } from '../src/shared/types.js';
 
 export interface GeminiImagePart {
@@ -10,6 +10,13 @@ export interface DetectedColorFromAi {
   name: string;
   hex: string;
   imageIndex: number | null;
+}
+
+export interface WebFoundColorImage {
+  name: string;
+  hex: string;
+  imageUrl: string;
+  sourcePageUrl?: string;
 }
 
 export interface SynthesizeProductInput {
@@ -34,12 +41,58 @@ export interface SynthesizeProductResult {
   colors: DetectedColorFromAi[];
 }
 
-const FALLBACK_MODELS = [
+const VALID_FALLBACK_MODELS = [
   'gemini-4-hydrogen',
   'gemini-3.5-flash-lite',
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
 ] as const;
+
+const DEPRECATED_MODEL_RE = /(gemini-1\.|gemini-2\.|gemini-pro$)/i;
+
+const BLOCKED_WATERMARK_HOSTS = [
+  'shutterstock.com',
+  'gettyimages.com',
+  'gettyimages.co.uk',
+  'alamy.com',
+  'istockphoto.com',
+  'dreamstime.com',
+  '123rf.com',
+  'depositphotos.com',
+  'vecteezy.com',
+  'canstockphoto.com',
+  'pond5.com',
+  'agefotostock.com',
+  'stockcake.com',
+  'bigstockphoto.com',
+  'vectorstock.com',
+  'megapixl.com',
+  'colourbox.com',
+  'panthermedia.net',
+  'freepik.com',
+  'pinimg.com',
+  'pinterest.com',
+];
+
+const BAD_IMAGE_URL_RE =
+  /(watermark|shutterstock|gettyimages|alamy|istockphoto|dreamstime|123rf|depositphotos|vecteezy|placeholder|no[-_]?image|avatar|favicon|sprite|spacer|1x1|blank\.|\.svg(\?|$)|\.gif(\?|$))/i;
+
+function getModelQueue(): string[] {
+  const envModel = process.env.GEMINI_MODEL?.trim() || '';
+  const safePreferred =
+    envModel && !DEPRECATED_MODEL_RE.test(envModel)
+      ? envModel
+      : 'gemini-4-hydrogen';
+  return Array.from(new Set([safePreferred, ...VALID_FALLBACK_MODELS]));
+}
+
+function getThinkingConfig(model: string): { thinkingLevel: ThinkingLevel } | undefined {
+  if (model === 'gemini-4-hydrogen') {
+    return { thinkingLevel: ThinkingLevel.LOW };
+  }
+  if (model === 'gemini-3.5-flash-lite') {
+    return { thinkingLevel: ThinkingLevel.MINIMAL };
+  }
+  return undefined;
+}
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -151,14 +204,14 @@ async function generateStructuredJson(
   responseSchema: Record<string, unknown>
 ): Promise<string> {
   const ai = getGeminiClient();
-  const preferredModel = process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
-  const modelQueue = Array.from(new Set([preferredModel, ...FALLBACK_MODELS]));
+  const modelQueue = getModelQueue();
 
   let responseText = '';
   let lastError: unknown = null;
 
   for (let i = 0; i < modelQueue.length; i++) {
     const model = modelQueue[i];
+    const thinkingConfig = getThinkingConfig(model);
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const response = await ai.models.generateContent({
@@ -167,6 +220,7 @@ async function generateStructuredJson(
           config: {
             responseMimeType: 'application/json',
             responseSchema,
+            ...(thinkingConfig ? { thinkingConfig } : {}),
           },
         });
         const text = response.text?.trim() || '';
@@ -181,7 +235,7 @@ async function generateStructuredJson(
           throw err;
         }
         if (attempt === 0) {
-          await sleep(600);
+          await sleep(400);
         }
       }
     }
@@ -381,4 +435,497 @@ Rules:
   const parsed = JSON.parse(responseText) as { colors?: unknown };
 
   return sanitizeDetectedColors(parsed.colors, limited.length);
+}
+
+// ---------------- WEB SEARCH FOR UNWATERMARKED PRODUCT COLORWAY IMAGES ----------------
+
+function isPublicWebHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  if (!h || h === 'localhost' || h === '0.0.0.0' || h === '::1' || h === '[::1]') {
+    return false;
+  }
+  if (
+    h === 'metadata.google.internal' ||
+    h.endsWith('.local') ||
+    h.endsWith('.internal')
+  ) {
+    return false;
+  }
+  if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(h)) {
+    return false;
+  }
+  const match172 = h.match(/^172\.(\d+)\./);
+  if (match172) {
+    const oct = Number(match172[1]);
+    if (oct >= 16 && oct <= 31) return false;
+  }
+  if (h.startsWith('[')) {
+    return false;
+  }
+  return true;
+}
+
+function isWatermarkOrStockUrl(rawUrl: string): boolean {
+  const lower = rawUrl.toLowerCase();
+  if (BAD_IMAGE_URL_RE.test(lower)) return true;
+  try {
+    const u = new URL(rawUrl);
+    const host = u.hostname.toLowerCase();
+    return BLOCKED_WATERMARK_HOSTS.some(
+      (blocked) => host === blocked || host.endsWith(`.${blocked}`)
+    );
+  } catch {
+    return true;
+  }
+}
+
+function normalizeCandidateUrl(raw: string, baseUrl: string): string | null {
+  const trimmed = raw
+    .trim()
+    .replace(/&amp;/g, '&')
+    .replace(/\\u002F/g, '/')
+    .replace(/\\"/g, '');
+  if (!trimmed || trimmed.startsWith('data:')) return null;
+  try {
+    const resolved = new URL(trimmed, baseUrl);
+    if (resolved.protocol !== 'https:') return null;
+    if (!isPublicWebHost(resolved.hostname)) return null;
+    const str = resolved.toString();
+    if (str.length > 1200 || isWatermarkOrStockUrl(str)) return null;
+    return str;
+  } catch {
+    return null;
+  }
+}
+
+function extractImageUrlsFromHtml(html: string, pageUrl: string): string[] {
+  const found: string[] = [];
+  const seen = new Set<string>();
+
+  const push = (raw: string) => {
+    const clean = normalizeCandidateUrl(raw, pageUrl);
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    found.push(clean);
+  };
+
+  // 1. OpenGraph & Twitter product meta images (usually clean primary product photo)
+  const metaMatches = html.matchAll(
+    /<meta[^>]+(?:property|name)=["'](?:og:image(?::secure_url)?|twitter:image(?::src)?)["'][^>]*content=["']([^"']+)["'][^>]*>/gi
+  );
+  for (const m of metaMatches) {
+    if (m[1]) push(m[1]);
+  }
+  const metaRevMatches = html.matchAll(
+    /<meta[^>]+content=["']([^"']+)["'][^>]*(?:property|name)=["'](?:og:image(?::secure_url)?|twitter:image(?::src)?)["'][^>]*>/gi
+  );
+  for (const m of metaRevMatches) {
+    if (m[1]) push(m[1]);
+  }
+
+  // 2. JSON-LD schema.org Product images
+  const ldMatches = html.matchAll(
+    /<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi
+  );
+  for (const m of ldMatches) {
+    const rawJson = m[1]?.trim();
+    if (!rawJson || rawJson.length > 100_000) continue;
+    try {
+      const parsed = JSON.parse(rawJson) as unknown;
+      const collectLdImages = (node: unknown, depth = 0) => {
+        if (!node || depth > 5) return;
+        if (typeof node === 'string' && /^https?:\/\//i.test(node)) {
+          push(node);
+          return;
+        }
+        if (Array.isArray(node)) {
+          for (const item of node.slice(0, 10)) collectLdImages(item, depth + 1);
+          return;
+        }
+        if (typeof node === 'object') {
+          const rec = node as Record<string, unknown>;
+          if (rec.image !== undefined) collectLdImages(rec.image, depth + 1);
+          if (rec.contentUrl !== undefined) collectLdImages(rec.contentUrl, depth + 1);
+          if (rec.hasVariant !== undefined) collectLdImages(rec.hasVariant, depth + 1);
+          if (rec['@graph'] !== undefined) collectLdImages(rec['@graph'], depth + 1);
+        }
+      };
+      collectLdImages(parsed);
+    } catch {
+      // ignore malformed JSON-LD blocks
+    }
+  }
+
+  // 3. Fallback large product <img> URLs on ecommerce pages
+  const imgMatches = html.matchAll(
+    /<img[^>]+(?:src|data-src|data-original)=["']([^"']+\.(?:jpe?g|png|webp)[^"']*)["'][^>]*>/gi
+  );
+  for (const m of imgMatches) {
+    if (m[1]) push(m[1]);
+    if (found.length >= 16) break;
+  }
+
+  return found.slice(0, 12);
+}
+
+interface DownloadedCandidateImage {
+  imageBase64: string;
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  imageUrl: string;
+  sourcePageUrl: string;
+}
+
+async function fetchCandidateImage(
+  imageUrl: string,
+  sourcePageUrl: string
+): Promise<DownloadedCandidateImage | null> {
+  if (isWatermarkOrStockUrl(imageUrl)) return null;
+  try {
+    const res = await fetch(imageUrl, {
+      redirect: 'follow',
+      signal: AbortSignal.timeout(4500),
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (compatible; SilvWearsCatalogBot/1.0)',
+        Accept: 'image/jpeg,image/png,image/webp,image/*;q=0.8',
+      },
+    });
+    if (!res.ok) return null;
+
+    const finalUrl = res.url || imageUrl;
+    const parsedFinal = new URL(finalUrl);
+    if (
+      parsedFinal.protocol !== 'https:' ||
+      !isPublicWebHost(parsedFinal.hostname) ||
+      isWatermarkOrStockUrl(finalUrl)
+    ) {
+      return null;
+    }
+
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    let mimeType: 'image/jpeg' | 'image/png' | 'image/webp' | null = null;
+    if (ct.includes('image/jpeg') || ct.includes('image/jpg')) {
+      mimeType = 'image/jpeg';
+    } else if (ct.includes('image/png')) {
+      mimeType = 'image/png';
+    } else if (ct.includes('image/webp')) {
+      mimeType = 'image/webp';
+    }
+    if (!mimeType) return null;
+
+    const buf = Buffer.from(await res.arrayBuffer());
+    // Skip icons/pixels (< 10KB) and huge files (> 4MB)
+    if (buf.length < 10_000 || buf.length > 4 * 1024 * 1024) {
+      return null;
+    }
+
+    return {
+      imageBase64: buf.toString('base64'),
+      mimeType,
+      imageUrl: finalUrl,
+      sourcePageUrl,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function findWebColorImagesForProduct(input: {
+  name?: string;
+  brand?: string;
+  cat?: string;
+  coverImage?: GeminiImagePart;
+  existingColors?: Array<{ name: string; hex: string }>;
+}): Promise<WebFoundColorImage[]> {
+  const ai = getGeminiClient();
+  const productLabel = [input.brand, input.name, input.cat]
+    .map((s) => (s || '').trim())
+    .filter(Boolean)
+    .join(' ');
+
+  if (!productLabel && !input.coverImage) {
+    return [];
+  }
+
+  const existingDesc = (input.existingColors || [])
+    .map((c) => c.name.trim())
+    .filter(Boolean)
+    .join(', ');
+
+  const searchPrompt = `Find clean, official retail or brand product pages showing this exact fashion item and its different available colors:
+Item: "${productLabel || 'apparel item shown in attached photo'}"
+Already uploaded color(s): ${existingDesc || 'not specified'}
+
+Instructions:
+- Search official brand websites and clean retail stores (such as Nike, Adidas, ASOS, Zara, Nordstrom, Foot Locker, StockX, JD Sports, Farfetch, or Shopify boutiques) for this exact style/model.
+- Prioritize finding DIFFERENT available colorways than the ones already uploaded (as well as clean product pages for the primary colorway if needed).
+- STRICTLY AVOID watermarked stock photo websites (no Shutterstock, Getty Images, Alamy, iStock, Dreamstime, 123RF, Depositphotos, Vecteezy).
+- List each colorway found and the clean official retailer/product page URL.`;
+
+  const searchParts: Array<
+    { text: string } | { inlineData: { mimeType: string; data: string } }
+  > = [{ text: searchPrompt }];
+  if (input.coverImage) {
+    searchParts.push({
+      inlineData: {
+        mimeType: input.coverImage.mimeType,
+        data: input.coverImage.imageBase64,
+      },
+    });
+  }
+
+  // Step 1: Google Search Grounding (using active model only, no deprecated fallback)
+  let groundingResponseText = '';
+  const candidatePageUrls: string[] = [];
+  const seenPageUrls = new Set<string>();
+
+  const addPageUrl = (raw: string) => {
+    const clean = raw.trim().replace(/[),.;]+$/, '');
+    if (!clean) return;
+    try {
+      const u = new URL(clean);
+      if (u.protocol !== 'https:') return;
+      if (!isPublicWebHost(u.hostname)) return;
+      if (isWatermarkOrStockUrl(clean)) return;
+      if (seenPageUrls.has(clean)) return;
+      seenPageUrls.add(clean);
+      candidatePageUrls.push(clean);
+    } catch {
+      // ignore invalid URL
+    }
+  };
+
+  for (const model of getModelQueue()) {
+    try {
+      const thinkingConfig = getThinkingConfig(model);
+      const searchRes = await ai.models.generateContent({
+        model,
+        contents: { parts: searchParts },
+        config: {
+          tools: [{ googleSearch: {} }],
+          ...(thinkingConfig ? { thinkingConfig } : {}),
+        },
+      });
+      groundingResponseText = searchRes.text || '';
+      const chunks =
+        searchRes.candidates?.[0]?.groundingMetadata?.groundingChunks;
+      if (Array.isArray(chunks)) {
+        for (const chunk of chunks) {
+          const uri = chunk?.web?.uri;
+          if (typeof uri === 'string') {
+            addPageUrl(uri);
+          }
+        }
+      }
+      // Also capture any explicit HTTPS URLs mentioned in grounded answer
+      const inlineUrls = groundingResponseText.match(/https:\/\/[^\s"'<>]+/g) || [];
+      for (const u of inlineUrls) {
+        addPageUrl(u);
+      }
+      break;
+    } catch (err) {
+      if (!isRetryableModelError(err)) {
+        throw err;
+      }
+    }
+  }
+
+  if (candidatePageUrls.length === 0) {
+    return [];
+  }
+
+  // Step 2: Fetch grounded retailer pages in parallel & extract candidate image URLs
+  const imageLeads: Array<{ imageUrl: string; sourcePageUrl: string }> = [];
+  const seenImageUrls = new Set<string>();
+  const directCandidates: DownloadedCandidateImage[] = [];
+
+  await Promise.allSettled(
+    candidatePageUrls.slice(0, 6).map(async (pageUrl) => {
+      try {
+        const res = await fetch(pageUrl, {
+          redirect: 'follow',
+          signal: AbortSignal.timeout(4500),
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (compatible; SilvWearsCatalogBot/1.0)',
+            Accept: 'text/html,application/xhtml+xml,image/jpeg,image/png,image/webp',
+          },
+        });
+        if (!res.ok) return;
+
+        const finalPageUrl = res.url || pageUrl;
+        const parsedFinal = new URL(finalPageUrl);
+        if (
+          parsedFinal.protocol !== 'https:' ||
+          !isPublicWebHost(parsedFinal.hostname) ||
+          isWatermarkOrStockUrl(finalPageUrl)
+        ) {
+          return;
+        }
+
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (ct.startsWith('image/')) {
+          const mimeType = ct.includes('png')
+            ? 'image/png'
+            : ct.includes('webp')
+              ? 'image/webp'
+              : ct.includes('jpeg') || ct.includes('jpg')
+                ? 'image/jpeg'
+                : null;
+          if (mimeType && !isWatermarkOrStockUrl(finalPageUrl)) {
+            const buf = Buffer.from(await res.arrayBuffer());
+            if (buf.length >= 10_000 && buf.length <= 4 * 1024 * 1024) {
+              directCandidates.push({
+                imageBase64: buf.toString('base64'),
+                mimeType,
+                imageUrl: finalPageUrl,
+                sourcePageUrl: finalPageUrl,
+              });
+            }
+          }
+          return;
+        }
+
+        if (!ct.includes('html')) return;
+        const html = (await res.text()).slice(0, 350_000);
+        const extracted = extractImageUrlsFromHtml(html, finalPageUrl);
+        for (const imgUrl of extracted) {
+          if (!seenImageUrls.has(imgUrl)) {
+            seenImageUrls.add(imgUrl);
+            imageLeads.push({ imageUrl: imgUrl, sourcePageUrl: finalPageUrl });
+          }
+        }
+      } catch {
+        // skip unresponsive pages without failing whole scan
+      }
+    })
+  );
+
+  // Step 3: Download top image leads in parallel
+  const fetchedLeads = await Promise.all(
+    imageLeads
+      .slice(0, 8)
+      .map((lead) => fetchCandidateImage(lead.imageUrl, lead.sourcePageUrl))
+  );
+
+  const candidates: DownloadedCandidateImage[] = [];
+  const usedFinalUrls = new Set<string>();
+  for (const item of [...directCandidates, ...fetchedLeads]) {
+    if (!item || usedFinalUrls.has(item.imageUrl)) continue;
+    usedFinalUrls.add(item.imageUrl);
+    candidates.push(item);
+    if (candidates.length >= 7) break;
+  }
+
+  if (candidates.length === 0) {
+    return [];
+  }
+
+  // Step 4: Strict Gemini Vision verification for exact product match & ZERO watermarks
+  const auditPrompt = `You are a strict quality auditor for a fashion ecommerce catalog.
+${input.coverImage ? 'Reference Product photo is shown first. ' : ''}Product title: "${productLabel || 'fashion item'}".
+Below are ${candidates.length} candidate web photo(s) labeled Candidate 0 through Candidate ${candidates.length - 1}.
+
+For EACH candidate (0 to ${candidates.length - 1}), inspect carefully and judge:
+1. matchesProduct: true ONLY if this photo shows the SAME product style/model/garment type as the Reference Product / product title (in the same or another available colorway). Return false if it is a website screenshot, unrelated item, multi-product collage ad, size chart, logo graphic, or wrong clothing/shoe type.
+2. noWatermark: true ONLY if the image is 100% CLEAN with ZERO watermarks, ZERO faint stock-agency text or grids, ZERO corner logos/stamps overlaid across the item, and ZERO promotional banner text. If ANY watermark, stock overlay, or stamp is present, you MUST return noWatermark: false.
+3. colorName: Title Case colorway name shown on the item (1-3 words, e.g. "Midnight Black", "Royal Blue", "Burgundy", "Cream White").
+4. hex: accurate 6-digit hex color code for the item's main colorway in that candidate photo.`;
+
+  const auditParts: Array<
+    { text: string } | { inlineData: { mimeType: string; data: string } }
+  > = [{ text: auditPrompt }];
+
+  if (input.coverImage) {
+    auditParts.push({ text: 'Reference Product:' });
+    auditParts.push({
+      inlineData: {
+        mimeType: input.coverImage.mimeType,
+        data: input.coverImage.imageBase64,
+      },
+    });
+  }
+
+  candidates.forEach((cand, idx) => {
+    auditParts.push({ text: `Candidate ${idx}:` });
+    auditParts.push({
+      inlineData: {
+        mimeType: cand.mimeType,
+        data: cand.imageBase64,
+      },
+    });
+  });
+
+  const auditSchema = {
+    type: Type.OBJECT,
+    properties: {
+      candidates: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            candidateIndex: { type: Type.INTEGER },
+            matchesProduct: { type: Type.BOOLEAN },
+            noWatermark: { type: Type.BOOLEAN },
+            colorName: { type: Type.STRING },
+            hex: { type: Type.STRING },
+          },
+          required: [
+            'candidateIndex',
+            'matchesProduct',
+            'noWatermark',
+            'colorName',
+            'hex',
+          ],
+        },
+      },
+    },
+    required: ['candidates'],
+  };
+
+  const auditText = await generateStructuredJson(auditParts, auditSchema);
+  const parsedAudit = JSON.parse(auditText) as {
+    candidates?: Array<{
+      candidateIndex?: number;
+      matchesProduct?: boolean;
+      noWatermark?: boolean;
+      colorName?: string;
+      hex?: string;
+    }>;
+  };
+
+  const out: WebFoundColorImage[] = [];
+  const seenColorNames = new Set<string>();
+
+  for (const verdict of parsedAudit.candidates || []) {
+    if (!verdict.matchesProduct || !verdict.noWatermark) continue;
+    const idx =
+      typeof verdict.candidateIndex === 'number'
+        ? Math.round(verdict.candidateIndex)
+        : -1;
+    if (idx < 0 || idx >= candidates.length) continue;
+
+    const cleanName = String(verdict.colorName || '')
+      .replace(/["'<>|]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 40);
+    if (!cleanName) continue;
+
+    const key = cleanName.toLowerCase();
+    if (seenColorNames.has(key)) continue;
+    seenColorNames.add(key);
+
+    const cand = candidates[idx];
+    out.push({
+      name: cleanName,
+      hex: normalizeHexColor(verdict.hex),
+      imageUrl: cand.imageUrl,
+      sourcePageUrl: cand.sourcePageUrl,
+    });
+
+    if (out.length >= 6) break;
+  }
+
+  return out;
 }

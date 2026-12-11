@@ -38,6 +38,8 @@ export interface ProductColor {
   name: string;
   hex: string;
   imageUrl?: string;
+  source?: 'uploaded' | 'web';
+  sourcePageUrl?: string;
 }
 
 export function normalizeHexColor(input: string | null | undefined): string {

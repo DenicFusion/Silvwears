@@ -496,7 +496,11 @@ export async function adminSynthesizeProduct(payload: {
 export async function adminAnalyzeProductColors(payload: {
   images: GeminiImageInput[];
   name?: string;
+  brand?: string;
   cat?: string;
+  includeWebSearch?: boolean;
+  webOnly?: boolean;
+  existingColors?: Array<{ name: string; hex: string }>;
 }): Promise<{ colors: ProductColor[] }> {
   return adminFetch<{ colors: ProductColor[] }>('/api/admin/analyze-colors', {
     method: 'POST',
@@ -504,7 +508,10 @@ export async function adminAnalyzeProductColors(payload: {
   });
 }
 
-export async function adminScanStoreColors(productIds: string[]): Promise<{
+export async function adminScanStoreColors(
+  productIds: string[],
+  options?: { includeWebSearch?: boolean }
+): Promise<{
   results: Array<{
     productId: string;
     pendingColors: ProductColor[];
@@ -513,7 +520,19 @@ export async function adminScanStoreColors(productIds: string[]): Promise<{
 }> {
   return adminFetch('/api/admin/colors/scan', {
     method: 'POST',
-    body: JSON.stringify({ productIds }),
+    body: JSON.stringify({
+      productIds,
+      includeWebSearch: options?.includeWebSearch ?? true,
+    }),
+  });
+}
+
+export async function adminFetchImageData(
+  url: string
+): Promise<{ dataUrl: string; mimeType: string }> {
+  return adminFetch('/api/admin/fetch-image-data', {
+    method: 'POST',
+    body: JSON.stringify({ url }),
   });
 }
 

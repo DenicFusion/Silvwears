@@ -1,18 +1,25 @@
 import {
+  Check,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
+  ImagePlus,
   Loader2,
+  Palette,
   Plus,
   Sparkles,
   X,
 } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   adminAddCategory,
+  adminAnalyzeProductColors,
+  adminApproveProductColors,
   adminCreateProduct,
   adminDeleteProduct,
+  adminDismissProductColors,
+  adminScanStoreColors,
   adminSynthesizeProduct,
   adminUpdateProduct,
 } from '../../lib/api';
@@ -29,9 +36,11 @@ import {
   formatMoney,
   getImageUrl,
   majorToCents,
+  normalizeHexColor,
   sanitizeCategoryName,
   type Category,
   type Product,
+  type ProductColor,
   type ProductImageEntry,
   type ProductStatus,
   type SizeType,
@@ -66,6 +75,8 @@ interface EditorDraft {
   sizesText: string;
   outOfStock: boolean;
   images: ProductImageEntry[];
+  colors: ProductColor[];
+  aiDetectedColors: ProductColor[] | null;
 }
 
 function parseSizesInput(raw: string): string[] {
@@ -111,6 +122,8 @@ function buildNewDraft(settings: StorePublicSettings): EditorDraft {
     sizesText: SIZE_TYPE_DEFAULTS.clothing.join(', '),
     outOfStock: false,
     images: [],
+    colors: [],
+    aiDetectedColors: null,
   };
 }
 
@@ -159,7 +172,32 @@ function buildEditDraft(
     sizesText: resolvedSizes.join(', '),
     outOfStock: Boolean(product.outOfStock),
     images: Array.isArray(product.images) ? [...product.images] : [],
+    colors: Array.isArray(product.colors)
+      ? product.colors.map((c) => ({ ...c }))
+      : [],
+    aiDetectedColors:
+      Array.isArray(product.pendingColors) && product.pendingColors.length > 0
+        ? product.pendingColors.map((c) => ({ ...c }))
+        : null,
   };
+}
+
+function dedupeProductColors(list: ProductColor[]): ProductColor[] {
+  const seen = new Set<string>();
+  const out: ProductColor[] = [];
+  for (const c of list) {
+    const cleanName = c.name.trim().slice(0, 40);
+    if (!cleanName) continue;
+    const key = cleanName.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      name: cleanName,
+      hex: normalizeHexColor(c.hex),
+      ...(c.imageUrl?.trim() ? { imageUrl: c.imageUrl.trim() } : {}),
+    });
+  }
+  return out;
 }
 
 export function AdminProductsTab({
@@ -174,14 +212,57 @@ export function AdminProductsTab({
   const [savingMode, setSavingMode] = useState<ProductStatus | null>(null);
   const [uploadProgress, setUploadProgress] = useState<string | null>(null);
   const [synthesizing, setSynthesizing] = useState(false);
+  const [detectingColors, setDetectingColors] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
+  // Store-wide AI color scan & admin review state
+  const [scanPanelOpen, setScanPanelOpen] = useState(false);
+  const [scanningColors, setScanningColors] = useState(false);
+  const [scanProgress, setScanProgress] = useState<{ done: number; total: number } | null>(null);
+  const [busyReviewId, setBusyReviewId] = useState<string | null>(null);
+  const [approvingAll, setApprovingAll] = useState(false);
+  const [reviewEdits, setReviewEdits] = useState<
+    Record<string, { colors: ProductColor[]; images: ProductImageEntry[] }>
+  >({});
+
+  const scanAbortRef = useRef(false);
   const dataUrlCacheRef = useRef<Map<string, string>>(new Map());
 
   const notify = (msg: string, tone: AdminToastTone = 'info') => {
     onMessage(msg);
     onToast?.(msg, tone);
   };
+
+  const pendingQueue = useMemo(
+    () =>
+      products.filter(
+        (p) => Array.isArray(p.pendingColors) && p.pendingColors.length > 0
+      ),
+    [products]
+  );
+
+  const coloredCount = useMemo(
+    () =>
+      products.filter((p) => Array.isArray(p.colors) && p.colors.length > 0).length,
+    [products]
+  );
+
+  useEffect(() => {
+    setReviewEdits((prev) => {
+      const next: Record<string, { colors: ProductColor[]; images: ProductImageEntry[] }> = {};
+      for (const p of pendingQueue) {
+        if (prev[p.id]) {
+          next[p.id] = prev[p.id];
+        } else {
+          next[p.id] = {
+            colors: (p.pendingColors || []).map((c) => ({ ...c })),
+            images: [...(p.images || [])],
+          };
+        }
+      }
+      return next;
+    });
+  }, [pendingQueue]);
 
   const knownBrands = useMemo(() => {
     const map = new Map<string, string>();
@@ -315,9 +396,23 @@ export function AdminProductsTab({
   };
 
   const removePhoto = (idx: number) => {
-    setDraft((prev) =>
-      prev ? { ...prev, images: prev.images.filter((_, i) => i !== idx) } : prev
-    );
+    setDraft((prev) => {
+      if (!prev) return prev;
+      const removedUrl = getImageUrl(prev.images[idx]);
+      const nextImages = prev.images.filter((_, i) => i !== idx);
+      return {
+        ...prev,
+        images: nextImages,
+        colors: prev.colors.map((c) =>
+          c.imageUrl === removedUrl ? { ...c, imageUrl: undefined } : c
+        ),
+        aiDetectedColors: prev.aiDetectedColors
+          ? prev.aiDetectedColors.map((c) =>
+              c.imageUrl === removedUrl ? { ...c, imageUrl: undefined } : c
+            )
+          : null,
+      };
+    });
   };
 
   const movePhoto = (idx: number, direction: -1 | 1) => {
@@ -332,10 +427,22 @@ export function AdminProductsTab({
     });
   };
 
+  const buildImagePayload = (entries: ProductImageEntry[]) =>
+    entries
+      .slice(0, 8)
+      .map((entry) => {
+        const url = getImageUrl(entry);
+        const cached = dataUrlCacheRef.current.get(url);
+        return cached
+          ? { image: cached, imageUrl: url }
+          : { imageUrl: url };
+      })
+      .filter((x) => x.image || x.imageUrl);
+
   const handleSynthesize = async () => {
     if (!draft) return;
-    const mainPhotoUrl = getImageUrl(draft.images[0]);
-    if (!mainPhotoUrl) {
+    const payloadImages = buildImagePayload(draft.images);
+    if (payloadImages.length === 0) {
       notify('Upload a product image first, then tap AI Synthesize.', 'err');
       return;
     }
@@ -345,10 +452,8 @@ export function AdminProductsTab({
       const currentCategories = settings.categories?.length
         ? settings.categories
         : DEFAULT_CATEGORIES;
-      const cachedDataUrl = dataUrlCacheRef.current.get(mainPhotoUrl);
       const result = await adminSynthesizeProduct({
-        image: cachedDataUrl,
-        imageUrl: cachedDataUrl ? undefined : mainPhotoUrl,
+        images: payloadImages,
         brands: knownBrands,
         categories: currentCategories,
         tone: settings.aiTone || DEFAULT_AI_TONE,
@@ -412,6 +517,10 @@ export function AdminProductsTab({
           ? String(calcSellingMajor(result.base_price, markupNum))
           : prev.price;
 
+        const detectedColors = Array.isArray(result.colors)
+          ? result.colors.map((c) => ({ ...c }))
+          : [];
+
         return {
           ...prev,
           name: nextName,
@@ -424,13 +533,18 @@ export function AdminProductsTab({
           sizeType: nextSizeType,
           sizesText: nextSizes,
           slug: prev.slugAuto ? slugifyProductName(nextName) : prev.slug,
+          aiDetectedColors:
+            detectedColors.length > 0 ? detectedColors : prev.aiDetectedColors,
         };
       });
 
       if (addedNewCat) {
         notify(`Added new category "${addedNewCat}".`, 'ok');
       } else {
-        notify('Product details synthesized. Review and edit before saving.', 'ok');
+        notify(
+          'Product details and colors detected. Review before saving.',
+          'ok'
+        );
       }
     } catch (err) {
       notify(
@@ -441,6 +555,77 @@ export function AdminProductsTab({
       );
     } finally {
       setSynthesizing(false);
+    }
+  };
+
+  const handleDetectColors = async () => {
+    if (!draft) return;
+    const payloadImages = buildImagePayload(draft.images);
+    if (payloadImages.length === 0) {
+      notify('Upload at least one photo first.', 'err');
+      return;
+    }
+
+    setDetectingColors(true);
+    try {
+      const { colors } = await adminAnalyzeProductColors({
+        images: payloadImages,
+        name: draft.name,
+        cat: draft.cat,
+      });
+      if (!colors || colors.length === 0) {
+        notify('No clear product colors were detected. Add colors manually below.', 'info');
+        return;
+      }
+      setDraft((prev) => (prev ? { ...prev, aiDetectedColors: colors } : prev));
+      notify(`Detected ${colors.length} color(s) for review.`, 'ok');
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : 'Color detection failed.',
+        'err'
+      );
+    } finally {
+      setDetectingColors(false);
+    }
+  };
+
+  const handleUploadColorPhoto = async (colorIdx: number, file: File | null) => {
+    if (!draft || !file) return;
+    if (draft.images.length >= 8) {
+      notify('Maximum of 8 photos per product. Remove a photo first.', 'err');
+      return;
+    }
+    setUploadProgress('Uploading color photo…');
+    try {
+      let previewDataUrl = '';
+      const { url, publicId } = await uploadToCloudinary(file, {
+        folder: 'silvwears/products',
+        onPreviewReady: (dataUrl) => {
+          previewDataUrl = dataUrl;
+        },
+        onProgress: (pct) => {
+          setUploadProgress(`Uploading color photo (${pct}%)…`);
+        },
+      });
+      if (previewDataUrl) {
+        dataUrlCacheRef.current.set(url, previewDataUrl);
+      }
+      setDraft((prev) => {
+        if (!prev) return prev;
+        const nextColors = prev.colors.map((c, idx) =>
+          idx === colorIdx ? { ...c, imageUrl: url } : c
+        );
+        return {
+          ...prev,
+          images: [...prev.images, { url, publicId }],
+          colors: nextColors,
+        };
+      });
+      notify('Color photo added and linked.', 'ok');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Upload failed.', 'err');
+    } finally {
+      setUploadProgress(null);
     }
   };
 
@@ -479,6 +664,7 @@ export function AdminProductsTab({
     const cleanSlug = slugifyProductName(draft.slug || cleanName);
     const parsedSizes =
       draft.sizeType === 'none' ? [] : parseSizesInput(draft.sizesText);
+    const cleanColors = dedupeProductColors(draft.colors);
 
     const payload = {
       name: cleanName,
@@ -501,6 +687,8 @@ export function AdminProductsTab({
           : parsedSizes.length > 0
             ? parsedSizes
             : null,
+      colors: cleanColors.length > 0 ? cleanColors : null,
+      pendingColors: null,
     };
 
     setSavingMode(targetStatus);
@@ -552,10 +740,179 @@ export function AdminProductsTab({
     }
   };
 
+  const handleRunStoreColorScan = async (mode: 'missing' | 'all') => {
+    const targets = products.filter((p) => {
+      if (!Array.isArray(p.images) || p.images.length === 0) return false;
+      if (mode === 'all') return true;
+      const hasApproved = Array.isArray(p.colors) && p.colors.length > 0;
+      const hasPending =
+        Array.isArray(p.pendingColors) && p.pendingColors.length > 0;
+      return !hasApproved && !hasPending;
+    });
+
+    if (targets.length === 0) {
+      notify(
+        mode === 'missing'
+          ? 'All products with photos already have colors or are queued for review.'
+          : 'No products have uploaded photos to scan.',
+        'info'
+      );
+      return;
+    }
+
+    scanAbortRef.current = false;
+    setScanPanelOpen(true);
+    setScanningColors(true);
+    setScanProgress({ done: 0, total: targets.length });
+
+    let scanned = 0;
+    let queued = 0;
+    try {
+      for (let i = 0; i < targets.length; i += 2) {
+        if (scanAbortRef.current) break;
+        const batchIds = targets.slice(i, i + 2).map((p) => p.id);
+        const res = await adminScanStoreColors(batchIds);
+        for (const r of res.results || []) {
+          if (r.pendingColors && r.pendingColors.length > 0) queued++;
+        }
+        scanned += batchIds.length;
+        setScanProgress({ done: scanned, total: targets.length });
+      }
+      await onRefresh();
+      notify(
+        scanAbortRef.current
+          ? `Scan stopped after ${scanned} product(s). ${queued} ready for review.`
+          : `Scanned ${scanned} product(s). ${queued} ready for color review.`,
+        'ok'
+      );
+    } catch (err) {
+      await onRefresh().catch(() => {});
+      notify(
+        err instanceof Error ? err.message : 'Color scan stopped with an error.',
+        'err'
+      );
+    } finally {
+      setScanningColors(false);
+      setScanProgress(null);
+    }
+  };
+
+  const updateReviewColors = (
+    productId: string,
+    updater: (prev: { colors: ProductColor[]; images: ProductImageEntry[] }) => {
+      colors: ProductColor[];
+      images: ProductImageEntry[];
+    }
+  ) => {
+    setReviewEdits((prev) => {
+      const prod = products.find((p) => p.id === productId);
+      const current = prev[productId] || {
+        colors: (prod?.pendingColors || []).map((c) => ({ ...c })),
+        images: [...(prod?.images || [])],
+      };
+      return { ...prev, [productId]: updater(current) };
+    });
+  };
+
+  const handleUploadReviewColorPhoto = async (
+    productId: string,
+    colorIdx: number,
+    file: File | null
+  ) => {
+    if (!file) return;
+    const prod = products.find((p) => p.id === productId);
+    const currentImages = reviewEdits[productId]?.images || prod?.images || [];
+    if (currentImages.length >= 8) {
+      notify('Maximum of 8 photos per product.', 'err');
+      return;
+    }
+    setBusyReviewId(productId);
+    try {
+      const { url, publicId } = await uploadToCloudinary(file, {
+        folder: 'silvwears/products',
+      });
+      updateReviewColors(productId, (curr) => ({
+        images: [...curr.images, { url, publicId }],
+        colors: curr.colors.map((c, idx) =>
+          idx === colorIdx ? { ...c, imageUrl: url } : c
+        ),
+      }));
+      notify('Color photo attached. Click Approve & save to publish.', 'ok');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Photo upload failed.', 'err');
+    } finally {
+      setBusyReviewId(null);
+    }
+  };
+
+  const handleApproveReviewProduct = async (productId: string) => {
+    const prod = products.find((p) => p.id === productId);
+    const edit = reviewEdits[productId] || {
+      colors: prod?.pendingColors || [],
+      images: prod?.images || [],
+    };
+    const cleanColors = dedupeProductColors(edit.colors);
+    setBusyReviewId(productId);
+    try {
+      await adminApproveProductColors([
+        {
+          productId,
+          colors: cleanColors,
+          images: edit.images,
+        },
+      ]);
+      await onRefresh();
+      notify(`Saved ${cleanColors.length} color(s) for "${prod?.name || 'product'}".`, 'ok');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not save colors.', 'err');
+    } finally {
+      setBusyReviewId(null);
+    }
+  };
+
+  const handleDismissReviewProduct = async (productId: string) => {
+    setBusyReviewId(productId);
+    try {
+      await adminDismissProductColors([productId]);
+      await onRefresh();
+      notify('Dismissed suggested colors.', 'info');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not dismiss suggestions.', 'err');
+    } finally {
+      setBusyReviewId(null);
+    }
+  };
+
+  const handleApproveAllReviews = async () => {
+    if (pendingQueue.length === 0) return;
+    setApprovingAll(true);
+    try {
+      const payload = pendingQueue.map((p) => {
+        const edit = reviewEdits[p.id] || {
+          colors: p.pendingColors || [],
+          images: p.images || [],
+        };
+        return {
+          productId: p.id,
+          colors: dedupeProductColors(edit.colors),
+          images: edit.images,
+        };
+      });
+      const res = await adminApproveProductColors(payload);
+      await onRefresh();
+      notify(`Approved and saved colors for ${res.updatedCount} product(s).`, 'ok');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Bulk approval failed.', 'err');
+    } finally {
+      setApprovingAll(false);
+    }
+  };
+
   // -------- PRODUCT EDITOR VIEW (exact admin__1__4d747823 layout) --------
   if (draft) {
     const uploading = uploadProgress !== null;
-    const busy = savingMode !== null || synthesizing || uploading;
+    const busy =
+      savingMode !== null || synthesizing || detectingColors || uploading;
     const wordCount = countWords(draft.description);
     const priceCents = majorToCents(Number(draft.price));
     const costCents =
@@ -687,8 +1044,8 @@ export function AdminProductsTab({
             </button>
           </div>
           <div className="text-xs text-[var(--muted)]">
-            The first photo is the cover. AI reads it to fill the form, and you
-            can edit everything afterwards.
+            AI analyzes all uploaded photos to fill the product details and
+            detect every available color automatically.
           </div>
         </div>
 
@@ -877,6 +1234,248 @@ export function AdminProductsTab({
           </label>
         </div>
 
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="m-0!">Colors</h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={draft.images.length === 0 || busy}
+              onClick={handleDetectColors}
+              className="sw-admx"
+            >
+              {detectingColors ? (
+                <Loader2 size={13} className="animate-spin" />
+              ) : (
+                <Sparkles size={13} />
+              )}
+              <span>{detectingColors ? 'Scanning photos…' : 'Detect colors'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                updateDraft({
+                  colors: [
+                    ...draft.colors,
+                    {
+                      name: '',
+                      hex: '#12151F',
+                      ...(getImageUrl(draft.images[0])
+                        ? { imageUrl: getImageUrl(draft.images[0]) }
+                        : {}),
+                    },
+                  ],
+                })
+              }
+              className="sw-admx"
+            >
+              <Plus size={13} />
+              <span>Add color</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="sw-arow">
+          {draft.aiDetectedColors && draft.aiDetectedColors.length > 0 && (
+            <div className="rounded-xl border border-[var(--accent)]/40 bg-[var(--accent)]/8 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[var(--ink)]">
+                  AI detected {draft.aiDetectedColors.length} color(s) across photos
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateDraft({
+                        colors: dedupeProductColors([
+                          ...draft.colors,
+                          ...(draft.aiDetectedColors || []),
+                        ]),
+                        aiDetectedColors: null,
+                      })
+                    }
+                    className="sw-admp px-2.5! py-1! text-xs!"
+                  >
+                    <Check size={12} />
+                    <span>Apply all</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateDraft({ aiDetectedColors: null })}
+                    className="sw-admx px-2.5! py-1! text-xs!"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+
+              <div className="mt-2.5 flex flex-wrap gap-2">
+                {draft.aiDetectedColors.map((ac, aIdx) => (
+                  <div
+                    key={`${ac.name}-${aIdx}`}
+                    className="flex items-center gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-2 py-1 text-xs"
+                  >
+                    <span
+                      className="h-4 w-4 shrink-0 rounded-full border border-black/20"
+                      style={{ backgroundColor: normalizeHexColor(ac.hex) }}
+                    />
+                    {ac.imageUrl && (
+                      <img
+                        src={ac.imageUrl}
+                        alt=""
+                        referrerPolicy="no-referrer"
+                        className="h-5 w-5 rounded object-cover"
+                      />
+                    )}
+                    <span className="font-semibold">{ac.name}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateDraft({
+                          colors: dedupeProductColors([...draft.colors, ac]),
+                          aiDetectedColors:
+                            (draft.aiDetectedColors || []).filter(
+                              (_, i) => i !== aIdx
+                            ),
+                        })
+                      }
+                      className="text-[var(--accent)] hover:underline"
+                    >
+                      + Use
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {draft.colors.length === 0 ? (
+            <p className="m-0 text-xs text-[var(--muted)]">
+              No colors set. Tap <b>Detect colors</b> to analyze all uploaded
+              photos or click <b>Add color</b> to pick colors manually and link
+              a photo to each color.
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              {draft.colors.map((c, cIdx) => {
+                const draftImgUrls = draft.images.map(getImageUrl).filter(Boolean);
+                return (
+                  <div
+                    key={cIdx}
+                    className="rounded-xl border border-[var(--line)] bg-[var(--bg)] p-2.5"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="color"
+                        aria-label={`Color swatch ${cIdx + 1}`}
+                        value={normalizeHexColor(c.hex)}
+                        onChange={(e) => {
+                          const next = [...draft.colors];
+                          next[cIdx] = { ...next[cIdx], hex: e.target.value.toUpperCase() };
+                          updateDraft({ colors: next });
+                        }}
+                        className="h-9 w-10 cursor-pointer rounded-lg border border-[var(--line)] bg-transparent p-0.5"
+                      />
+                      <input
+                        type="text"
+                        value={c.name}
+                        maxLength={40}
+                        placeholder="Color name (e.g. Navy Blue)"
+                        onChange={(e) => {
+                          const next = [...draft.colors];
+                          next[cIdx] = { ...next[cIdx], name: e.target.value };
+                          updateDraft({ colors: next });
+                        }}
+                        className="sw-si min-w-[140px] flex-1 bg-[var(--surface)]!"
+                      />
+                      {draft.images.length < 8 && (
+                        <label className="sw-admx px-2.5! py-1.5! text-xs!">
+                          <ImagePlus size={12} />
+                          <span>Add photo</span>
+                          <input
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp,image/*"
+                            hidden
+                            disabled={uploading}
+                            onChange={(e) => {
+                              handleUploadColorPhoto(cIdx, e.target.files?.[0] || null);
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+                      )}
+                      <button
+                        type="button"
+                        aria-label={`Remove color ${c.name || cIdx + 1}`}
+                        onClick={() =>
+                          updateDraft({
+                            colors: draft.colors.filter((_, i) => i !== cIdx),
+                          })
+                        }
+                        className="sw-admx px-2! py-1.5! text-[#D6453D]!"
+                      >
+                        <X size={13} />
+                      </button>
+                    </div>
+
+                    {draftImgUrls.length > 0 && (
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] text-[var(--muted)]">
+                          Photo:
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = [...draft.colors];
+                            next[cIdx] = { ...next[cIdx], imageUrl: undefined };
+                            updateDraft({ colors: next });
+                          }}
+                          className={`rounded-md border px-2 py-0.5 text-[11px] ${
+                            !c.imageUrl
+                              ? 'border-[var(--accent)] font-bold text-[var(--accent)]'
+                              : 'border-[var(--line)] text-[var(--muted)]'
+                          }`}
+                        >
+                          None
+                        </button>
+                        {draftImgUrls.map((url, imgIdx) => {
+                          const selected = c.imageUrl === url;
+                          return (
+                            <button
+                              key={`${url}-${imgIdx}`}
+                              type="button"
+                              onClick={() => {
+                                const next = [...draft.colors];
+                                next[cIdx] = { ...next[cIdx], imageUrl: url };
+                                updateDraft({ colors: next });
+                              }}
+                              aria-label={`Link photo ${imgIdx + 1} to ${c.name || 'color'}`}
+                              aria-pressed={selected}
+                              className={`h-8 w-8 overflow-hidden rounded-md border-2 p-0 transition ${
+                                selected
+                                  ? 'border-[var(--accent)] ring-1 ring-[var(--accent)]'
+                                  : 'border-transparent opacity-65 hover:opacity-100'
+                              }`}
+                            >
+                              <img
+                                src={url}
+                                alt=""
+                                referrerPolicy="no-referrer"
+                                className="h-full w-full object-cover"
+                              />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
         <div className="mt-3.5 grid grid-cols-2 gap-2.5">
           <button
             type="button"
@@ -917,10 +1516,24 @@ export function AdminProductsTab({
   // -------- PRODUCTS LIST VIEW (exact admin__1__4d747823 vList2) --------
   return (
     <div>
-      <div className="grid grid-cols-2 items-center gap-2.5">
+      <div className="flex flex-wrap items-center gap-2.5">
         <button type="button" onClick={openNewProduct} className="sw-admp">
           <Plus size={14} />
           <span>New product</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setScanPanelOpen((prev) => !prev)}
+          className="sw-admx"
+        >
+          <Palette size={14} />
+          <span>AI Color Scan</span>
+          {pendingQueue.length > 0 && (
+            <span className="ml-1 inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[var(--accent)] px-1.5 text-[11px] font-bold text-[var(--aink)]">
+              {pendingQueue.length}
+            </span>
+          )}
         </button>
 
         <input
@@ -929,9 +1542,275 @@ export function AdminProductsTab({
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Search products"
           aria-label="Search products"
-          className="sw-si"
+          className="sw-si min-w-[160px] flex-1"
         />
       </div>
+
+      {(scanPanelOpen || pendingQueue.length > 0) && (
+        <div className="sw-arow mt-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <b className="text-sm">Website Color Check &amp; Review</b>
+              <div className="text-xs text-[var(--muted)]">
+                {coloredCount}/{products.length} products have colors ·{' '}
+                {pendingQueue.length} awaiting review
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {scanningColors ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    scanAbortRef.current = true;
+                  }}
+                  className="sw-admx text-[#D6453D]!"
+                >
+                  <Loader2 size={13} className="animate-spin" />
+                  <span>
+                    Scanning {scanProgress?.done ?? 0}/{scanProgress?.total ?? 0}{' '}
+                    · Stop
+                  </span>
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleRunStoreColorScan('missing')}
+                    className="sw-admp"
+                  >
+                    <Sparkles size={13} />
+                    <span>Scan missing colors</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleRunStoreColorScan('all')}
+                    className="sw-admx"
+                  >
+                    <span>Scan all products</span>
+                  </button>
+                </>
+              )}
+              {pendingQueue.length > 0 && (
+                <button
+                  type="button"
+                  disabled={approvingAll || scanningColors}
+                  onClick={handleApproveAllReviews}
+                  className="sw-admp"
+                >
+                  <Check size={13} />
+                  <span>
+                    {approvingAll
+                      ? 'Saving…'
+                      : `Approve all (${pendingQueue.length})`}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {pendingQueue.length === 0 ? (
+            <p className="m-0 text-xs text-[var(--muted)]">
+              Run <b>Scan missing colors</b> to inspect product photos across the
+              store with AI and stage detected colors and linked images here for
+              your approval.
+            </p>
+          ) : (
+            <div className="mt-2 space-y-3">
+              {pendingQueue.map((p) => {
+                const edit = reviewEdits[p.id] || {
+                  colors: (p.pendingColors || []).map((c) => ({ ...c })),
+                  images: [...(p.images || [])],
+                };
+                const imgUrls = edit.images.map(getImageUrl).filter(Boolean);
+                const isBusy = busyReviewId === p.id || approvingAll;
+
+                return (
+                  <div
+                    key={p.id}
+                    className="rounded-xl border border-[var(--line)] bg-[var(--bg)] p-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        {imgUrls[0] && (
+                          <img
+                            src={imgUrls[0]}
+                            alt=""
+                            referrerPolicy="no-referrer"
+                            className="h-10 w-10 shrink-0 rounded-lg object-cover"
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <b className="block truncate text-sm">{p.name}</b>
+                          <span className="text-xs text-[var(--muted)]">
+                            {p.cat} · {imgUrls.length} photo(s)
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() =>
+                            updateReviewColors(p.id, (curr) => ({
+                              ...curr,
+                              colors: [
+                                ...curr.colors,
+                                { name: '', hex: '#12151F', imageUrl: imgUrls[0] },
+                              ],
+                            }))
+                          }
+                          className="sw-admx px-2.5! py-1! text-xs!"
+                        >
+                          <Plus size={12} />
+                          <span>Color</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleApproveReviewProduct(p.id)}
+                          className="sw-admp px-3! py-1! text-xs!"
+                        >
+                          <Check size={12} />
+                          <span>Approve &amp; save</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleDismissReviewProduct(p.id)}
+                          className="sw-admx px-2.5! py-1! text-xs!"
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="mt-2.5 space-y-2">
+                      {edit.colors.map((c, cIdx) => (
+                        <div
+                          key={cIdx}
+                          className="rounded-lg border border-[var(--line)] bg-[var(--surface)] p-2"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              type="color"
+                              aria-label={`${p.name} color ${cIdx + 1}`}
+                              value={normalizeHexColor(c.hex)}
+                              onChange={(e) =>
+                                updateReviewColors(p.id, (curr) => ({
+                                  ...curr,
+                                  colors: curr.colors.map((item, idx) =>
+                                    idx === cIdx
+                                      ? { ...item, hex: e.target.value.toUpperCase() }
+                                      : item
+                                  ),
+                                }))
+                              }
+                              className="h-8 w-9 cursor-pointer rounded border border-[var(--line)] bg-transparent p-0.5"
+                            />
+                            <input
+                              type="text"
+                              value={c.name}
+                              maxLength={40}
+                              placeholder="Color name"
+                              onChange={(e) =>
+                                updateReviewColors(p.id, (curr) => ({
+                                  ...curr,
+                                  colors: curr.colors.map((item, idx) =>
+                                    idx === cIdx ? { ...item, name: e.target.value } : item
+                                  ),
+                                }))
+                              }
+                              className="sw-si min-w-[120px] flex-1 py-1.5! text-xs!"
+                            />
+                            {edit.images.length < 8 && (
+                              <label className="sw-admx px-2! py-1! text-[11px]!">
+                                <ImagePlus size={12} />
+                                <span>Add color photo</span>
+                                <input
+                                  type="file"
+                                  accept="image/jpeg,image/png,image/webp,image/*"
+                                  hidden
+                                  disabled={isBusy}
+                                  onChange={(e) => {
+                                    handleUploadReviewColorPhoto(
+                                      p.id,
+                                      cIdx,
+                                      e.target.files?.[0] || null
+                                    );
+                                    e.target.value = '';
+                                  }}
+                                />
+                              </label>
+                            )}
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                updateReviewColors(p.id, (curr) => ({
+                                  ...curr,
+                                  colors: curr.colors.filter((_, idx) => idx !== cIdx),
+                                }))
+                              }
+                              aria-label="Remove suggested color"
+                              className="sw-admx px-1.5! py-1! text-[#D6453D]!"
+                            >
+                              <X size={12} />
+                            </button>
+                          </div>
+
+                          {imgUrls.length > 0 && (
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                              <span className="text-[11px] text-[var(--muted)]">
+                                Linked photo:
+                              </span>
+                              {imgUrls.map((url, imgIdx) => {
+                                const selected = c.imageUrl === url;
+                                return (
+                                  <button
+                                    key={`${url}-${imgIdx}`}
+                                    type="button"
+                                    onClick={() =>
+                                      updateReviewColors(p.id, (curr) => ({
+                                        ...curr,
+                                        colors: curr.colors.map((item, idx) =>
+                                          idx === cIdx
+                                            ? {
+                                                ...item,
+                                                imageUrl: selected ? undefined : url,
+                                              }
+                                            : item
+                                        ),
+                                      }))
+                                    }
+                                    className={`h-7 w-7 overflow-hidden rounded border-2 p-0 transition ${
+                                      selected
+                                        ? 'border-[var(--accent)] opacity-100'
+                                        : 'border-transparent opacity-60 hover:opacity-100'
+                                    }`}
+                                  >
+                                    <img
+                                      src={url}
+                                      alt=""
+                                      referrerPolicy="no-referrer"
+                                      className="h-full w-full object-cover"
+                                    />
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {filteredProducts.length === 0 ? (
         <p className="sw-admmsg px-0!">
@@ -943,6 +1822,9 @@ export function AdminProductsTab({
         filteredProducts.map((p) => {
           const thumb = getImageUrl(p.images?.[0]);
           const isDraft = p.status === 'draft';
+          const colors = Array.isArray(p.colors) ? p.colors : [];
+          const hasPending =
+            Array.isArray(p.pendingColors) && p.pendingColors.length > 0;
           return (
             <div key={p.id} className="sw-arow sw-prow">
               <div className="sw-pth">
@@ -965,6 +1847,28 @@ export function AdminProductsTab({
                   {formatMoney(p.priceCents, settings.currency)}
                   {p.stockQty != null ? ` · ${p.stockQty} in stock` : ''}
                 </div>
+                {(colors.length > 0 || hasPending) && (
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                    {colors.slice(0, 6).map((c) => (
+                      <span
+                        key={c.name}
+                        title={c.name}
+                        className="inline-block h-3 w-3 rounded-full border border-black/25"
+                        style={{ backgroundColor: normalizeHexColor(c.hex) }}
+                      />
+                    ))}
+                    {colors.length > 6 && (
+                      <span className="text-[11px] text-[var(--muted)]">
+                        +{colors.length - 6}
+                      </span>
+                    )}
+                    {hasPending && (
+                      <span className="rounded bg-[#E0B84A]/20 px-1.5 py-0.5 text-[10px] font-bold text-[#9A7409]">
+                        Review colors
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
 
               <span className={`st-badge ${isDraft ? 'st-New' : 'st-Paid'}`}>

@@ -34,6 +34,26 @@ export function getImagePublicId(
   return entry.publicId || undefined;
 }
 
+export interface ProductColor {
+  name: string;
+  hex: string;
+  imageUrl?: string;
+}
+
+export function normalizeHexColor(input: string | null | undefined): string {
+  const raw = String(input || '').trim();
+  const sixMatch = raw.match(/^#?([0-9a-fA-F]{6})$/);
+  if (sixMatch) {
+    return `#${sixMatch[1].toUpperCase()}`;
+  }
+  const threeMatch = raw.match(/^#?([0-9a-fA-F]{3})$/);
+  if (threeMatch) {
+    const [r, g, b] = threeMatch[1].split('');
+    return `#${r}${r}${g}${g}${b}${b}`.toUpperCase();
+  }
+  return '#6B7280';
+}
+
 export interface Product {
   id: string;
   name: string;
@@ -51,6 +71,8 @@ export interface Product {
   description?: string;
   sizeType?: SizeType;
   sizes?: string[];
+  colors?: ProductColor[];
+  pendingColors?: ProductColor[];
   sortOrder: number;
   createdAt: number;
   updatedAt: number;
@@ -60,6 +82,7 @@ export interface OrderItem {
   productId: string;
   name: string;
   size?: string;
+  color?: string;
   qty: number;
   priceCents: number;
   costCents: number;
@@ -271,22 +294,46 @@ export interface AdminPaymentSecretSummary {
 export interface CartEntry {
   productId: string;
   size?: string;
+  color?: string;
   qty: number;
 }
 
-export function makeCartKey(productId: string, size?: string): string {
-  const cleanSize = size?.trim();
+export function makeCartKey(
+  productId: string,
+  size?: string,
+  color?: string
+): string {
+  const cleanSize = size?.trim() || '';
+  const cleanColor = color?.trim() || '';
+  if (cleanColor) {
+    return `${productId}::${cleanSize}::${cleanColor}`;
+  }
   return cleanSize ? `${productId}::${cleanSize}` : productId;
 }
 
-export function parseCartKey(key: string): { productId: string; size?: string } {
-  const idx = key.indexOf('::');
-  if (idx === -1) {
+export function parseCartKey(key: string): {
+  productId: string;
+  size?: string;
+  color?: string;
+} {
+  const firstIdx = key.indexOf('::');
+  if (firstIdx === -1) {
     return { productId: key };
   }
-  const productId = key.slice(0, idx);
-  const size = key.slice(idx + 2).trim();
-  return size ? { productId, size } : { productId };
+  const productId = key.slice(0, firstIdx);
+  const rest = key.slice(firstIdx + 2);
+  const secondIdx = rest.indexOf('::');
+  if (secondIdx === -1) {
+    const size = rest.trim();
+    return size ? { productId, size } : { productId };
+  }
+  const size = rest.slice(0, secondIdx).trim();
+  const color = rest.slice(secondIdx + 2).trim();
+  return {
+    productId,
+    ...(size ? { size } : {}),
+    ...(color ? { color } : {}),
+  };
 }
 
 const CURRENCY_SYMBOLS: Record<string, string> = {

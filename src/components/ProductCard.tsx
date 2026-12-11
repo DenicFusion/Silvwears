@@ -4,7 +4,12 @@ import { Link } from 'react-router-dom';
 import type { PublicProduct } from '../lib/api';
 import { getCategoryPattern, getProductSizes } from '../shared/defaults';
 import { getProductSalePricing } from '../shared/promotions';
-import { formatMoney, makeCartKey, type Promotion } from '../shared/types';
+import {
+  formatMoney,
+  makeCartKey,
+  normalizeHexColor,
+  type Promotion,
+} from '../shared/types';
 
 interface ProductCardProps {
   product: PublicProduct;
@@ -13,10 +18,11 @@ interface ProductCardProps {
   promotions?: Promotion[];
   featured?: boolean;
   oneSizeQty: number;
+  getLineQty?: (productId: string, size?: string, color?: string) => number;
   totalProductQty: number;
   wishlisted?: boolean;
   onToggleWishlist?: (productId: string) => void;
-  onAddOneSize: (productId: string) => void;
+  onAddOneSize: (productId: string, color?: string) => void;
   onAdjustOneSize: (cartKey: string, delta: number) => void;
 }
 
@@ -27,6 +33,7 @@ export function ProductCard({
   promotions = [],
   featured = false,
   oneSizeQty,
+  getLineQty,
   totalProductQty,
   wishlisted = false,
   onToggleWishlist,
@@ -39,16 +46,38 @@ export function ProductCard({
   const [inView, setInView] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [selectedColorIdx, setSelectedColorIdx] = useState<number | null>(null);
 
   const images = product.images || [];
   const hasMultipleImages = images.length > 1;
   const sizes = getProductSizes(product);
   const hasSizes = sizes.length > 0;
-  const productUrl = `/product/${encodeURIComponent(product.slug || product.id)}`;
+  const colors = Array.isArray(product.colors) ? product.colors : [];
+  const hasColors = colors.length > 0;
+  const hasMultipleColors = colors.length > 1;
+
+  const activeColor =
+    selectedColorIdx !== null && colors[selectedColorIdx]
+      ? colors[selectedColorIdx]
+      : colors.length === 1
+        ? colors[0]
+        : null;
+  const activeColorName = activeColor?.name;
+
+  const baseProductUrl = `/product/${encodeURIComponent(product.slug || product.id)}`;
+  const productUrl = activeColorName
+    ? `${baseProductUrl}?color=${encodeURIComponent(activeColorName)}`
+    : baseProductUrl;
   const displayTitle = product.shortName?.trim() || product.name;
   const atStockLimit =
     typeof product.stockQty === 'number' && totalProductQty >= product.stockQty;
   const sale = getProductSalePricing(product, promotions);
+  const activeQty =
+    getLineQty && activeColorName
+      ? getLineQty(product.id, undefined, activeColorName)
+      : oneSizeQty;
+  const needsOptionPage =
+    hasSizes || (hasMultipleColors && selectedColorIdx === null);
 
   // Observe card visibility as shopper scrolls on home/shop so multi-image cards auto-swipe
   useEffect(() => {
@@ -69,19 +98,34 @@ export function ProductCard({
   }, [hasMultipleImages]);
 
   useEffect(() => {
-    if (!hasMultipleImages || !inView || hovered) return;
+    if (!hasMultipleImages || !inView || hovered || selectedColorIdx !== null) return;
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const timer = window.setInterval(() => {
       setImgIdx((prev) => (prev + 1) % images.length);
     }, 3200);
     return () => window.clearInterval(timer);
-  }, [hasMultipleImages, inView, hovered, images.length]);
+  }, [hasMultipleImages, inView, hovered, selectedColorIdx, images.length]);
 
   useEffect(() => {
     if (imgIdx >= images.length && images.length > 0) {
       setImgIdx(0);
     }
   }, [imgIdx, images.length]);
+
+  const handleSelectSwatch = (cIdx: number) => {
+    setSelectedColorIdx(cIdx);
+    const chosen = colors[cIdx];
+    if (chosen?.imageUrl) {
+      const matchedImgIdx = images.indexOf(chosen.imageUrl);
+      if (matchedImgIdx >= 0) {
+        setImgIdx(matchedImgIdx);
+        return;
+      }
+    }
+    if (images.length > 1) {
+      setImgIdx(cIdx % images.length);
+    }
+  };
 
   const handleTouchStart = (e: TouchEvent) => {
     if (!hasMultipleImages) return;
@@ -105,7 +149,7 @@ export function ProductCard({
   const handleShare = async (e: MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.stopPropagation();
-    const shareUrl = `${window.location.origin}${productUrl}`;
+    const shareUrl = `${window.location.origin}${baseProductUrl}`;
     const shareData = {
       title: `${product.name} — ${storeName}`,
       text: `Check out ${product.name} on ${storeName}`,
@@ -250,6 +294,41 @@ export function ProductCard({
           <h3 className="sw-card-title">{displayTitle}</h3>
         </Link>
 
+        {hasColors && (
+          <div
+            className="flex flex-wrap items-center gap-1.5"
+            role="group"
+            aria-label={`Colors for ${product.name}`}
+          >
+            {colors.slice(0, 5).map((c, cIdx) => {
+              const isSelected =
+                selectedColorIdx === cIdx ||
+                (colors.length === 1 && selectedColorIdx === null);
+              return (
+                <button
+                  key={c.name}
+                  type="button"
+                  title={c.name}
+                  aria-label={`Select color ${c.name}`}
+                  aria-pressed={isSelected}
+                  onClick={() => handleSelectSwatch(cIdx)}
+                  className={`h-4 w-4 cursor-pointer rounded-full border p-0 transition ${
+                    isSelected
+                      ? 'scale-110 border-[var(--ink)] ring-2 ring-[var(--accent)] ring-offset-1 ring-offset-[var(--surface)]'
+                      : 'border-black/25 hover:scale-110'
+                  }`}
+                  style={{ backgroundColor: normalizeHexColor(c.hex) }}
+                />
+              );
+            })}
+            {colors.length > 5 && (
+              <span className="text-[11px] font-medium text-[var(--muted)]">
+                +{colors.length - 5}
+              </span>
+            )}
+          </div>
+        )}
+
         <div className="sw-card-row">
           <div className="flex flex-wrap items-baseline gap-1.5">
             <span
@@ -268,11 +347,11 @@ export function ProductCard({
             <button type="button" disabled className="sw-card-add">
               Sold out
             </button>
-          ) : hasSizes ? (
+          ) : needsOptionPage ? (
             <Link to={productUrl} className="sw-card-add transition hover:brightness-110">
-              Select size
+              {hasSizes ? 'Select size' : 'Select color'}
             </Link>
-          ) : oneSizeQty > 0 ? (
+          ) : activeQty > 0 ? (
             <div
               className="sw-stp sw-card-stp"
               role="group"
@@ -280,16 +359,20 @@ export function ProductCard({
             >
               <button
                 type="button"
-                onClick={() => onAdjustOneSize(makeCartKey(product.id), -1)}
+                onClick={() =>
+                  onAdjustOneSize(makeCartKey(product.id, undefined, activeColorName), -1)
+                }
                 aria-label={`Remove one ${product.name}`}
               >
                 −
               </button>
-              <b>{oneSizeQty}</b>
+              <b>{activeQty}</b>
               <button
                 type="button"
                 disabled={atStockLimit}
-                onClick={() => onAdjustOneSize(makeCartKey(product.id), 1)}
+                onClick={() =>
+                  onAdjustOneSize(makeCartKey(product.id, undefined, activeColorName), 1)
+                }
                 aria-label={`Add one ${product.name}`}
               >
                 +
@@ -298,7 +381,7 @@ export function ProductCard({
           ) : (
             <button
               type="button"
-              onClick={() => onAddOneSize(product.id)}
+              onClick={() => onAddOneSize(product.id, activeColorName)}
               aria-label={`Add ${product.name} to cart`}
               className="sw-card-add transition hover:brightness-110"
             >

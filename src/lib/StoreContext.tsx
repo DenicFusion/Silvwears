@@ -43,9 +43,9 @@ interface StoreContextValue {
   cartCount: number;
   drawerOpen: boolean;
   setDrawerOpen: (open: boolean) => void;
-  getLineQty: (productId: string, size?: string) => number;
+  getLineQty: (productId: string, size?: string, color?: string) => number;
   getProductTotalQty: (productId: string) => number;
-  addToCart: (productId: string, size?: string) => void;
+  addToCart: (productId: string, size?: string, color?: string) => void;
   adjustQty: (cartKey: string, delta: number) => void;
   clearCart: () => void;
   wishlistIds: string[];
@@ -254,8 +254,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const getLineQty = useCallback(
-    (productId: string, size?: string) => {
-      const key = makeCartKey(productId, size);
+    (productId: string, size?: string, color?: string) => {
+      const key = makeCartKey(productId, size, color);
       return cart[key] || 0;
     },
     [cart]
@@ -275,10 +275,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const addToCart = useCallback(
-    (productId: string, size?: string) => {
+    (productId: string, size?: string, color?: string) => {
       const prod = products.find((p) => p.id === productId);
       if (!prod || prod.outOfStock) return;
-      const key = makeCartKey(productId, size);
+      const key = makeCartKey(productId, size, color);
       setCart((prev) => {
         let totalForProduct = 0;
         for (const [k, q] of Object.entries(prev)) {
@@ -442,7 +442,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           cartCount={cartCount}
           getProductTotalQty={getProductTotalQty}
           onToggleWishlist={toggleWishlist}
-          onAddToCart={(pid) => addToCart(pid)}
+          onAddToCart={(pid, color) => addToCart(pid, undefined, color)}
           onOpenCart={() => setDrawerOpen(true)}
         />
         <FloatingActions

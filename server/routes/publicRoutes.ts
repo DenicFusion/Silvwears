@@ -108,6 +108,7 @@ const createOrderSchema = z.object({
       z.object({
         productId: z.string().trim().min(1).max(64),
         size: z.string().trim().max(32).optional(),
+        color: z.string().trim().max(40).optional(),
         qty: z.number().int().min(1).max(50),
       })
     )
@@ -124,8 +125,12 @@ function formatDeliveryAddressLine(order: Order): string {
 
 function buildWhatsAppReceipt(storeName: string, order: Order): string {
   const lines = order.items.map((item) => {
-    const sizeSuffix = item.size ? ` (Size: ${item.size})` : '';
-    return `${item.qty} x ${item.name}${sizeSuffix} (${formatMoney(item.priceCents * item.qty, order.currency)})`;
+    const opts = [
+      item.size ? `Size: ${item.size}` : '',
+      item.color ? `Color: ${item.color}` : '',
+    ].filter(Boolean);
+    const optSuffix = opts.length > 0 ? ` (${opts.join(', ')})` : '';
+    return `${item.qty} x ${item.name}${optSuffix} (${formatMoney(item.priceCents * item.qty, order.currency)})`;
   });
   const parts = [
     `Hi ${storeName}, I just placed order ${order.orderNo}:`,
@@ -189,6 +194,9 @@ publicRouter.get('/storefront', async (_req: Request, res: Response) => {
         description: p.description || '',
         ...(p.sizeType ? { sizeType: p.sizeType } : {}),
         ...(Array.isArray(p.sizes) ? { sizes: p.sizes } : {}),
+        ...(Array.isArray(p.colors) && p.colors.length > 0
+          ? { colors: p.colors }
+          : {}),
         sortOrder: p.sortOrder,
       }));
 
@@ -291,10 +299,14 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
       }
     }
 
-    const lineMap = new Map<string, { productId: string; size?: string; qty: number }>();
+    const lineMap = new Map<
+      string,
+      { productId: string; size?: string; color?: string; qty: number }
+    >();
     for (const item of input.items) {
       const cleanSize = item.size?.trim() || undefined;
-      const key = cleanSize ? `${item.productId}::${cleanSize}` : item.productId;
+      const cleanColor = item.color?.trim() || undefined;
+      const key = `${item.productId}::${cleanSize || ''}::${cleanColor || ''}`;
       const existing = lineMap.get(key);
       if (existing) {
         existing.qty += item.qty;
@@ -302,6 +314,7 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
         lineMap.set(key, {
           productId: item.productId,
           ...(cleanSize ? { size: cleanSize } : {}),
+          ...(cleanColor ? { color: cleanColor } : {}),
           qty: item.qty,
         });
       }
@@ -365,6 +378,16 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
           throw new Error(`Please choose a size for "${prod.name}".`);
         }
 
+        const availableColors = Array.isArray(prod.colors) ? prod.colors : [];
+        let resolvedColor = reqItem.color;
+        if (availableColors.length > 0 && !resolvedColor) {
+          if (availableColors.length === 1) {
+            resolvedColor = availableColors[0].name;
+          } else {
+            throw new Error(`Please choose a color for "${prod.name}".`);
+          }
+        }
+
         const priceCents = Math.max(0, Math.round(prod.priceCents));
         const costCents = Math.max(0, Math.round(prod.costCents || 0));
 
@@ -372,6 +395,7 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
           productId: pSnap.id,
           name: prod.name,
           ...(reqItem.size ? { size: reqItem.size } : {}),
+          ...(resolvedColor ? { color: resolvedColor } : {}),
           qty: reqItem.qty,
           priceCents,
           costCents,
@@ -544,7 +568,11 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
       });
     }
   } catch (err) {
-    if (err instanceof Error && err.message.includes('Please choose a size')) {
+    if (
+      err instanceof Error &&
+      (err.message.includes('Please choose a size') ||
+        err.message.includes('Please choose a color'))
+    ) {
       res.status(400).json({ error: err.message });
       return;
     }
@@ -892,6 +920,7 @@ publicRouter.get('/checkout/verify', verifyRateLimit, async (req: Request, res: 
         items: order.items.map((i) => ({
           name: i.name,
           ...(i.size ? { size: i.size } : {}),
+          ...(i.color ? { color: i.color } : {}),
           qty: i.qty,
           priceCents: i.priceCents,
         })),

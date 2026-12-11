@@ -165,17 +165,23 @@ export function CheckoutSuccessPage() {
                   </div>
                 )}
                 <div className="mt-3 border-t border-[var(--line)] pt-3">
-                  {data.order.items.map((item, idx) => (
-                    <div key={idx} className="flex justify-between py-1">
-                      <span>
-                        {item.qty} × {item.name}
-                        {item.size ? ` (Size: ${item.size})` : ''}
-                      </span>
-                      <span>
-                        {formatMoney(item.priceCents * item.qty, data.order.currency)}
-                      </span>
-                    </div>
-                  ))}
+                  {data.order.items.map((item, idx) => {
+                    const opts = [
+                      item.size ? `Size: ${item.size}` : '',
+                      item.color ? `Color: ${item.color}` : '',
+                    ].filter(Boolean);
+                    return (
+                      <div key={idx} className="flex justify-between py-1">
+                        <span>
+                          {item.qty} × {item.name}
+                          {opts.length > 0 ? ` (${opts.join(', ')})` : ''}
+                        </span>
+                        <span>
+                          {formatMoney(item.priceCents * item.qty, data.order.currency)}
+                        </span>
+                      </div>
+                    );
+                  })}
                   {(data.order.discountCents || 0) > 0 && (
                     <>
                       <div className="mt-2 flex justify-between border-t border-[var(--line)] pt-2 text-[var(--muted)]">

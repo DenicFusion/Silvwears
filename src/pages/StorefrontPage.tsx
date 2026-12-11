@@ -102,7 +102,7 @@ export function StorefrontPage() {
     const list = safeProducts.filter(
       (p) =>
         (selectedCat === 'All' || p.cat === selectedCat) &&
-        `${p.name} ${p.shortName || ''} ${p.brand || ''}`
+        `${p.name} ${p.shortName || ''} ${p.brand || ''} ${(p.colors || []).map((c) => c.name).join(' ')}`
           .toLowerCase()
           .includes(q)
     );
@@ -432,10 +432,11 @@ export function StorefrontPage() {
                     promotions={promotions}
                     featured={i % 5 === 2}
                     oneSizeQty={getLineQty(p.id)}
+                    getLineQty={getLineQty}
                     totalProductQty={getProductTotalQty(p.id)}
                     wishlisted={isWishlisted(p.id)}
                     onToggleWishlist={toggleWishlist}
-                    onAddOneSize={(pid) => addToCart(pid)}
+                    onAddOneSize={(pid, color) => addToCart(pid, undefined, color)}
                     onAdjustOneSize={adjustQty}
                   />
                 ))}

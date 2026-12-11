@@ -42,10 +42,13 @@ function formatDate(ts: number): string {
 }
 
 function buildReceiptText(storeName: string, o: Order): string {
-  const lines = o.items.map(
-    (i) =>
-      `${i.qty} x ${i.name}${i.size ? ` (Size: ${i.size})` : ''} ${formatMoney(i.qty * i.priceCents, o.currency)}`
-  );
+  const lines = o.items.map((i) => {
+    const opts = [
+      i.size ? `Size: ${i.size}` : '',
+      i.color ? `Color: ${i.color}` : '',
+    ].filter(Boolean);
+    return `${i.qty} x ${i.name}${opts.length ? ` (${opts.join(', ')})` : ''} ${formatMoney(i.qty * i.priceCents, o.currency)}`;
+  });
   const discountLine =
     (o.discountCents || 0) > 0
       ? [
@@ -82,10 +85,11 @@ export function AdminOrdersTab({
   const [draftPay, setDraftPay] = useState(MANUAL_PAYMENT_METHODS[0]);
   const [draftNote, setDraftNote] = useState('');
   const [draftItems, setDraftItems] = useState<
-    Array<{ productId: string; size?: string; qty: number }>
+    Array<{ productId: string; size?: string; color?: string; qty: number }>
   >([]);
   const [selectedProdId, setSelectedProdId] = useState(products[0]?.id || '');
   const [selectedSize, setSelectedSize] = useState('');
+  const [selectedColor, setSelectedColor] = useState('');
   const [selectedQty, setSelectedQty] = useState(1);
   const [saving, setSaving] = useState(false);
 
@@ -99,6 +103,10 @@ export function AdminOrdersTab({
   const selectedProductSizes = selectedProduct
     ? getProductSizes(selectedProduct)
     : [];
+  const selectedProductColors =
+    selectedProduct && Array.isArray(selectedProduct.colors)
+      ? selectedProduct.colors
+      : [];
 
   const addDraftItem = () => {
     const pid = selectedProdId || products[0]?.id;
@@ -108,14 +116,30 @@ export function AdminOrdersTab({
       selectedProductSizes.length > 0
         ? selectedSize || selectedProductSizes[0]
         : undefined;
+    const color =
+      selectedProductColors.length > 0
+        ? selectedColor || selectedProductColors[0].name
+        : undefined;
     setDraftItems((prev) => {
-      const existing = prev.find((x) => x.productId === pid && x.size === size);
+      const existing = prev.find(
+        (x) => x.productId === pid && x.size === size && x.color === color
+      );
       if (existing) {
         return prev.map((x) =>
-          x.productId === pid && x.size === size ? { ...x, qty: x.qty + qty } : x
+          x.productId === pid && x.size === size && x.color === color
+            ? { ...x, qty: x.qty + qty }
+            : x
         );
       }
-      return [...prev, { productId: pid, ...(size ? { size } : {}), qty }];
+      return [
+        ...prev,
+        {
+          productId: pid,
+          ...(size ? { size } : {}),
+          ...(color ? { color } : {}),
+          qty,
+        },
+      ];
     });
   };
 
@@ -254,7 +278,9 @@ export function AdminOrdersTab({
             >
               <span>
                 {item.qty} × {prod?.name || item.productId}
-                {item.size ? ` (Size: ${item.size})` : ''}
+                {item.size || item.color
+                  ? ` (${[item.size ? `Size: ${item.size}` : '', item.color ? `Color: ${item.color}` : ''].filter(Boolean).join(', ')})`
+                  : ''}
               </span>
               <div className="flex items-center gap-2.5">
                 <b>
@@ -283,6 +309,7 @@ export function AdminOrdersTab({
                 onChange={(e) => {
                   setSelectedProdId(e.target.value);
                   setSelectedSize('');
+                  setSelectedColor('');
                 }}
               >
                 {products.map((p) => (
@@ -314,6 +341,21 @@ export function AdminOrdersTab({
                 {selectedProductSizes.map((sz) => (
                   <option key={sz} value={sz}>
                     {sz}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {selectedProductColors.length > 0 && (
+            <label className="sw-f">
+              Color
+              <select
+                value={selectedColor || selectedProductColors[0].name}
+                onChange={(e) => setSelectedColor(e.target.value)}
+              >
+                {selectedProductColors.map((c) => (
+                  <option key={c.name} value={c.name}>
+                    {c.name}
                   </option>
                 ))}
               </select>
@@ -450,7 +492,10 @@ export function AdminOrdersTab({
 
               <div className="text-xs text-[var(--muted)]">
                 {o.items
-                  .map((i) => `${i.qty} × ${i.name}${i.size ? ` (${i.size})` : ''}`)
+                  .map((i) => {
+                    const opts = [i.size, i.color].filter(Boolean).join(', ');
+                    return `${i.qty} × ${i.name}${opts ? ` (${opts})` : ''}`;
+                  })
                   .join(', ')}
               </div>
 

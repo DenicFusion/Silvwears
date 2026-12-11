@@ -20,18 +20,26 @@ import {
   ACTIVE_SEASONAL_THEMES,
   normalizeSeasonalSettings,
 } from '../../src/shared/seasonal.js';
+import { FieldValue } from 'firebase-admin/firestore';
 import {
   formatMoney,
+  getImageUrl,
+  normalizeHexColor,
   sanitizeCategoryName,
   sanitizeDigits,
   type Order,
   type OrderItem,
   type Product,
+  type ProductColor,
   type Promotion,
   type RefundRecord,
 } from '../../src/shared/types.js';
 import { adminDb } from '../firebaseAdmin.js';
-import { synthesizeProductFromImage } from '../gemini.js';
+import {
+  analyzeProductColorsFromImages,
+  synthesizeProductFromImage,
+  type GeminiImagePart,
+} from '../gemini.js';
 import { testKorapayConnection } from '../korapay.js';
 import {
   createRateLimiter,
@@ -152,6 +160,39 @@ const productImageSchema = z.union([
   }),
 ]);
 
+const productColorSchema = z.object({
+  name: z.string().trim().min(1, 'Color name is required').max(40),
+  hex: z.string().trim().max(16).optional().default('#6B7280'),
+  imageUrl: httpUrlSchema.optional().or(z.literal('')),
+});
+
+function sanitizeProductColors(
+  raw: Array<{ name: string; hex?: string; imageUrl?: string }> | null | undefined
+): ProductColor[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: ProductColor[] = [];
+  for (const item of raw) {
+    const cleanName = String(item.name || '')
+      .replace(/["'<>|]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 40);
+    if (!cleanName) continue;
+    const key = cleanName.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const cleanImg = typeof item.imageUrl === 'string' ? item.imageUrl.trim() : '';
+    out.push({
+      name: cleanName,
+      hex: normalizeHexColor(item.hex),
+      ...(cleanImg ? { imageUrl: cleanImg } : {}),
+    });
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
 const productSchema = z.object({
   name: z.string().trim().min(1, 'Product name is required').max(160),
   shortName: z.string().trim().max(60).optional().default(''),
@@ -168,6 +209,8 @@ const productSchema = z.object({
   description: z.string().trim().max(2000).optional().default(''),
   sizeType: z.enum(['clothing', 'shoes', 'none']).optional(),
   sizes: z.array(z.string().trim().min(1).max(32)).max(20).nullable().optional(),
+  colors: z.array(productColorSchema).max(20).nullable().optional(),
+  pendingColors: z.array(productColorSchema).max(20).nullable().optional(),
 });
 
 function buildUniqueSlug(
@@ -227,6 +270,8 @@ adminRouter.post('/products', async (req: AdminRequest, res: Response) => {
         );
     }
 
+    const cleanColors = sanitizeProductColors(parsed.data.colors);
+
     const product: Product = {
       id,
       name: parsed.data.name,
@@ -246,6 +291,7 @@ adminRouter.post('/products', async (req: AdminRequest, res: Response) => {
       description: parsed.data.description,
       ...(parsed.data.sizeType ? { sizeType: parsed.data.sizeType } : {}),
       ...(cleanSizes ? { sizes: cleanSizes } : {}),
+      ...(cleanColors.length > 0 ? { colors: cleanColors } : {}),
       sortOrder: minSort - 1,
       createdAt: now,
       updatedAt: now,
@@ -287,6 +333,8 @@ adminRouter.put('/products/:id', async (req: AdminRequest, res: Response) => {
     const prev = snap.data() as Product;
     const {
       sizes: incomingSizes,
+      colors: incomingColors,
+      pendingColors: incomingPendingColors,
       slug: incomingSlug,
       brand: incomingBrand,
       shortName: incomingShortName,
@@ -355,6 +403,24 @@ adminRouter.put('/products/:id', async (req: AdminRequest, res: Response) => {
         updated.sizes = Array.from(new Set(incomingSizes));
       } else {
         delete updated.sizes;
+      }
+    }
+
+    if (incomingColors !== undefined) {
+      const cleanColors = sanitizeProductColors(incomingColors);
+      if (cleanColors.length > 0) {
+        updated.colors = cleanColors;
+      } else {
+        delete updated.colors;
+      }
+    }
+
+    if (incomingPendingColors !== undefined) {
+      const cleanPending = sanitizeProductColors(incomingPendingColors);
+      if (cleanPending.length > 0) {
+        updated.pendingColors = cleanPending;
+      } else {
+        delete updated.pendingColors;
       }
     }
 
@@ -815,6 +881,7 @@ const manualOrderSchema = z.object({
       z.object({
         productId: z.string().trim().min(1).max(64),
         size: z.string().trim().max(32).optional(),
+        color: z.string().trim().max(40).optional(),
         qty: z.number().int().min(1).max(100),
       })
     )
@@ -866,10 +933,12 @@ adminRouter.post('/orders', async (req: AdminRequest, res: Response) => {
         const priceCents = Math.max(0, Math.round(prod.priceCents));
         const costCents = Math.max(0, Math.round(prod.costCents || 0));
         const cleanSize = item.size?.trim() || undefined;
+        const cleanColor = item.color?.trim() || undefined;
         orderItems.push({
           productId: pSnap.id,
           name: prod.name,
           ...(cleanSize ? { size: cleanSize } : {}),
+          ...(cleanColor ? { color: cleanColor } : {}),
           qty: item.qty,
           priceCents,
           costCents,
@@ -1452,12 +1521,21 @@ adminRouter.post('/settings/test-korapay', async (req: AdminRequest, res: Respon
   }
 });
 
-// ---------------- AI PRODUCT SYNTHESIS (Gemini) ----------------
+// ---------------- AI PRODUCT SYNTHESIS & COLOR SCAN (Gemini) ----------------
 
 const synthesizeRateLimit = createRateLimiter({
   windowMs: 10 * 60 * 1000,
-  max: 25,
+  max: 60,
   keyPrefix: 'ai-synthesize',
+});
+
+const imageSourceSchema = z.object({
+  image: z.string().max(6_500_000).optional(),
+  imageUrl: z.string().trim().max(1500).optional(),
+  mime: z
+    .enum(['image/jpeg', 'image/png', 'image/webp'])
+    .optional()
+    .default('image/jpeg'),
 });
 
 const synthesizeSchema = z.object({
@@ -1467,11 +1545,192 @@ const synthesizeSchema = z.object({
     .enum(['image/jpeg', 'image/png', 'image/webp'])
     .optional()
     .default('image/jpeg'),
+  images: z.array(imageSourceSchema).max(8).optional(),
   brands: z.array(z.string().trim().max(80)).max(100).optional(),
   categories: z.array(z.string().trim().max(60)).max(60).optional(),
   tone: z.string().trim().max(400).optional(),
   currency: z.string().trim().max(12).optional(),
 });
+
+const analyzeColorsSchema = z.object({
+  images: z.array(imageSourceSchema).min(1, 'Upload at least one image first.').max(8),
+  name: z.string().trim().max(160).optional(),
+  cat: z.string().trim().max(40).optional(),
+});
+
+function isDisallowedImageHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  if (
+    h === 'localhost' ||
+    h === '0.0.0.0' ||
+    h === '::1' ||
+    h === 'metadata.google.internal' ||
+    h.endsWith('.local') ||
+    h.endsWith('.internal')
+  ) {
+    return true;
+  }
+  if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(h)) {
+    return true;
+  }
+  const match172 = h.match(/^172\.(\d+)\./);
+  if (match172) {
+    const oct = Number(match172[1]);
+    if (oct >= 16 && oct <= 31) return true;
+  }
+  return false;
+}
+
+async function resolveImageForGemini(input: {
+  image?: string;
+  imageUrl?: string;
+  mime?: 'image/jpeg' | 'image/png' | 'image/webp';
+}): Promise<(GeminiImagePart & { sourceUrl: string }) | null> {
+  let mimeType: 'image/jpeg' | 'image/png' | 'image/webp' = input.mime || 'image/jpeg';
+
+  if (input.image && input.image.trim().length > 20) {
+    const raw = input.image.trim();
+    const dataUrlMatch = raw.match(
+      /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/
+    );
+    const imageBase64 = dataUrlMatch
+      ? dataUrlMatch[2].replace(/\s+/g, '')
+      : raw.replace(/\s+/g, '');
+    if (dataUrlMatch) {
+      mimeType = dataUrlMatch[1] as 'image/jpeg' | 'image/png' | 'image/webp';
+    }
+    return {
+      imageBase64,
+      mimeType,
+      sourceUrl: input.imageUrl?.trim() || '',
+    };
+  }
+
+  const url = input.imageUrl?.trim() || '';
+  if (!url) return null;
+
+  const localAssetMatch = url.match(
+    /^\/src\/assets\/images\/([a-zA-Z0-9_\-.]+)$/
+  );
+  if (localAssetMatch) {
+    const fileName = localAssetMatch[1];
+    const candidates = [
+      path.resolve(process.cwd(), 'src/assets/images', fileName),
+      path.resolve(process.cwd(), 'dist/src/assets/images', fileName),
+    ];
+    const found = candidates.find((p) => fs.existsSync(p));
+    if (!found) {
+      throw new Error('Could not locate product image on server.');
+    }
+    const buf = fs.readFileSync(found);
+    mimeType = fileName.endsWith('.png')
+      ? 'image/png'
+      : fileName.endsWith('.webp')
+        ? 'image/webp'
+        : 'image/jpeg';
+    return {
+      imageBase64: buf.toString('base64'),
+      mimeType,
+      sourceUrl: url,
+    };
+  }
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(url);
+  } catch {
+    throw new Error('Invalid product image URL.');
+  }
+
+  if (parsedUrl.protocol !== 'https:' || isDisallowedImageHost(parsedUrl.hostname)) {
+    throw new Error('Product image URL must be a public https:// image.');
+  }
+
+  const imgRes = await fetch(parsedUrl.toString(), {
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!imgRes.ok) {
+    throw new Error('Could not load stored product photo for analysis.');
+  }
+  const ct = (imgRes.headers.get('content-type') || '').toLowerCase();
+  if (!ct.startsWith('image/')) {
+    throw new Error('Product image URL did not return an image.');
+  }
+  if (ct.includes('png')) mimeType = 'image/png';
+  else if (ct.includes('webp')) mimeType = 'image/webp';
+  else mimeType = 'image/jpeg';
+
+  const buf = Buffer.from(await imgRes.arrayBuffer());
+  if (buf.length > 5 * 1024 * 1024) {
+    throw new Error('Image is too large for AI analysis.');
+  }
+
+  return {
+    imageBase64: buf.toString('base64'),
+    mimeType,
+    sourceUrl: url,
+  };
+}
+
+function sendGeminiError(res: Response, err: unknown, fallback: string): void {
+  let msg = err instanceof Error ? err.message : '';
+  if (msg.trim().startsWith('{')) {
+    try {
+      const parsedErr = JSON.parse(msg) as {
+        error?: { message?: string; status?: string; code?: number };
+      };
+      if (parsedErr.error?.message) {
+        msg = `${parsedErr.error.status || ''} ${parsedErr.error.message}`.trim();
+      }
+    } catch {
+      // keep original msg
+    }
+  }
+  if (msg.includes('GEMINI_API_KEY')) {
+    res.status(500).json({
+      error: 'GEMINI_API_KEY is not configured on the server.',
+    });
+    return;
+  }
+  if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
+    res.status(429).json({
+      error: 'AI quota limit reached. Please try again in a moment.',
+    });
+    return;
+  }
+  if (msg.includes('UNAVAILABLE') || msg.includes('high demand') || msg.includes('503')) {
+    res.status(503).json({
+      error: 'AI service is temporarily busy. Please try again in a few seconds.',
+    });
+    return;
+  }
+  if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED')) {
+    res.status(502).json({
+      error: 'Gemini API key was rejected. Check GEMINI_API_KEY in your server environment.',
+    });
+    return;
+  }
+  res.status(502).json({
+    error: msg || fallback,
+  });
+}
+
+function mapDetectedColorsToUrls(
+  detected: Array<{ name: string; hex: string; imageIndex: number | null }>,
+  resolvedImages: Array<GeminiImagePart & { sourceUrl: string }>
+): ProductColor[] {
+  return detected.map((c) => {
+    const linkedUrl =
+      c.imageIndex !== null && resolvedImages[c.imageIndex]?.sourceUrl
+        ? resolvedImages[c.imageIndex].sourceUrl
+        : undefined;
+    return {
+      name: c.name,
+      hex: normalizeHexColor(c.hex),
+      ...(linkedUrl ? { imageUrl: linkedUrl } : {}),
+    };
+  });
+}
 
 adminRouter.post(
   '/synthesize',
@@ -1486,71 +1745,26 @@ adminRouter.post(
     }
 
     const input = parsed.data;
-    let imageBase64 = '';
-    let mimeType: 'image/jpeg' | 'image/png' | 'image/webp' = input.mime;
+    const rawInputs =
+      Array.isArray(input.images) && input.images.length > 0
+        ? input.images
+        : input.image || input.imageUrl
+          ? [{ image: input.image, imageUrl: input.imageUrl, mime: input.mime }]
+          : [];
+
+    if (rawInputs.length === 0) {
+      res.status(400).json({
+        error: 'Upload a product image first, then tap AI Synthesize.',
+      });
+      return;
+    }
 
     try {
-      if (input.image && input.image.trim().length > 20) {
-        const raw = input.image.trim();
-        const dataUrlMatch = raw.match(
-          /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/
-        );
-        if (dataUrlMatch) {
-          mimeType = dataUrlMatch[1] as 'image/jpeg' | 'image/png' | 'image/webp';
-          imageBase64 = dataUrlMatch[2].replace(/\s+/g, '');
-        } else {
-          imageBase64 = raw.replace(/\s+/g, '');
-        }
-      } else if (input.imageUrl) {
-        const url = input.imageUrl;
-        const localAssetMatch = url.match(
-          /^\/src\/assets\/images\/([a-zA-Z0-9_\-.]+)$/
-        );
-        if (localAssetMatch) {
-          const fileName = localAssetMatch[1];
-          const candidates = [
-            path.resolve(process.cwd(), 'src/assets/images', fileName),
-            path.resolve(process.cwd(), 'dist/src/assets/images', fileName),
-          ];
-          const found = candidates.find((p) => fs.existsSync(p));
-          if (!found) {
-            res.status(400).json({ error: 'Could not locate product image on server.' });
-            return;
-          }
-          const buf = fs.readFileSync(found);
-          imageBase64 = buf.toString('base64');
-          mimeType = fileName.endsWith('.png')
-            ? 'image/png'
-            : fileName.endsWith('.webp')
-              ? 'image/webp'
-              : 'image/jpeg';
-        } else if (
-          url.startsWith('https://res.cloudinary.com/') ||
-          url.startsWith('https://firebasestorage.googleapis.com/') ||
-          url.startsWith('https://storage.googleapis.com/')
-        ) {
-          const imgRes = await fetch(url);
-          if (!imgRes.ok) {
-            res.status(400).json({ error: 'Could not load stored product photo for analysis.' });
-            return;
-          }
-          const ct = (imgRes.headers.get('content-type') || '').toLowerCase();
-          if (ct.includes('png')) mimeType = 'image/png';
-          else if (ct.includes('webp')) mimeType = 'image/webp';
-          else mimeType = 'image/jpeg';
-          const buf = Buffer.from(await imgRes.arrayBuffer());
-          if (buf.length > 5 * 1024 * 1024) {
-            res.status(413).json({ error: 'Image is too large for AI analysis.' });
-            return;
-          }
-          imageBase64 = buf.toString('base64');
-        } else {
-          res.status(400).json({
-            error: 'Upload a product image first, then tap AI Synthesize.',
-          });
-          return;
-        }
-      } else {
+      const resolved = (
+        await Promise.all(rawInputs.slice(0, 8).map(resolveImageForGemini))
+      ).filter((x): x is GeminiImagePart & { sourceUrl: string } => x !== null);
+
+      if (resolved.length === 0) {
         res.status(400).json({
           error: 'Upload a product image first, then tap AI Synthesize.',
         });
@@ -1559,8 +1773,10 @@ adminRouter.post(
 
       const settings = await getPublicSettings();
       const result = await synthesizeProductFromImage({
-        imageBase64,
-        mimeType,
+        images: resolved.map(({ imageBase64, mimeType }) => ({
+          imageBase64,
+          mimeType,
+        })),
         brands: input.brands ?? settings.knownBrands ?? [],
         categories:
           input.categories && input.categories.length > 0
@@ -1570,57 +1786,222 @@ adminRouter.post(
         currency: input.currency || settings.currency || 'NGN',
       });
 
+      const mappedColors = mapDetectedColorsToUrls(result.colors, resolved);
+
       await recordActivity(
         req.adminEmail!,
         'product.ai_synthesized',
-        `AI synthesized listing details for "${result.name || 'product'}" (${result.category})`
+        `AI synthesized listing details for "${result.name || 'product'}" (${result.category}, ${mappedColors.length} color(s))`
       );
 
-      res.json(result);
-    } catch (err) {
-      let msg = err instanceof Error ? err.message : '';
-      if (msg.trim().startsWith('{')) {
-        try {
-          const parsedErr = JSON.parse(msg) as {
-            error?: { message?: string; status?: string; code?: number };
-          };
-          if (parsedErr.error?.message) {
-            msg = `${parsedErr.error.status || ''} ${parsedErr.error.message}`.trim();
-          }
-        } catch {
-          // keep original msg
-        }
-      }
-      if (msg.includes('GEMINI_API_KEY')) {
-        res.status(500).json({
-          error: 'GEMINI_API_KEY is not configured on the server.',
-        });
-        return;
-      }
-      if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
-        res.status(429).json({
-          error: 'AI quota limit reached. Please try again in a moment.',
-        });
-        return;
-      }
-      if (msg.includes('UNAVAILABLE') || msg.includes('high demand') || msg.includes('503')) {
-        res.status(503).json({
-          error: 'AI service is temporarily busy. Please try again in a few seconds.',
-        });
-        return;
-      }
-      if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED')) {
-        res.status(502).json({
-          error: 'Gemini API key was rejected. Check GEMINI_API_KEY in your server environment.',
-        });
-        return;
-      }
-      res.status(502).json({
-        error: msg || 'Could not analyze the product image. Try again.',
+      res.json({
+        ...result,
+        colors: mappedColors,
       });
+    } catch (err) {
+      sendGeminiError(res, err, 'Could not analyze the product image. Try again.');
     }
   }
 );
+
+adminRouter.post(
+  '/analyze-colors',
+  synthesizeRateLimit,
+  async (req: AdminRequest, res: Response) => {
+    const parsed = analyzeColorsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Upload at least one image first.',
+      });
+      return;
+    }
+
+    try {
+      const resolved = (
+        await Promise.all(parsed.data.images.slice(0, 8).map(resolveImageForGemini))
+      ).filter((x): x is GeminiImagePart & { sourceUrl: string } => x !== null);
+
+      if (resolved.length === 0) {
+        res.status(400).json({ error: 'No readable images were found.' });
+        return;
+      }
+
+      const detected = await analyzeProductColorsFromImages(
+        resolved.map(({ imageBase64, mimeType }) => ({ imageBase64, mimeType })),
+        { name: parsed.data.name, cat: parsed.data.cat }
+      );
+      const colors = mapDetectedColorsToUrls(detected, resolved);
+
+      res.json({ colors });
+    } catch (err) {
+      sendGeminiError(res, err, 'Could not detect product colors right now.');
+    }
+  }
+);
+
+const scanStoreColorsSchema = z.object({
+  productIds: z.array(z.string().trim().min(1).max(64)).min(1).max(4),
+});
+
+adminRouter.post(
+  '/colors/scan',
+  synthesizeRateLimit,
+  async (req: AdminRequest, res: Response) => {
+    const parsed = scanStoreColorsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Select up to 4 products per scan batch.',
+      });
+      return;
+    }
+
+    try {
+      const results: Array<{
+        productId: string;
+        pendingColors: ProductColor[];
+        error?: string;
+      }> = [];
+
+      for (const productId of parsed.data.productIds) {
+        const docRef = adminDb.collection('products').doc(productId);
+        const snap = await docRef.get();
+        if (!snap.exists) {
+          results.push({ productId, pendingColors: [], error: 'Product not found.' });
+          continue;
+        }
+        const prod = { ...(snap.data() as Product), id: snap.id };
+        const imgUrls = (prod.images || []).map(getImageUrl).filter(Boolean).slice(0, 8);
+        if (imgUrls.length === 0) {
+          results.push({ productId, pendingColors: [], error: 'No uploaded photos.' });
+          continue;
+        }
+
+        const resolved: Array<GeminiImagePart & { sourceUrl: string }> = [];
+        let loadErr: string | null = null;
+        for (const url of imgUrls) {
+          try {
+            const item = await resolveImageForGemini({ imageUrl: url });
+            if (item) resolved.push(item);
+          } catch (e) {
+            loadErr = e instanceof Error ? e.message : 'Could not load image';
+          }
+        }
+
+        if (resolved.length === 0) {
+          results.push({
+            productId,
+            pendingColors: [],
+            error: loadErr || 'Could not load product photos.',
+          });
+          continue;
+        }
+
+        const detected = await analyzeProductColorsFromImages(
+          resolved.map(({ imageBase64, mimeType }) => ({ imageBase64, mimeType })),
+          { name: prod.name, cat: prod.cat }
+        );
+        const pendingColors = mapDetectedColorsToUrls(detected, resolved);
+
+        await docRef.update({
+          pendingColors,
+          updatedAt: Date.now(),
+        });
+
+        results.push({ productId, pendingColors });
+      }
+
+      res.json({ results });
+    } catch (err) {
+      sendGeminiError(res, err, 'Could not scan store colors right now.');
+    }
+  }
+);
+
+const approveColorsSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        productId: z.string().trim().min(1).max(64),
+        colors: z.array(productColorSchema).max(20),
+        images: z.array(productImageSchema).max(8).optional(),
+      })
+    )
+    .min(1)
+    .max(100),
+});
+
+adminRouter.post('/colors/approve', async (req: AdminRequest, res: Response) => {
+  const parsed = approveColorsSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message || 'Invalid color approval payload.',
+    });
+    return;
+  }
+
+  try {
+    const now = Date.now();
+    const batch = adminDb.batch();
+    let updatedCount = 0;
+
+    for (const item of parsed.data.items) {
+      const ref = adminDb.collection('products').doc(item.productId);
+      const snap = await ref.get();
+      if (!snap.exists) continue;
+      const cleanColors = sanitizeProductColors(item.colors);
+      const patch: Record<string, unknown> = {
+        colors: cleanColors.length > 0 ? cleanColors : FieldValue.delete(),
+        pendingColors: FieldValue.delete(),
+        updatedAt: now,
+      };
+      if (Array.isArray(item.images)) {
+        patch.images = item.images;
+      }
+      batch.update(ref, patch);
+      updatedCount++;
+    }
+
+    if (updatedCount > 0) {
+      await batch.commit();
+      await recordActivity(
+        req.adminEmail!,
+        'product.colors_approved',
+        `Reviewed and saved color options for ${updatedCount} product(s)`
+      );
+    }
+
+    res.json({ ok: true, updatedCount });
+  } catch (err) {
+    handleServerError(res, err, 'Could not save approved colors.');
+  }
+});
+
+const dismissColorsSchema = z.object({
+  productIds: z.array(z.string().trim().min(1).max(64)).min(1).max(100),
+});
+
+adminRouter.post('/colors/dismiss', async (req: AdminRequest, res: Response) => {
+  const parsed = dismissColorsSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid product IDs.' });
+    return;
+  }
+
+  try {
+    const now = Date.now();
+    const batch = adminDb.batch();
+    for (const pid of parsed.data.productIds) {
+      batch.update(adminDb.collection('products').doc(pid), {
+        pendingColors: FieldValue.delete(),
+        updatedAt: now,
+      });
+    }
+    await batch.commit();
+    res.json({ ok: true });
+  } catch (err) {
+    handleServerError(res, err, 'Could not dismiss color suggestions.');
+  }
+});
 
 // ---------------- CSV EXPORTS & JSON BACKUP ----------------
 
@@ -1681,7 +2062,13 @@ adminRouter.get('/export/:type', async (req: AdminRequest, res: Response) => {
           o.customerEmail,
           o.customerPhone,
           o.items
-            .map((i) => `${i.qty} x ${i.name}${i.size ? ` (Size: ${i.size})` : ''}`)
+            .map((i) => {
+              const opts = [
+                i.size ? `Size: ${i.size}` : '',
+                i.color ? `Color: ${i.color}` : '',
+              ].filter(Boolean);
+              return `${i.qty} x ${i.name}${opts.length ? ` (${opts.join(', ')})` : ''}`;
+            })
             .join('; '),
           ((o.subtotalCents ?? o.totalCents) / 100).toFixed(2),
           ((o.discountCents ?? 0) / 100).toFixed(2),
@@ -1760,12 +2147,15 @@ adminRouter.get('/export/:type', async (req: AdminRequest, res: Response) => {
 
     if (type === 'products') {
       const rows = [
-        ['ID', 'Name', 'Category', 'Sizes', 'Price', 'Cost', 'Stock', 'Sold Out', 'Photos'],
+        ['ID', 'Name', 'Category', 'Sizes', 'Colors', 'Price', 'Cost', 'Stock', 'Sold Out', 'Photos'],
         ...products.map((p) => [
           p.id,
           p.name,
           p.cat,
           Array.isArray(p.sizes) && p.sizes.length > 0 ? p.sizes.join(' ') : 'None',
+          Array.isArray(p.colors) && p.colors.length > 0
+            ? p.colors.map((c) => c.name).join(', ')
+            : 'None',
           (p.priceCents / 100).toFixed(2),
           p.costCents != null ? (p.costCents / 100).toFixed(2) : '',
           p.stockQty != null ? p.stockQty : '',

@@ -10,6 +10,7 @@ import type {
   Order,
   OrderStatus,
   Product,
+  ProductColor,
   Promotion,
   SizeType,
   StorePublicSettings,
@@ -30,6 +31,7 @@ export interface PublicProduct {
   description?: string;
   sizeType?: SizeType;
   sizes?: string[];
+  colors?: ProductColor[];
   sortOrder: number;
 }
 
@@ -42,6 +44,7 @@ export interface SynthesizeProductResult {
   base_price: number;
   size_type: SizeType;
   sizes: string[];
+  colors?: ProductColor[];
 }
 
 export interface StorefrontPayload {
@@ -85,7 +88,7 @@ export interface CheckoutVerifyResponse {
     customerName: string;
     deliveryAddress?: DeliveryAddress;
     note?: string;
-    items: Array<{ name: string; size?: string; qty: number; priceCents: number }>;
+    items: Array<{ name: string; size?: string; color?: string; qty: number; priceCents: number }>;
     createdAt: number;
   };
   whatsappUrl: string | null;
@@ -179,7 +182,7 @@ export async function createCheckoutOrder(payload: {
   customerPhone: string;
   deliveryAddress?: DeliveryAddress;
   note?: string;
-  items: Array<{ productId: string; size?: string; qty: number }>;
+  items: Array<{ productId: string; size?: string; color?: string; qty: number }>;
 }): Promise<CreateOrderResponse> {
   const res = await fetch('/api/orders', {
     method: 'POST',
@@ -258,8 +261,13 @@ export async function fetchAdminBootstrap(): Promise<AdminBootstrapPayload> {
 }
 
 export async function adminCreateProduct(
-  body: Omit<Product, 'id' | 'sortOrder' | 'createdAt' | 'updatedAt' | 'sizes'> & {
+  body: Omit<
+    Product,
+    'id' | 'sortOrder' | 'createdAt' | 'updatedAt' | 'sizes' | 'colors' | 'pendingColors'
+  > & {
     sizes?: string[] | null;
+    colors?: ProductColor[] | null;
+    pendingColors?: ProductColor[] | null;
   }
 ): Promise<{ product: Product }> {
   return adminFetch('/api/admin/products', {
@@ -270,7 +278,11 @@ export async function adminCreateProduct(
 
 export async function adminUpdateProduct(
   id: string,
-  body: Omit<Partial<Product>, 'sizes'> & { sizes?: string[] | null }
+  body: Omit<Partial<Product>, 'sizes' | 'colors' | 'pendingColors'> & {
+    sizes?: string[] | null;
+    colors?: ProductColor[] | null;
+    pendingColors?: ProductColor[] | null;
+  }
 ): Promise<{ product: Product }> {
   return adminFetch(`/api/admin/products/${encodeURIComponent(id)}`, {
     method: 'PUT',
@@ -359,7 +371,7 @@ export async function adminCreateManualOrder(body: {
   customerPhone: string;
   paymentMethod: string;
   note: string;
-  items: Array<{ productId: string; size?: string; qty: number }>;
+  items: Array<{ productId: string; size?: string; color?: string; qty: number }>;
 }): Promise<{ order: Order }> {
   return adminFetch('/api/admin/orders', {
     method: 'POST',
@@ -459,9 +471,16 @@ export async function adminTestKorapayConnection(): Promise<{
   });
 }
 
+export interface GeminiImageInput {
+  image?: string;
+  imageUrl?: string;
+  mime?: 'image/jpeg' | 'image/png' | 'image/webp';
+}
+
 export async function adminSynthesizeProduct(payload: {
   image?: string;
   imageUrl?: string;
+  images?: GeminiImageInput[];
   mime?: 'image/jpeg' | 'image/png' | 'image/webp';
   brands?: string[];
   categories?: string[];
@@ -471,6 +490,52 @@ export async function adminSynthesizeProduct(payload: {
   return adminFetch<SynthesizeProductResult>('/api/admin/synthesize', {
     method: 'POST',
     body: JSON.stringify(payload),
+  });
+}
+
+export async function adminAnalyzeProductColors(payload: {
+  images: GeminiImageInput[];
+  name?: string;
+  cat?: string;
+}): Promise<{ colors: ProductColor[] }> {
+  return adminFetch<{ colors: ProductColor[] }>('/api/admin/analyze-colors', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function adminScanStoreColors(productIds: string[]): Promise<{
+  results: Array<{
+    productId: string;
+    pendingColors: ProductColor[];
+    error?: string;
+  }>;
+}> {
+  return adminFetch('/api/admin/colors/scan', {
+    method: 'POST',
+    body: JSON.stringify({ productIds }),
+  });
+}
+
+export async function adminApproveProductColors(
+  items: Array<{
+    productId: string;
+    colors: ProductColor[];
+    images?: Product['images'];
+  }>
+): Promise<{ ok: boolean; updatedCount: number }> {
+  return adminFetch('/api/admin/colors/approve', {
+    method: 'POST',
+    body: JSON.stringify({ items }),
+  });
+}
+
+export async function adminDismissProductColors(
+  productIds: string[]
+): Promise<{ ok: boolean }> {
+  return adminFetch('/api/admin/colors/dismiss', {
+    method: 'POST',
+    body: JSON.stringify({ productIds }),
   });
 }
 

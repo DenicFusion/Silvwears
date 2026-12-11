@@ -20,6 +20,7 @@ import { getLgasForState, NIGERIA_STATES } from '../shared/nigeriaStates';
 import { calculateOrderPricing, getProductSalePricing } from '../shared/promotions';
 import {
   formatMoney,
+  normalizeHexColor,
   parseCartKey,
   type Promotion,
   type StorePublicSettings,
@@ -160,9 +161,9 @@ export function CartDrawer({
 
   const entries = Object.entries(cart)
     .map(([key, qty]) => {
-      const { productId, size } = parseCartKey(key);
+      const { productId, size, color } = parseCartKey(key);
       const product = products.find((p) => p.id === productId);
-      return product && qty > 0 ? { key, product, size, qty } : null;
+      return product && qty > 0 ? { key, product, size, color, qty } : null;
     })
     .filter(
       (
@@ -171,6 +172,7 @@ export function CartDrawer({
         key: string;
         product: PublicProduct;
         size: string | undefined;
+        color: string | undefined;
         qty: number;
       } => x !== null
     );
@@ -257,6 +259,7 @@ export function CartDrawer({
         items: entries.map((e) => ({
           productId: e.product.id,
           ...(e.size ? { size: e.size } : {}),
+          ...(e.color ? { color: e.color } : {}),
           qty: e.qty,
         })),
       });
@@ -433,12 +436,19 @@ export function CartDrawer({
                     </div>
                   )}
 
-                  {entries.map(({ key, product, size, qty }) => {
+                  {entries.map(({ key, product, size, color, qty }) => {
                     const productTotal =
                       totalQtyByProduct.get(product.id) || qty;
                     const sale = getProductSalePricing(product, promotions);
-                    const thumb = product.images?.[0];
-                    const productUrl = `/product/${encodeURIComponent(product.slug || product.id)}`;
+                    const matchedColor = color
+                      ? product.colors?.find(
+                          (c) => c.name.toLowerCase() === color.toLowerCase()
+                        )
+                      : undefined;
+                    const thumb = matchedColor?.imageUrl || product.images?.[0];
+                    const productUrl = `/product/${encodeURIComponent(product.slug || product.id)}${
+                      color ? `?color=${encodeURIComponent(color)}` : ''
+                    }`;
 
                     return (
                       <div
@@ -469,10 +479,25 @@ export function CartDrawer({
                           >
                             {product.name}
                           </Link>
-                          <span className="text-[13px] text-[var(--muted)]">
-                            {size ? `Size: ${size} · ` : ''}
+                          <div className="flex flex-wrap items-center gap-x-1.5 text-[13px] text-[var(--muted)]">
+                            {size && <span>Size: {size} ·</span>}
+                            {color && (
+                              <span className="inline-flex items-center gap-1">
+                                {matchedColor && (
+                                  <span
+                                    className="inline-block h-2.5 w-2.5 rounded-full border border-black/25"
+                                    style={{
+                                      backgroundColor: normalizeHexColor(
+                                        matchedColor.hex
+                                      ),
+                                    }}
+                                  />
+                                )}
+                                <span>Color: {color} ·</span>
+                              </span>
+                            )}
                             {sale.discountPercent > 0 ? (
-                              <>
+                              <span>
                                 <span className="font-semibold text-[var(--ink)]">
                                   {formatMoney(sale.finalPriceCents, settings.currency)}
                                 </span>{' '}
@@ -480,21 +505,21 @@ export function CartDrawer({
                                   {formatMoney(sale.basePriceCents, settings.currency)}
                                 </span>{' '}
                                 each
-                              </>
+                              </span>
                             ) : (
-                              <>
+                              <span>
                                 {formatMoney(product.priceCents, settings.currency)}{' '}
                                 each
-                              </>
+                              </span>
                             )}
-                          </span>
+                          </div>
                         </div>
 
                         <div className="flex shrink-0 items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => onAdjustQty(key, -1)}
-                            aria-label={`Remove one ${product.name}${size ? ` (${size})` : ''}`}
+                            aria-label={`Remove one ${product.name}${size || color ? ` (${[size, color].filter(Boolean).join(', ')})` : ''}`}
                             className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border-[1.5px] border-[var(--line)] bg-transparent text-[var(--ink)]"
                           >
                             −
@@ -509,7 +534,7 @@ export function CartDrawer({
                               typeof product.stockQty === 'number' &&
                               productTotal >= product.stockQty
                             }
-                            aria-label={`Add one ${product.name}${size ? ` (${size})` : ''}`}
+                            aria-label={`Add one ${product.name}${size || color ? ` (${[size, color].filter(Boolean).join(', ')})` : ''}`}
                             className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border-[1.5px] border-[var(--line)] bg-transparent text-[var(--ink)] disabled:opacity-40"
                           >
                             +

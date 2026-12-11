@@ -21,6 +21,8 @@
         "description": { "type": "string", "maxLength": 2000 },
         "sizeType": { "type": "string", "enum": ["clothing", "shoes", "none"] },
         "sizes": { "type": "array", "description": "Product-specific sizes array." },
+        "colors": { "type": "array", "description": "Available product colors with name, hex code, and optional linked image URL." },
+        "pendingColors": { "type": "array", "description": "AI-detected color options staged for admin review." },
         "sortOrder": { "type": "integer" },
         "createdAt": { "type": "integer" },
         "updatedAt": { "type": "integer" }

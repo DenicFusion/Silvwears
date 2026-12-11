@@ -4,7 +4,12 @@ import { Link } from 'react-router-dom';
 import type { PublicProduct } from '../lib/api';
 import { getCategoryPattern, getProductSizes } from '../shared/defaults';
 import { getProductSalePricing } from '../shared/promotions';
-import { formatMoney, type CurrencyCode, type Promotion } from '../shared/types';
+import {
+  formatMoney,
+  normalizeHexColor,
+  type CurrencyCode,
+  type Promotion,
+} from '../shared/types';
 
 interface WishlistDrawerProps {
   open: boolean;
@@ -16,7 +21,7 @@ interface WishlistDrawerProps {
   cartCount: number;
   getProductTotalQty: (productId: string) => number;
   onToggleWishlist: (productId: string) => void;
-  onAddToCart: (productId: string) => void;
+  onAddToCart: (productId: string, color?: string) => void;
   onOpenCart: () => void;
 }
 
@@ -101,6 +106,9 @@ export function WishlistDrawer({
                 const img = product.images?.[0];
                 const sizes = getProductSizes(product);
                 const hasSizes = sizes.length > 0;
+                const colors = Array.isArray(product.colors) ? product.colors : [];
+                const hasMultiColors = colors.length > 1;
+                const singleColor = colors.length === 1 ? colors[0].name : undefined;
                 const sale = getProductSalePricing(product, promotions);
                 const qtyInCart = getProductTotalQty(product.id);
                 const atStockLimit =
@@ -147,6 +155,18 @@ export function WishlistDrawer({
                           </span>
                         )}
                       </div>
+                      {colors.length > 0 && (
+                        <div className="mt-1 flex items-center gap-1">
+                          {colors.slice(0, 5).map((c) => (
+                            <span
+                              key={c.name}
+                              title={c.name}
+                              className="inline-block h-2.5 w-2.5 rounded-full border border-black/25"
+                              style={{ backgroundColor: normalizeHexColor(c.hex) }}
+                            />
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1.5">
@@ -154,19 +174,23 @@ export function WishlistDrawer({
                         <span className="rounded-full bg-[var(--bg)] px-2.5 py-1 text-xs font-semibold text-[var(--muted)]">
                           Sold out
                         </span>
-                      ) : hasSizes ? (
+                      ) : hasSizes || hasMultiColors ? (
                         <Link
                           to={productUrl}
                           onClick={onClose}
                           className="sw-btn-primary px-3 py-1.5 text-xs no-underline"
                         >
-                          Size
+                          {hasSizes && hasMultiColors
+                            ? 'Options'
+                            : hasSizes
+                              ? 'Size'
+                              : 'Color'}
                         </Link>
                       ) : (
                         <button
                           type="button"
                           disabled={atStockLimit}
-                          onClick={() => onAddToCart(product.id)}
+                          onClick={() => onAddToCart(product.id, singleColor)}
                           className="sw-btn-primary px-3 py-1.5 text-xs"
                         >
                           {atStockLimit

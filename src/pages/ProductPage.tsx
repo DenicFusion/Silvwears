@@ -1,6 +1,6 @@
 import { ArrowLeft, Check, ChevronLeft, ChevronRight, Heart, Share2, ShoppingBag } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ProductCard } from '../components/ProductCard';
 import { PromoTopBar } from '../components/PromoTopBar';
 import { StoreFooter } from '../components/StoreFooter';
@@ -9,12 +9,13 @@ import { useStore } from '../lib/StoreContext';
 import { useTheme } from '../lib/useTheme';
 import { getCategoryPattern, getProductSizes } from '../shared/defaults';
 import { getProductSalePricing } from '../shared/promotions';
-import { formatMoney, makeCartKey } from '../shared/types';
+import { formatMoney, makeCartKey, normalizeHexColor } from '../shared/types';
 
 const DEFAULT_TITLE = 'Silv Wears — Clothing & accessories for the whole family';
 
 export function ProductPage() {
   const { id } = useParams<{ id: string }>();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { theme, setTheme } = useTheme();
   const {
@@ -48,15 +49,48 @@ export function ProductPage() {
 
   const [photoIdx, setPhotoIdx] = useState(0);
   const [selectedSize, setSelectedSize] = useState<string>('');
+  const [selectedColor, setSelectedColor] = useState<string>('');
   const [sizeError, setSizeError] = useState<string | null>(null);
+  const [colorError, setColorError] = useState<string | null>(null);
   const [copiedShare, setCopiedShare] = useState(false);
+
+  const colors = useMemo(
+    () => (product && Array.isArray(product.colors) ? product.colors : []),
+    [product]
+  );
+  const hasColors = colors.length > 0;
+  const images = useMemo(() => product?.images || [], [product]);
 
   useEffect(() => {
     setPhotoIdx(0);
     setSelectedSize('');
+    setSelectedColor('');
     setSizeError(null);
+    setColorError(null);
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, [id]);
+
+  // Sync optional ?color= param or auto-select when there is only 1 color
+  useEffect(() => {
+    if (!product || colors.length === 0) return;
+    const paramColor = searchParams.get('color')?.trim();
+    if (paramColor) {
+      const matched = colors.find(
+        (c) => c.name.toLowerCase() === paramColor.toLowerCase()
+      );
+      if (matched) {
+        setSelectedColor(matched.name);
+        if (matched.imageUrl) {
+          const idx = images.indexOf(matched.imageUrl);
+          if (idx >= 0) setPhotoIdx(idx);
+        }
+        return;
+      }
+    }
+    if (colors.length === 1 && !selectedColor) {
+      setSelectedColor(colors[0].name);
+    }
+  }, [product, colors, images, searchParams, selectedColor]);
 
   useEffect(() => {
     if (product) {
@@ -83,21 +117,22 @@ export function ProductPage() {
     return [...sameCat, ...otherCats].slice(0, 6);
   }, [products, product]);
 
-  const images = product?.images || [];
   const safePhotoIdx = photoIdx < images.length ? photoIdx : 0;
-  const activeImg = images[safePhotoIdx] || images[0];
+  const activeColorObj = colors.find((c) => c.name === selectedColor);
+  const activeImg = images[safePhotoIdx] || activeColorObj?.imageUrl || images[0];
+
+  const resolvedColorParam = hasColors ? selectedColor || undefined : undefined;
+  const resolvedSizeParam = hasSizes ? selectedSize || undefined : undefined;
 
   const activeCartKey = product
-    ? hasSizes
-      ? selectedSize
-        ? makeCartKey(product.id, selectedSize)
-        : null
-      : makeCartKey(product.id)
+    ? (!hasSizes || Boolean(selectedSize)) && (!hasColors || Boolean(selectedColor))
+      ? makeCartKey(product.id, resolvedSizeParam, resolvedColorParam)
+      : null
     : null;
 
   const activeQty =
     product && activeCartKey
-      ? getLineQty(product.id, hasSizes ? selectedSize : undefined)
+      ? getLineQty(product.id, resolvedSizeParam, resolvedColorParam)
       : 0;
   const totalProductQty = product ? getProductTotalQty(product.id) : 0;
   const atStockLimit =
@@ -109,12 +144,17 @@ export function ProductPage() {
 
   const handleAddClick = () => {
     if (!product || product.outOfStock) return;
+    if (hasColors && !selectedColor) {
+      setColorError('Please choose a color first.');
+      return;
+    }
     if (hasSizes && !selectedSize) {
       setSizeError('Please choose a size first.');
       return;
     }
+    setColorError(null);
     setSizeError(null);
-    addToCart(product.id, hasSizes ? selectedSize : undefined);
+    addToCart(product.id, resolvedSizeParam, resolvedColorParam);
   };
 
   const handleShareProduct = async () => {
@@ -425,6 +465,82 @@ export function ProductPage() {
                   </p>
                 )}
 
+                {hasColors && (
+                  <div className="mt-6">
+                    <div className="mb-2.5 flex items-center justify-between">
+                      <span className="text-sm font-bold">
+                        Color
+                        {selectedColor ? (
+                          <span className="ml-1.5 font-normal text-[var(--muted)]">
+                            — {selectedColor}
+                          </span>
+                        ) : null}
+                      </span>
+                    </div>
+
+                    <div
+                      className="flex flex-wrap gap-2"
+                      role="group"
+                      aria-label="Choose a color"
+                    >
+                      {colors.map((c) => {
+                        const qtyInColor = getLineQty(
+                          product.id,
+                          resolvedSizeParam,
+                          c.name
+                        );
+                        return (
+                          <button
+                            key={c.name}
+                            type="button"
+                            disabled={product.outOfStock}
+                            aria-pressed={selectedColor === c.name}
+                            onClick={() => {
+                              setSelectedColor(c.name);
+                              setColorError(null);
+                              if (c.imageUrl) {
+                                const matchedIdx = images.indexOf(c.imageUrl);
+                                if (matchedIdx >= 0) {
+                                  setPhotoIdx(matchedIdx);
+                                }
+                              }
+                            }}
+                            className="sw-chip inline-flex items-center gap-2 disabled:cursor-not-allowed disabled:opacity-45"
+                          >
+                            <span
+                              className="h-4 w-4 shrink-0 rounded-full border border-black/25"
+                              style={{ backgroundColor: normalizeHexColor(c.hex) }}
+                            />
+                            {c.imageUrl && (
+                              <img
+                                src={c.imageUrl}
+                                alt=""
+                                referrerPolicy="no-referrer"
+                                className="h-5 w-5 shrink-0 rounded object-cover"
+                              />
+                            )}
+                            <span>{c.name}</span>
+                            {qtyInColor > 0 && (
+                              <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--accent)] px-1 text-[11px] font-bold text-[var(--aink)]">
+                                {qtyInColor}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {colorError && (
+                      <p
+                        role="alert"
+                        className="mt-2.5 text-sm font-semibold text-[#D6453D]"
+                      >
+                        {colorError}
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 {hasSizes ? (
                   <div className="mt-6">
                     <div className="mb-2.5 flex items-center justify-between">
@@ -444,7 +560,11 @@ export function ProductPage() {
                       aria-label="Choose a size"
                     >
                       {sizes.map((sz) => {
-                        const qtyInSize = getLineQty(product.id, sz);
+                        const qtyInSize = getLineQty(
+                          product.id,
+                          sz,
+                          resolvedColorParam
+                        );
                         return (
                           <button
                             key={sz}
@@ -538,7 +658,7 @@ export function ProductPage() {
                   )}
                 </div>
 
-                {hasSizes && totalProductQty > 0 && activeQty === 0 && (
+                {(hasSizes || hasColors) && totalProductQty > 0 && activeQty === 0 && (
                   <p className="mt-3 text-xs text-[var(--muted)]">
                     You have {totalProductQty}{' '}
                     {totalProductQty === 1 ? 'item' : 'items'} of this product in
@@ -572,10 +692,11 @@ export function ProductPage() {
                       storeName={settings.storeName}
                       promotions={promotions}
                       oneSizeQty={getLineQty(rel.id)}
+                      getLineQty={getLineQty}
                       totalProductQty={getProductTotalQty(rel.id)}
                       wishlisted={isWishlisted(rel.id)}
                       onToggleWishlist={toggleWishlist}
-                      onAddOneSize={(pid) => addToCart(pid)}
+                      onAddOneSize={(pid, color) => addToCart(pid, undefined, color)}
                       onAdjustOneSize={adjustQty}
                     />
                   ))}

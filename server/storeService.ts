@@ -1,6 +1,7 @@
 import {
   buildSeedProducts,
   DEFAULT_CATEGORIES,
+  DEFAULT_ITEM_REQUEST,
   DEFAULT_SETTINGS,
   DEFAULT_SOCIAL_LINKS,
   DEFAULT_WELCOME_MODAL,
@@ -13,6 +14,7 @@ import {
   type AdminPaymentSecretSummary,
   type BannerSlide,
   type Expense,
+  type ItemRequest,
   type Order,
   type Product,
   type Promotion,
@@ -112,12 +114,32 @@ export async function getPublicSettings(): Promise<StorePublicSettings> {
   return {
     ...DEFAULT_SETTINGS,
     ...data,
+    storeAddress:
+      typeof data.storeAddress === 'string'
+        ? data.storeAddress
+        : DEFAULT_SETTINGS.storeAddress,
+    deliveryNote:
+      typeof data.deliveryNote === 'string'
+        ? data.deliveryNote
+        : DEFAULT_SETTINGS.deliveryNote,
+    mapUrl:
+      typeof data.mapUrl === 'string' ? data.mapUrl : DEFAULT_SETTINGS.mapUrl,
+    showMapLink:
+      typeof data.showMapLink === 'boolean'
+        ? data.showMapLink
+        : DEFAULT_SETTINGS.showMapLink,
     categories: normalizeCategoryList(data.categories),
     aboutBgImage: typeof data.aboutBgImage === 'string' ? data.aboutBgImage : '',
     welcomeModal: {
       ...DEFAULT_WELCOME_MODAL,
       ...(data.welcomeModal && typeof data.welcomeModal === 'object'
         ? data.welcomeModal
+        : {}),
+    },
+    itemRequest: {
+      ...DEFAULT_ITEM_REQUEST,
+      ...(data.itemRequest && typeof data.itemRequest === 'object'
+        ? data.itemRequest
         : {}),
     },
     social: {
@@ -275,6 +297,17 @@ export async function listActivityLogs(
     .limit(limitCount)
     .get();
   return snap.docs.map((d) => ({ ...(d.data() as ActivityLog), id: d.id }));
+}
+
+export async function listItemRequests(
+  limitCount: number = 200
+): Promise<ItemRequest[]> {
+  const snap = await adminDb
+    .collection('item_requests')
+    .orderBy('createdAt', 'desc')
+    .limit(limitCount)
+    .get();
+  return snap.docs.map((d) => ({ ...(d.data() as ItemRequest), id: d.id }));
 }
 
 export async function releaseExpiredOrders(): Promise<number> {

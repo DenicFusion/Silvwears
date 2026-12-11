@@ -9,21 +9,12 @@ interface PromoTopBarProps {
   decorHeaderFooter?: boolean;
 }
 
-const DISMISS_KEY = 'sw_dismissed_topbar';
-
 export function PromoTopBar({
   promotions,
   onSelectDestination,
   seasonalTheme = 'off',
   decorHeaderFooter = false,
 }: PromoTopBarProps) {
-  const [dismissed, setDismissed] = useState<boolean>(() => {
-    try {
-      return window.sessionStorage.getItem(DISMISS_KEY) === '1';
-    } catch {
-      return false;
-    }
-  });
   const [idx, setIdx] = useState(0);
 
   const activeBars = useMemo(
@@ -40,7 +31,7 @@ export function PromoTopBar({
     return () => window.clearInterval(timer);
   }, [activeBars.length]);
 
-  if (dismissed || activeBars.length === 0) {
+  if (activeBars.length === 0) {
     return null;
   }
 
@@ -48,15 +39,6 @@ export function PromoTopBar({
   if (!promo) return null;
 
   const isChristmasRibbon = seasonalTheme === 'christmas' && decorHeaderFooter;
-
-  const handleDismiss = () => {
-    setDismissed(true);
-    try {
-      window.sessionStorage.setItem(DISMISS_KEY, '1');
-    } catch {
-      // ignore storage errors
-    }
-  };
 
   return (
     <div
@@ -71,15 +53,6 @@ export function PromoTopBar({
       >
         <b>{promo.title}</b>
         {promo.message?.trim() ? ` ${promo.message.trim()}` : ''}
-      </button>
-
-      <button
-        type="button"
-        onClick={handleDismiss}
-        aria-label="Dismiss promotion banner"
-        className="sw-promobar-x"
-      >
-        ×
       </button>
     </div>
   );

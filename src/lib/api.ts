@@ -5,6 +5,8 @@ import type {
   Category,
   DeliveryAddress,
   Expense,
+  ItemRequest,
+  ItemRequestStatus,
   Order,
   OrderStatus,
   Product,
@@ -98,6 +100,14 @@ export interface AdminBootstrapPayload {
   expenses: Expense[];
   logs: ActivityLog[];
   promotions: Promotion[];
+  itemRequests?: ItemRequest[];
+}
+
+export interface CreateItemRequestResponse {
+  request: ItemRequest;
+  viewPath: string;
+  viewUrl: string;
+  whatsappUrl: string;
 }
 
 async function parseResponse<T>(res: Response): Promise<T> {
@@ -187,6 +197,29 @@ export async function verifyCheckoutReference(
     { cache: 'no-store' }
   );
   return parseResponse<CheckoutVerifyResponse>(res);
+}
+
+export async function createItemRequest(payload: {
+  id?: string;
+  message: string;
+  searchQuery?: string;
+  images: string[];
+}): Promise<CreateItemRequestResponse> {
+  const res = await fetch('/api/item-requests', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseResponse<CreateItemRequestResponse>(res);
+}
+
+export async function fetchItemRequest(
+  id: string
+): Promise<{ request: ItemRequest }> {
+  const res = await fetch(`/api/item-requests/${encodeURIComponent(id)}`, {
+    cache: 'no-store',
+  });
+  return parseResponse<{ request: ItemRequest }>(res);
 }
 
 // -------- Admin API --------
@@ -375,6 +408,24 @@ export async function adminCreateExpense(body: {
 
 export async function adminDeleteExpense(id: string): Promise<{ ok: boolean }> {
   return adminFetch(`/api/admin/expenses/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function adminUpdateItemRequestStatus(
+  id: string,
+  status: ItemRequestStatus
+): Promise<{ ok: boolean; status: ItemRequestStatus; updatedAt: number }> {
+  return adminFetch(`/api/admin/item-requests/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status }),
+  });
+}
+
+export async function adminDeleteItemRequest(
+  id: string
+): Promise<{ ok: boolean }> {
+  return adminFetch(`/api/admin/item-requests/${encodeURIComponent(id)}`, {
     method: 'DELETE',
   });
 }

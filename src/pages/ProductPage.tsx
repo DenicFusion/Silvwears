@@ -589,6 +589,10 @@ export function ProductPage() {
       <StoreFooter
         storeName={settings.storeName}
         whatsappNumber={settings.whatsappNumber}
+        storeAddress={settings.storeAddress}
+        deliveryNote={settings.deliveryNote}
+        mapUrl={settings.mapUrl}
+        showMapLink={settings.showMapLink}
         social={settings.social}
         seasonalTheme={activeSeasonalTheme}
         decorHeaderFooter={settings.seasonal.decorHeaderFooter}

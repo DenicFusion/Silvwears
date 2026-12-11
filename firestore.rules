@@ -39,5 +39,9 @@ service cloud.firestore {
     match /webhook_events/{eventId} {
       allow read, write: if false;
     }
+
+    match /item_requests/{requestId} {
+      allow read, write: if false;
+    }
   }
 }

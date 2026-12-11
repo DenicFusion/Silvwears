@@ -134,6 +134,10 @@
         "categories": { "type": "array" },
         "whatsappEnabled": { "type": "boolean" },
         "whatsappNumber": { "type": "string", "maxLength": 32 },
+        "storeAddress": { "type": "string", "maxLength": 300 },
+        "deliveryNote": { "type": "string", "maxLength": 160 },
+        "mapUrl": { "type": "string", "maxLength": 800 },
+        "showMapLink": { "type": "boolean" },
         "korapayEnabled": { "type": "boolean" },
         "korapayMode": { "type": "string", "enum": ["test", "live"] },
         "korapayPublicKey": { "type": "string", "maxLength": 200 },
@@ -143,6 +147,7 @@
         "knownBrands": { "type": "array" },
         "aboutBgImage": { "type": "string", "maxLength": 1500 },
         "welcomeModal": { "type": "object" },
+        "itemRequest": { "type": "object" },
         "social": { "type": "object" },
         "slides": { "type": "array" },
         "catImages": { "type": "object" },
@@ -175,6 +180,21 @@
         "processedAt": { "type": "integer" }
       },
       "required": ["reference", "event", "processedAt"]
+    },
+    "ItemRequest": {
+      "title": "ItemRequest",
+      "description": "Shopper custom item request with optional reference photos (max 4) and shareable site link.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "message": { "type": "string", "maxLength": 1000 },
+        "searchQuery": { "type": "string", "maxLength": 160 },
+        "images": { "type": "array", "description": "Up to 4 uploaded image URLs or compressed data URIs." },
+        "status": { "type": "string", "enum": ["new", "reviewed", "resolved"] },
+        "createdAt": { "type": "integer" },
+        "updatedAt": { "type": "integer" }
+      },
+      "required": ["id", "message", "images", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -209,6 +229,10 @@
     "/webhook_events/{eventId}": {
       "schema": { "$ref": "#/entities/WebhookEvent" },
       "description": "Processed Korapay webhook events for idempotency; server-only."
+    },
+    "/item_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/ItemRequest" },
+      "description": "Shopper custom item requests with optional photos; accessed via server API routes."
     }
   }
 }

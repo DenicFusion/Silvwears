@@ -274,6 +274,10 @@ export function CheckoutSuccessPage() {
       <StoreFooter
         storeName={settings.storeName}
         whatsappNumber={settings.whatsappNumber}
+        storeAddress={settings.storeAddress}
+        deliveryNote={settings.deliveryNote}
+        mapUrl={settings.mapUrl}
+        showMapLink={settings.showMapLink}
         social={settings.social}
         seasonalTheme={activeSeasonalTheme}
         decorHeaderFooter={settings.seasonal.decorHeaderFooter}
@@ -354,6 +358,10 @@ export function CheckoutFailedPage() {
       <StoreFooter
         storeName={settings.storeName}
         whatsappNumber={settings.whatsappNumber}
+        storeAddress={settings.storeAddress}
+        deliveryNote={settings.deliveryNote}
+        mapUrl={settings.mapUrl}
+        showMapLink={settings.showMapLink}
         social={settings.social}
         seasonalTheme={activeSeasonalTheme}
         decorHeaderFooter={settings.seasonal.decorHeaderFooter}

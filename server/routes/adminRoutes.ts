@@ -6,6 +6,10 @@ import { z } from 'zod';
 import {
   DEFAULT_AI_TONE,
   DEFAULT_CATEGORIES,
+  DEFAULT_DELIVERY_NOTE,
+  DEFAULT_ITEM_REQUEST,
+  DEFAULT_MAP_URL,
+  DEFAULT_STORE_ADDRESS,
   EXPENSE_CATEGORIES,
   ORDER_STATUSES,
   slugifyProductName,
@@ -43,6 +47,7 @@ import {
   listActivePromotions,
   listActivityLogs,
   listExpenses,
+  listItemRequests,
   listOrders,
   listProducts,
   listPromotions,
@@ -89,16 +94,25 @@ adminRouter.get('/bootstrap', async (req: AdminRequest, res: Response) => {
   try {
     await releaseExpiredOrders().catch(() => {});
     const webhookUrl = `${getSiteUrl(getRequestOrigin(req))}/api/webhooks/korapay`;
-    const [settings, secretSummary, products, orders, expenses, logs, promotions] =
-      await Promise.all([
-        getPublicSettings(),
-        getSecretSummary(webhookUrl),
-        listProducts(),
-        listOrders(1000),
-        listExpenses(500),
-        listActivityLogs(200),
-        listPromotions(),
-      ]);
+    const [
+      settings,
+      secretSummary,
+      products,
+      orders,
+      expenses,
+      logs,
+      promotions,
+      itemRequests,
+    ] = await Promise.all([
+      getPublicSettings(),
+      getSecretSummary(webhookUrl),
+      listProducts(),
+      listOrders(1000),
+      listExpenses(500),
+      listActivityLogs(200),
+      listPromotions(),
+      listItemRequests(200),
+    ]);
 
     res.json({
       adminEmail: req.adminEmail,
@@ -109,6 +123,7 @@ adminRouter.get('/bootstrap', async (req: AdminRequest, res: Response) => {
       expenses,
       logs,
       promotions,
+      itemRequests,
     });
   } catch (err) {
     handleServerError(res, err, 'Could not load admin dashboard data.');
@@ -1186,6 +1201,14 @@ const welcomeModalSchema = z.object({
   image: httpUrlSchema.optional().or(z.literal('')),
 });
 
+const itemRequestSchema = z.object({
+  enabled: z.boolean(),
+  title: z.string().trim().max(120).optional().default(''),
+  message: z.string().trim().max(400).optional().default(''),
+  buttonText: z.string().trim().max(60).optional().default('Message us immediately'),
+  prefillMessage: z.string().trim().max(300).optional().default(''),
+});
+
 const socialUrlSchema = z
   .string()
   .trim()
@@ -1223,12 +1246,30 @@ const seasonalSettingsSchema = z.object({
   schedules: z.record(z.string(), seasonalScheduleSchema).optional(),
 });
 
+const mapUrlSchema = z
+  .string()
+  .trim()
+  .max(800)
+  .refine((u) => {
+    if (!u) return true;
+    try {
+      const parsed = new URL(u);
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }, 'Map link must start with http:// or https://');
+
 const publicSettingsSchema = z.object({
   storeName: z.string().trim().min(1).max(80).optional(),
   currency: z.enum(SUPPORTED_CURRENCIES as [string, ...string[]]).optional(),
   categories: z.array(categoryNameSchema).min(1).max(60).optional(),
   whatsappEnabled: z.boolean().optional(),
   whatsappNumber: z.string().trim().max(32).optional(),
+  storeAddress: z.string().trim().max(300).optional(),
+  deliveryNote: z.string().trim().max(160).optional(),
+  mapUrl: mapUrlSchema.optional().or(z.literal('')),
+  showMapLink: z.boolean().optional(),
   korapayEnabled: z.boolean().optional(),
   korapayMode: z.enum(['test', 'live']).optional(),
   korapayPublicKey: z.string().trim().max(200).optional(),
@@ -1238,6 +1279,7 @@ const publicSettingsSchema = z.object({
   knownBrands: z.array(z.string().trim().min(1).max(60)).max(100).optional(),
   aboutBgImage: httpUrlSchema.optional().or(z.literal('')),
   welcomeModal: welcomeModalSchema.optional(),
+  itemRequest: itemRequestSchema.optional(),
   social: socialLinksSchema.optional(),
   slides: z.array(slideSchema).min(1).max(12).optional(),
   catImages: z.record(z.string(), httpUrlSchema.or(z.literal(''))).optional(),
@@ -1277,6 +1319,20 @@ adminRouter.put('/settings', async (req: AdminRequest, res: Response) => {
         d.whatsappNumber !== undefined
           ? sanitizeDigits(d.whatsappNumber)
           : current.whatsappNumber,
+      storeAddress:
+        d.storeAddress !== undefined
+          ? d.storeAddress
+          : (current.storeAddress ?? DEFAULT_STORE_ADDRESS),
+      deliveryNote:
+        d.deliveryNote !== undefined
+          ? d.deliveryNote
+          : (current.deliveryNote ?? DEFAULT_DELIVERY_NOTE),
+      mapUrl:
+        d.mapUrl !== undefined ? d.mapUrl : (current.mapUrl ?? DEFAULT_MAP_URL),
+      showMapLink:
+        d.showMapLink !== undefined
+          ? d.showMapLink
+          : (current.showMapLink ?? true),
       aboutBgImage:
         d.aboutBgImage !== undefined ? d.aboutBgImage : current.aboutBgImage || '',
       welcomeModal:
@@ -1289,6 +1345,17 @@ adminRouter.put('/settings', async (req: AdminRequest, res: Response) => {
               image: d.welcomeModal.image || '',
             }
           : current.welcomeModal,
+      itemRequest:
+        d.itemRequest !== undefined
+          ? {
+              enabled: d.itemRequest.enabled,
+              title: d.itemRequest.title,
+              message: d.itemRequest.message,
+              buttonText:
+                d.itemRequest.buttonText || 'Message us immediately',
+              prefillMessage: d.itemRequest.prefillMessage,
+            }
+          : current.itemRequest || DEFAULT_ITEM_REQUEST,
       social:
         d.social !== undefined
           ? {
@@ -1713,6 +1780,7 @@ adminRouter.get('/export/:type', async (req: AdminRequest, res: Response) => {
     }
 
     if (type === 'backup') {
+      const itemRequests = await listItemRequests(1000);
       const backup = {
         exportedAt: new Date().toISOString(),
         exportedBy: req.adminEmail,
@@ -1721,6 +1789,7 @@ adminRouter.get('/export/:type', async (req: AdminRequest, res: Response) => {
         products,
         orders,
         expenses,
+        itemRequests,
         activityLogs: logs,
       };
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -1732,5 +1801,69 @@ adminRouter.get('/export/:type', async (req: AdminRequest, res: Response) => {
     res.status(400).json({ error: 'Unknown export type.' });
   } catch (err) {
     handleServerError(res, err, 'Could not generate export.');
+  }
+});
+
+// ---------------- ITEM REQUESTS ----------------
+
+const itemRequestStatusSchema = z.object({
+  status: z.enum(['new', 'reviewed', 'resolved']),
+});
+
+adminRouter.patch('/item-requests/:id', async (req: AdminRequest, res: Response) => {
+  const id = String(req.params.id || '').trim();
+  if (!/^[a-zA-Z0-9_\-]{1,64}$/.test(id)) {
+    res.status(400).json({ error: 'Invalid request ID.' });
+    return;
+  }
+  const parsed = itemRequestStatusSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid status.' });
+    return;
+  }
+
+  try {
+    const ref = adminDb.collection('item_requests').doc(id);
+    const snap = await ref.get();
+    if (!snap.exists) {
+      res.status(404).json({ error: 'Item request not found.' });
+      return;
+    }
+    const now = Date.now();
+    await ref.update({ status: parsed.data.status, updatedAt: now });
+    await recordActivity(
+      req.adminEmail!,
+      'item_request.status',
+      `Marked item request ${id} as ${parsed.data.status}`
+    );
+    res.json({ ok: true, status: parsed.data.status, updatedAt: now });
+  } catch (err) {
+    handleServerError(res, err, 'Could not update item request.');
+  }
+});
+
+adminRouter.delete('/item-requests/:id', async (req: AdminRequest, res: Response) => {
+  const id = String(req.params.id || '').trim();
+  if (!/^[a-zA-Z0-9_\-]{1,64}$/.test(id)) {
+    res.status(400).json({ error: 'Invalid request ID.' });
+    return;
+  }
+
+  try {
+    const ref = adminDb.collection('item_requests').doc(id);
+    const snap = await ref.get();
+    if (!snap.exists) {
+      res.status(404).json({ error: 'Item request not found.' });
+      return;
+    }
+    await ref.delete();
+    await recordActivity(
+      req.adminEmail!,
+      'item_request.deleted',
+      `Deleted item request ${id}`
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    handleServerError(res, err, 'Could not delete item request.');
   }
 });

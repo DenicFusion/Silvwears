@@ -4,6 +4,7 @@ import type {
   Category,
   CurrencyCode,
   ExpenseCategory,
+  ItemRequestSettings,
   OrderStatus,
   Product,
   SeasonalSchedule,
@@ -179,6 +180,16 @@ export const DEFAULT_WELCOME_MODAL: WelcomeModalSettings = {
   image: '',
 };
 
+export const DEFAULT_ITEM_REQUEST: ItemRequestSettings = {
+  enabled: true,
+  title: "Can't find what you're looking for?",
+  message:
+    "Didn't see the exact item, size, or color you want? Send us a message immediately and we'll help you check stock or source it.",
+  buttonText: 'Message us immediately',
+  prefillMessage:
+    "Hi Silv Wears, I couldn't find what I'm looking for in the store. Can you help me check?",
+};
+
 export const DEFAULT_SOCIAL_LINKS: SocialLinks = {
   facebook: '',
   instagram: '',
@@ -211,12 +222,22 @@ export const DEFAULT_SEASONAL_SETTINGS: SeasonalSettings = {
   schedules: DEFAULT_SEASONAL_SCHEDULES,
 };
 
+export const DEFAULT_STORE_ADDRESS =
+  'Oluwole, along Saki Road,\nIseyin, Oyo State';
+export const DEFAULT_DELIVERY_NOTE = 'Delivery nationwide';
+export const DEFAULT_MAP_URL =
+  'https://www.google.com/maps/search/?api=1&query=Oluwole+Saki+Road+Iseyin+Oyo+State';
+
 export const DEFAULT_SETTINGS: StorePublicSettings = {
   storeName: 'Silv Wears',
   currency: 'NGN',
   categories: DEFAULT_CATEGORIES,
   whatsappEnabled: true,
   whatsappNumber: '2348000000000',
+  storeAddress: DEFAULT_STORE_ADDRESS,
+  deliveryNote: DEFAULT_DELIVERY_NOTE,
+  mapUrl: DEFAULT_MAP_URL,
+  showMapLink: true,
   korapayEnabled: true,
   korapayMode: 'test',
   korapayPublicKey: '',
@@ -226,6 +247,7 @@ export const DEFAULT_SETTINGS: StorePublicSettings = {
   knownBrands: [],
   aboutBgImage: '',
   welcomeModal: DEFAULT_WELCOME_MODAL,
+  itemRequest: DEFAULT_ITEM_REQUEST,
   social: DEFAULT_SOCIAL_LINKS,
   slides: DEFAULT_SLIDES,
   catImages: {

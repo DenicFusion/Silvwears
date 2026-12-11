@@ -145,6 +145,26 @@ export interface WelcomeModalSettings {
   image?: string;
 }
 
+export interface ItemRequestSettings {
+  enabled: boolean;
+  title: string;
+  message: string;
+  buttonText: string;
+  prefillMessage: string;
+}
+
+export type ItemRequestStatus = 'new' | 'reviewed' | 'resolved';
+
+export interface ItemRequest {
+  id: string;
+  message: string;
+  searchQuery?: string;
+  images: string[];
+  status: ItemRequestStatus;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface SocialLinks {
   facebook?: string;
   instagram?: string;
@@ -219,6 +239,10 @@ export interface StorePublicSettings {
   categories: Category[];
   whatsappEnabled: boolean;
   whatsappNumber: string;
+  storeAddress?: string;
+  deliveryNote?: string;
+  mapUrl?: string;
+  showMapLink?: boolean;
   korapayEnabled: boolean;
   korapayMode: 'test' | 'live';
   korapayPublicKey: string;
@@ -228,6 +252,7 @@ export interface StorePublicSettings {
   knownBrands?: string[];
   aboutBgImage?: string;
   welcomeModal?: WelcomeModalSettings;
+  itemRequest?: ItemRequestSettings;
   social?: SocialLinks;
   slides: BannerSlide[];
   catImages: Record<string, string>;

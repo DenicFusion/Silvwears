@@ -13,6 +13,21 @@ export interface CloudinaryUploadOptions {
 
 const IMAGE_EXTENSION_RE = /\.(jpe?g|png|webp|gif|avif|bmp|heic|heif)$/i;
 
+function isCloudinaryConfigured(): boolean {
+  const cloudName = String(
+    import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || ''
+  ).trim();
+  const uploadPreset = String(
+    import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET || ''
+  ).trim();
+  return Boolean(
+    cloudName &&
+      cloudName !== 'YOUR_CLOUD_NAME' &&
+      uploadPreset &&
+      uploadPreset !== 'YOUR_PRESET_NAME'
+  );
+}
+
 function getCloudinaryConfig(): { cloudName: string; uploadPreset: string } {
   const cloudName = String(
     import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || ''
@@ -21,12 +36,7 @@ function getCloudinaryConfig(): { cloudName: string; uploadPreset: string } {
     import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET || ''
   ).trim();
 
-  if (
-    !cloudName ||
-    cloudName === 'YOUR_CLOUD_NAME' ||
-    !uploadPreset ||
-    uploadPreset === 'YOUR_PRESET_NAME'
-  ) {
+  if (!isCloudinaryConfigured()) {
     throw new Error(
       'Cloudinary is not configured yet. Set VITE_CLOUDINARY_CLOUD_NAME and VITE_CLOUDINARY_UPLOAD_PRESET in your environment variables.'
     );
@@ -214,4 +224,29 @@ export async function uploadToCloudinary(
 
     xhr.send(formData);
   });
+}
+
+export async function uploadRequestPhoto(file: File): Promise<string> {
+  assertImageFile(file);
+  if (isCloudinaryConfigured()) {
+    try {
+      const res = await uploadToCloudinary(file, {
+        folder: 'silvwears/requests',
+        maxDim: 1200,
+        quality: 0.8,
+      });
+      return res.url;
+    } catch {
+      // Fall back cleanly to compressed inline JPEG if Cloudinary preset rejects unsigned folder
+    }
+  }
+
+  let { dataUrl } = await resizeImageToJpeg(file, 900, 0.74);
+  if (dataUrl.length > 190_000) {
+    ({ dataUrl } = await resizeImageToJpeg(file, 680, 0.6));
+  }
+  if (dataUrl.length > 250_000) {
+    ({ dataUrl } = await resizeImageToJpeg(file, 520, 0.5));
+  }
+  return dataUrl;
 }

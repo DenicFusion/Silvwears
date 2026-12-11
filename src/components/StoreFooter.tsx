@@ -1,5 +1,11 @@
 import { Link } from 'react-router-dom';
 import {
+  DEFAULT_DELIVERY_NOTE,
+  DEFAULT_MAP_URL,
+  DEFAULT_STORE_ADDRESS,
+} from '../shared/defaults';
+import {
+  safeHttpUrl,
   sanitizeDigits,
   type SeasonalThemeId,
   type SocialLinks,
@@ -9,6 +15,10 @@ import { BrandMark, SocialIconsRow } from './BrandMark';
 interface StoreFooterProps {
   storeName?: string;
   whatsappNumber?: string;
+  storeAddress?: string;
+  deliveryNote?: string;
+  mapUrl?: string;
+  showMapLink?: boolean;
   social?: SocialLinks;
   seasonalTheme?: SeasonalThemeId;
   decorHeaderFooter?: boolean;
@@ -29,6 +39,10 @@ const SEASON_FOOTER_ROW: Partial<Record<SeasonalThemeId, string>> = {
 export function StoreFooter({
   storeName = 'Silv Wears',
   whatsappNumber = '',
+  storeAddress = DEFAULT_STORE_ADDRESS,
+  deliveryNote = DEFAULT_DELIVERY_NOTE,
+  mapUrl = DEFAULT_MAP_URL,
+  showMapLink = true,
   social,
   seasonalTheme = 'off',
   decorHeaderFooter = false,
@@ -39,6 +53,13 @@ export function StoreFooter({
   const restWords = parts.slice(1).join(' ') || 'Wears';
   const waDigits = sanitizeDigits(whatsappNumber);
   const waHref = `https://wa.me/${waDigits}`;
+
+  const addressLines = storeAddress
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const cleanDeliveryNote = deliveryNote.trim();
+  const safeMapHref = showMapLink ? safeHttpUrl(mapUrl) : null;
 
   const effectiveTheme = seasonalEnabled ? seasonalTheme : 'off';
   const showChristmasDrift =
@@ -92,19 +113,26 @@ export function StoreFooter({
 
         <div className="sw-fcol">
           <h4>Visit and delivery</h4>
-          <p>
-            Oluwole, along Saki Road,
-            <br />
-            Iseyin, Oyo State
-          </p>
-          <p>Delivery nationwide</p>
-          <a
-            href="https://www.google.com/maps/search/?api=1&query=Oluwole+Saki+Road+Iseyin+Oyo+State"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Open in Maps
-          </a>
+          {addressLines.length > 0 && (
+            <p>
+              {addressLines.map((line, i) => (
+                <span key={`${line}-${i}`}>
+                  {i > 0 && <br />}
+                  {line}
+                </span>
+              ))}
+            </p>
+          )}
+          {cleanDeliveryNote && <p>{cleanDeliveryNote}</p>}
+          {safeMapHref && (
+            <a
+              href={safeMapHref}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Open in Maps
+            </a>
+          )}
         </div>
 
         <div className="sw-fbar">

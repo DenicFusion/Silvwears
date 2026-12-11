@@ -21,7 +21,11 @@ import { uploadToCloudinary } from '../../lib/cloudinary';
 import {
   DEFAULT_AI_TONE,
   DEFAULT_CATEGORIES,
+  DEFAULT_DELIVERY_NOTE,
+  DEFAULT_ITEM_REQUEST,
+  DEFAULT_MAP_URL,
   DEFAULT_SOCIAL_LINKS,
+  DEFAULT_STORE_ADDRESS,
   DEFAULT_WELCOME_MODAL,
   SUPPORTED_CURRENCIES,
 } from '../../shared/defaults';
@@ -64,6 +68,14 @@ export function AdminSettingsTab({
   );
   const [whatsappEnabled, setWhatsappEnabled] = useState(settings.whatsappEnabled);
   const [whatsappNumber, setWhatsappNumber] = useState(settings.whatsappNumber);
+  const [storeAddress, setStoreAddress] = useState(
+    settings.storeAddress ?? DEFAULT_STORE_ADDRESS
+  );
+  const [deliveryNote, setDeliveryNote] = useState(
+    settings.deliveryNote ?? DEFAULT_DELIVERY_NOTE
+  );
+  const [mapUrl, setMapUrl] = useState(settings.mapUrl ?? DEFAULT_MAP_URL);
+  const [showMapLink, setShowMapLink] = useState(settings.showMapLink ?? true);
   const [korapayEnabled, setKorapayEnabled] = useState(settings.korapayEnabled);
   const [korapayMode, setKorapayMode] = useState<'test' | 'live'>(
     settings.korapayMode
@@ -108,6 +120,21 @@ export function AdminSettingsTab({
   );
   const [welcomeImage, setWelcomeImage] = useState(
     settings.welcomeModal?.image || ''
+  );
+  const [reqEnabled, setReqEnabled] = useState(
+    settings.itemRequest?.enabled ?? DEFAULT_ITEM_REQUEST.enabled
+  );
+  const [reqTitle, setReqTitle] = useState(
+    settings.itemRequest?.title ?? DEFAULT_ITEM_REQUEST.title
+  );
+  const [reqMessage, setReqMessage] = useState(
+    settings.itemRequest?.message ?? DEFAULT_ITEM_REQUEST.message
+  );
+  const [reqButtonText, setReqButtonText] = useState(
+    settings.itemRequest?.buttonText ?? DEFAULT_ITEM_REQUEST.buttonText
+  );
+  const [reqPrefillMessage, setReqPrefillMessage] = useState(
+    settings.itemRequest?.prefillMessage ?? DEFAULT_ITEM_REQUEST.prefillMessage
   );
   const [categories, setCategories] = useState<string[]>(
     settings.categories?.length ? settings.categories : DEFAULT_CATEGORIES
@@ -212,6 +239,12 @@ export function AdminSettingsTab({
       }
     }
 
+    const cleanMapUrl = mapUrl.trim();
+    if (cleanMapUrl && !safeHttpUrl(cleanMapUrl)) {
+      notify('Google Maps link must start with https:// or http://', 'err');
+      return;
+    }
+
     setSavingAll(true);
     try {
       const parsedBrands = Array.from(
@@ -244,8 +277,20 @@ export function AdminSettingsTab({
           buttonText: welcomeButtonText.trim() || 'Start shopping',
           image: welcomeImage,
         },
+        itemRequest: {
+          enabled: reqEnabled,
+          title: reqTitle.trim() || DEFAULT_ITEM_REQUEST.title,
+          message: reqMessage.trim() || DEFAULT_ITEM_REQUEST.message,
+          buttonText: reqButtonText.trim() || DEFAULT_ITEM_REQUEST.buttonText,
+          prefillMessage:
+            reqPrefillMessage.trim() || DEFAULT_ITEM_REQUEST.prefillMessage,
+        },
         whatsappEnabled,
         whatsappNumber: sanitizeDigits(whatsappNumber),
+        storeAddress: storeAddress.trim(),
+        deliveryNote: deliveryNote.trim(),
+        mapUrl: cleanMapUrl,
+        showMapLink,
         korapayEnabled,
         korapayMode,
         korapayPublicKey: korapayPublicKey.trim(),
@@ -459,16 +504,114 @@ export function AdminSettingsTab({
 
   return (
     <div>
-      {/* WhatsApp & Store contact */}
-      <label className="sw-f">
-        WhatsApp number, digits with country code
-        <input
-          inputMode="numeric"
-          value={whatsappNumber}
-          onChange={(e) => setWhatsappNumber(e.target.value)}
-          placeholder="2348012345678"
-        />
-      </label>
+      <h3>WhatsApp, visit &amp; map</h3>
+      <div className="sw-arow">
+        <label className="sw-f">
+          WhatsApp number, digits with country code
+          <input
+            inputMode="numeric"
+            value={whatsappNumber}
+            onChange={(e) => setWhatsappNumber(e.target.value)}
+            placeholder="2348012345678"
+          />
+        </label>
+
+        <label className="sw-f">
+          Store address (footer)
+          <textarea
+            rows={2}
+            value={storeAddress}
+            onChange={(e) => setStoreAddress(e.target.value)}
+            placeholder={'Oluwole, along Saki Road,\nIseyin, Oyo State'}
+          />
+        </label>
+
+        <label className="sw-f">
+          Delivery note (footer)
+          <input
+            value={deliveryNote}
+            onChange={(e) => setDeliveryNote(e.target.value)}
+            placeholder="Delivery nationwide"
+          />
+        </label>
+
+        <label className="sw-f">
+          Google Maps link
+          <input
+            type="url"
+            value={mapUrl}
+            onChange={(e) => setMapUrl(e.target.value)}
+            placeholder="https://maps.google.com/..."
+          />
+        </label>
+
+        <label className="flex cursor-pointer items-center justify-between gap-2 text-sm">
+          <span>Show &ldquo;Open in Maps&rdquo; link in footer</span>
+          <input
+            type="checkbox"
+            checked={showMapLink}
+            onChange={(e) => setShowMapLink(e.target.checked)}
+            className="h-4 w-4 accent-[var(--accent)]"
+          />
+        </label>
+      </div>
+
+      <h3>Can&rsquo;t find an item? (Storefront message prompt)</h3>
+      <div className="sw-arow">
+        <div className="text-xs text-[var(--muted)]">
+          Shown in the collection and empty search results so shoppers who don&rsquo;t
+          see what they want can message you on WhatsApp right away.
+        </div>
+
+        <label className="flex cursor-pointer items-center justify-between gap-2 text-sm">
+          <span>Show item request prompt on storefront</span>
+          <input
+            type="checkbox"
+            checked={reqEnabled}
+            onChange={(e) => setReqEnabled(e.target.checked)}
+            className="h-4 w-4 accent-[var(--accent)]"
+          />
+        </label>
+
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <label className="sw-f">
+            Headline
+            <input
+              value={reqTitle}
+              onChange={(e) => setReqTitle(e.target.value)}
+              placeholder={DEFAULT_ITEM_REQUEST.title}
+            />
+          </label>
+          <label className="sw-f">
+            Button text
+            <input
+              value={reqButtonText}
+              onChange={(e) => setReqButtonText(e.target.value)}
+              placeholder={DEFAULT_ITEM_REQUEST.buttonText}
+            />
+          </label>
+        </div>
+
+        <label className="sw-f">
+          Message shown to shoppers
+          <textarea
+            rows={2}
+            value={reqMessage}
+            onChange={(e) => setReqMessage(e.target.value)}
+            placeholder={DEFAULT_ITEM_REQUEST.message}
+          />
+        </label>
+
+        <label className="sw-f">
+          Default WhatsApp message (when shopper taps button without typing)
+          <textarea
+            rows={2}
+            value={reqPrefillMessage}
+            onChange={(e) => setReqPrefillMessage(e.target.value)}
+            placeholder={DEFAULT_ITEM_REQUEST.prefillMessage}
+          />
+        </label>
+      </div>
 
       <h3>Store settings</h3>
       <div className="sw-arow">

@@ -11,6 +11,7 @@ import {
   formatMoney,
   getImageUrl,
   sanitizeDigits,
+  type ItemRequest,
   type Order,
   type OrderItem,
   type Product,
@@ -51,6 +52,36 @@ const verifyRateLimit = createRateLimiter({
   windowMs: 5 * 60 * 1000,
   max: 30,
   keyPrefix: 'verify',
+});
+
+const itemRequestRateLimit = createRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  max: 25,
+  keyPrefix: 'item-requests',
+});
+
+const requestImageSchema = z
+  .string()
+  .trim()
+  .min(10)
+  .max(280_000, 'Image is too large')
+  .refine(
+    (u) =>
+      u.startsWith('https://') ||
+      u.startsWith('http://') ||
+      /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(u),
+    'Invalid image format'
+  );
+
+const createItemRequestSchema = z.object({
+  id: z
+    .string()
+    .trim()
+    .regex(/^req-[a-f0-9]{8}$/, 'Invalid request ID format')
+    .optional(),
+  message: z.string().trim().max(1000).optional().default(''),
+  searchQuery: z.string().trim().max(160).optional().default(''),
+  images: z.array(requestImageSchema).max(4, 'Maximum 4 images allowed').optional().default([]),
 });
 
 const deliveryAddressSchema = z.object({
@@ -1031,3 +1062,110 @@ publicRouter.post(
     }
   }
 );
+
+// POST /api/item-requests — save shopper request with up to 4 optional images & return shareable site link + WhatsApp URL
+publicRouter.post(
+  '/item-requests',
+  itemRequestRateLimit,
+  async (req: Request, res: Response) => {
+    const parsed = createItemRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Invalid item request.',
+      });
+      return;
+    }
+
+    const { message, searchQuery, images } = parsed.data;
+    if (!message && !searchQuery && images.length === 0) {
+      res.status(400).json({
+        error: 'Please enter a short message or attach at least one photo.',
+      });
+      return;
+    }
+
+    try {
+      const now = Date.now();
+      let id = parsed.data.id || `req-${crypto.randomBytes(4).toString('hex')}`;
+      const existingSnap = await adminDb.collection('item_requests').doc(id).get();
+      if (existingSnap.exists) {
+        id = `req-${crypto.randomBytes(4).toString('hex')}`;
+      }
+      const docData: Omit<ItemRequest, 'id'> = {
+        message: message || (searchQuery ? `Looking for "${searchQuery}"` : 'Looking for this item'),
+        ...(searchQuery ? { searchQuery } : {}),
+        images,
+        status: 'new',
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      await adminDb.collection('item_requests').doc(id).create(docData);
+      const settings = await getPublicSettings();
+      const siteUrl = getSiteUrl(getRequestOrigin(req));
+      const viewPath = `/request/${id}`;
+      const viewUrl = `${siteUrl}${viewPath}`;
+      const waTarget = sanitizeDigits(settings.whatsappNumber);
+
+      const lines = [
+        `Hi ${settings.storeName}, I couldn't find this in your store:`,
+        docData.message,
+      ];
+      if (images.length > 0) {
+        lines.push(`View uploaded photos (${images.length}): ${viewUrl}`);
+      } else {
+        lines.push(`View request link: ${viewUrl}`);
+      }
+
+      const whatsappUrl = waTarget
+        ? `https://wa.me/${waTarget}?text=${encodeURIComponent(lines.join('\n\n'))}`
+        : viewUrl;
+
+      await recordActivity(
+        'shopper',
+        'item_request.created',
+        `New item request ${id}${images.length > 0 ? ` (${images.length} photo(s))` : ''}: "${docData.message.slice(0, 80)}"`
+      );
+
+      res.status(201).json({
+        request: { id, ...docData },
+        viewPath,
+        viewUrl,
+        whatsappUrl,
+      });
+    } catch (err) {
+      handleServerError(res, err, 'Could not submit your item request.');
+    }
+  }
+);
+
+// GET /api/item-requests/:id — public view of shopper's uploaded photos & message via site link
+publicRouter.get('/item-requests/:id', async (req: Request, res: Response) => {
+  const id = String(req.params.id || '').trim();
+  if (!/^[a-zA-Z0-9_\-]{1,64}$/.test(id)) {
+    res.status(400).json({ error: 'Invalid request link.' });
+    return;
+  }
+
+  try {
+    const snap = await adminDb.collection('item_requests').doc(id).get();
+    if (!snap.exists) {
+      res.status(404).json({ error: 'This item request was not found or was removed.' });
+      return;
+    }
+    const data = snap.data() as Omit<ItemRequest, 'id'>;
+    res.json({
+      request: {
+        id: snap.id,
+        message: data.message || '',
+        ...(data.searchQuery ? { searchQuery: data.searchQuery } : {}),
+        images: Array.isArray(data.images) ? data.images : [],
+        status: data.status || 'new',
+        createdAt: data.createdAt,
+        updatedAt: data.updatedAt,
+      },
+    });
+  } catch (err) {
+    handleServerError(res, err, 'Could not load item request.');
+  }
+});

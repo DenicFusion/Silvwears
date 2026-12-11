@@ -37,6 +37,7 @@ import { AdminLoginView } from './AdminLoginView';
 import { AdminOrdersTab } from './AdminOrdersTab';
 import { AdminProductsTab, type AdminToastTone } from './AdminProductsTab';
 import { AdminPromotionsTab } from './AdminPromotionsTab';
+import { AdminRequestsTab } from './AdminRequestsTab';
 import { AdminSettingsTab } from './AdminSettingsTab';
 
 interface AdminToast {
@@ -48,6 +49,7 @@ interface AdminToast {
 const ADMIN_TABS = [
   'Dashboard',
   'Orders',
+  'Requests',
   'Products',
   'Promotions',
   'Customers',
@@ -139,6 +141,9 @@ export function AdminPanelPage() {
         expenses: Array.isArray(payload.expenses) ? payload.expenses : [],
         logs: Array.isArray(payload.logs) ? payload.logs : [],
         promotions: Array.isArray(payload.promotions) ? payload.promotions : [],
+        itemRequests: Array.isArray(payload.itemRequests)
+          ? payload.itemRequests
+          : [],
       });
     } catch (err) {
       setLoadError(
@@ -358,17 +363,24 @@ export function AdminPanelPage() {
 
       {/* Flush Underline Tab Strip */}
       <nav aria-label="Admin sections" className="sw-atabs">
-        {ADMIN_TABS.map((t) => (
-          <button
-            key={t}
-            type="button"
-            aria-pressed={activeTab === t}
-            onClick={() => navigate(`/admin/${t.toLowerCase()}`)}
-            className="sw-achip"
-          >
-            {t}
-          </button>
-        ))}
+        {ADMIN_TABS.map((t) => {
+          const newReqCount =
+            t === 'Requests' && data?.itemRequests
+              ? data.itemRequests.filter((r) => (r.status || 'new') === 'new')
+                  .length
+              : 0;
+          return (
+            <button
+              key={t}
+              type="button"
+              aria-pressed={activeTab === t}
+              onClick={() => navigate(`/admin/${t.toLowerCase()}`)}
+              className="sw-achip"
+            >
+              {newReqCount > 0 ? `${t} (${newReqCount})` : t}
+            </button>
+          );
+        })}
       </nav>
 
       <p role="status" className="sw-admmsg">
@@ -417,6 +429,14 @@ export function AdminPanelPage() {
                 settings={data.settings}
                 onRefresh={loadBootstrap}
                 onMessage={(msg) => showToast(msg, 'info')}
+              />
+            )}
+
+            {activeTab === 'Requests' && (
+              <AdminRequestsTab
+                requests={data.itemRequests ?? []}
+                onRefresh={loadBootstrap}
+                onToast={showToast}
               />
             )}
 

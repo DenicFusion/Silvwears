@@ -1,21 +1,15 @@
-import {
-  AlertTriangle,
-  ArrowLeft,
-  CreditCard,
-  MessageSquare,
-  RefreshCw,
-  Tag,
-} from 'lucide-react';
+import { AlertTriangle, ArrowLeft, RefreshCw } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { HeroCarousel } from '../components/HeroCarousel';
+import { ItemRequestBox } from '../components/ItemRequestBox';
 import { ProductCard } from '../components/ProductCard';
 import { PromoTopBar } from '../components/PromoTopBar';
 import { StoreFooter } from '../components/StoreFooter';
 import { StoreHeader } from '../components/StoreHeader';
 import { useStore } from '../lib/StoreContext';
 import { useTheme } from '../lib/useTheme';
-import { getCategoryPattern } from '../shared/defaults';
+import { DEFAULT_ITEM_REQUEST, getCategoryPattern } from '../shared/defaults';
 import { getProductSalePricing } from '../shared/promotions';
 import { sanitizeDigits, type Category } from '../shared/types';
 
@@ -177,6 +171,15 @@ export function StorefrontPage() {
 
   const waDigits = sanitizeDigits(settings.whatsappNumber);
   const waHref = waDigits ? `https://wa.me/${waDigits}` : '#shop';
+
+  const itemRequest = settings.itemRequest ?? DEFAULT_ITEM_REQUEST;
+  const itemRequestTitle = itemRequest.title?.trim() || DEFAULT_ITEM_REQUEST.title;
+  const itemRequestMessage =
+    itemRequest.message?.trim() || DEFAULT_ITEM_REQUEST.message;
+  const itemRequestBtn =
+    itemRequest.buttonText?.trim() || DEFAULT_ITEM_REQUEST.buttonText;
+  const itemRequestPrefill =
+    itemRequest.prefillMessage?.trim() || DEFAULT_ITEM_REQUEST.prefillMessage;
 
   return (
     <div id="top" className="min-h-screen">
@@ -385,8 +388,37 @@ export function StorefrontPage() {
               ))}
             </div>
           ) : displayedProducts.length === 0 ? (
-            <div className="rounded-[26px] border border-[var(--line)] bg-[var(--surface)] p-8 text-[var(--muted)]">
-              No items match your search.
+            <div className="mx-auto max-w-[540px] space-y-4 rounded-[18px] border border-[var(--line)] bg-[var(--surface)] p-5 sm:p-6">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="m-0 text-sm text-[var(--muted)]">
+                  No items match your search.
+                </p>
+                {(searchQuery || selectedCat !== 'All') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedCat('All');
+                      setSearchQuery('');
+                    }}
+                    className="sw-btn-outline text-xs"
+                  >
+                    Show all items
+                  </button>
+                )}
+              </div>
+
+              {itemRequest.enabled && (
+                <ItemRequestBox
+                  storeName={settings.storeName}
+                  whatsappNumber={settings.whatsappNumber}
+                  title={itemRequestTitle}
+                  message={itemRequestMessage}
+                  buttonText={itemRequestBtn}
+                  prefillMessage={itemRequestPrefill}
+                  searchQuery={searchQuery}
+                  compactTopBorder
+                />
+              )}
             </div>
           ) : (
             <>
@@ -422,49 +454,20 @@ export function StorefrontPage() {
                   </button>
                 </div>
               )}
+
+              {itemRequest.enabled && (
+                <ItemRequestBox
+                  storeName={settings.storeName}
+                  whatsappNumber={settings.whatsappNumber}
+                  title={itemRequestTitle}
+                  message={itemRequestMessage}
+                  buttonText={itemRequestBtn}
+                  prefillMessage={itemRequestPrefill}
+                  searchQuery={searchQuery}
+                />
+              )}
             </>
           )}
-
-          {/* Perks cards */}
-          <div className="mt-10 grid grid-cols-1 gap-3.5 md:grid-cols-3">
-            <div className="rounded-[32px] border border-[var(--line)] bg-[var(--surface)] p-6">
-              <div className="mb-5 flex h-12 w-12 items-center justify-center rounded-full bg-[var(--ink)] text-[var(--bg)]">
-                <Tag size={21} strokeWidth={2.1} />
-              </div>
-              <h3 className="font-display mb-2 text-[22px] font-extrabold">
-                Style for everyone
-              </h3>
-              <p className="m-0 text-[15px] leading-relaxed text-[var(--muted)]">
-                Women, men and kids, plus the accessories that finish the look.
-              </p>
-            </div>
-
-            <div className="rounded-[32px] border border-[var(--line)] bg-[var(--surface)] p-6">
-              <div className="mb-5 flex h-12 w-12 items-center justify-center rounded-full bg-[var(--ink)] text-[var(--bg)]">
-                <CreditCard size={21} strokeWidth={2.1} />
-              </div>
-              <h3 className="font-display mb-2 text-[22px] font-extrabold">
-                Pay your way
-              </h3>
-              <p className="m-0 text-[15px] leading-relaxed text-[var(--muted)]">
-                Check out with Korapay by card or bank transfer, or send your
-                order on WhatsApp.
-              </p>
-            </div>
-
-            <div className="rounded-[32px] border border-[var(--line)] bg-[var(--surface)] p-6">
-              <div className="mb-5 flex h-12 w-12 items-center justify-center rounded-full bg-[var(--ink)] text-[var(--bg)]">
-                <MessageSquare size={21} strokeWidth={2.1} />
-              </div>
-              <h3 className="font-display mb-2 text-[22px] font-extrabold">
-                Ask us anything
-              </h3>
-              <p className="m-0 text-[15px] leading-relaxed text-[var(--muted)]">
-                Not sure about a size or color? Message us and we&rsquo;ll
-                confirm what&rsquo;s in stock.
-              </p>
-            </div>
-          </div>
         </section>
 
         {/* About & How it works section */}
@@ -586,6 +589,10 @@ export function StorefrontPage() {
       <StoreFooter
         storeName={settings.storeName}
         whatsappNumber={settings.whatsappNumber}
+        storeAddress={settings.storeAddress}
+        deliveryNote={settings.deliveryNote}
+        mapUrl={settings.mapUrl}
+        showMapLink={settings.showMapLink}
         social={settings.social}
         seasonalTheme={activeSeasonalTheme}
         decorHeaderFooter={settings.seasonal.decorHeaderFooter}

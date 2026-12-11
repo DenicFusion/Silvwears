@@ -15,6 +15,7 @@ import {
   CheckoutSuccessPage,
 } from './pages/CheckoutResultPages';
 import { PrivacyPage, RefundsPage, TermsPage } from './pages/LegalPages';
+import { ItemRequestViewPage } from './pages/ItemRequestViewPage';
 import { ProductPage } from './pages/ProductPage';
 import { StorefrontPage } from './pages/StorefrontPage';
 
@@ -96,6 +97,7 @@ export default function App() {
           <Route element={<StoreShell />}>
             <Route path="/" element={<StorefrontPage />} />
             <Route path="/product/:id" element={<ProductPage />} />
+            <Route path="/request/:id" element={<ItemRequestViewPage />} />
             <Route path="/checkout/success" element={<CheckoutSuccessPage />} />
             <Route path="/checkout/failed" element={<CheckoutFailedPage />} />
           </Route>

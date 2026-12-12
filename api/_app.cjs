@@ -226,7 +226,7 @@ function securityHeaders(req, res, next) {
     "script-src 'self' 'unsafe-inline' https://apis.google.com https://accounts.google.com https://korablobstorage.blob.core.windows.net",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com data:",
-    "img-src 'self' data: blob: https://res.cloudinary.com https://firebasestorage.googleapis.com https://*.googleusercontent.com https://storage.googleapis.com",
+    "img-src 'self' data: blob: https:",
     "connect-src 'self' https://api.cloudinary.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://api.korapay.com https://*.firebaseapp.com https://apis.google.com",
     "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://checkout.korapay.com",
     "object-src 'none'",
@@ -329,13 +329,205 @@ var import_path2 = __toESM(require("path"), 1);
 var import_express = require("express");
 var import_zod = require("zod");
 
+// src/shared/types.ts
+function getImageUrl(entry) {
+  if (!entry) return "";
+  return typeof entry === "string" ? entry : entry.url || "";
+}
+function normalizeHexColor(input) {
+  const raw = String(input || "").trim();
+  const sixMatch = raw.match(/^#?([0-9a-fA-F]{6})$/);
+  if (sixMatch) {
+    return `#${sixMatch[1].toUpperCase()}`;
+  }
+  const threeMatch = raw.match(/^#?([0-9a-fA-F]{3})$/);
+  if (threeMatch) {
+    const [r, g, b] = threeMatch[1].split("");
+    return `#${r}${r}${g}${g}${b}${b}`.toUpperCase();
+  }
+  return "#6B7280";
+}
+var CURRENCY_SYMBOLS = {
+  NGN: "\u20A6",
+  USD: "$",
+  GHS: "GH\u20B5",
+  KES: "KSh ",
+  ZAR: "R",
+  GBP: "\xA3"
+};
+function formatMoney(cents, currency = "USD") {
+  const safeCents = Number.isFinite(cents) ? Math.round(cents) : 0;
+  const negative = safeCents < 0;
+  const absMajor = Math.abs(safeCents) / 100;
+  const sym = CURRENCY_SYMBOLS[currency] ?? `${currency} `;
+  const hasFraction = Math.abs(safeCents) % 100 !== 0;
+  const formatted = absMajor.toLocaleString("en-US", {
+    minimumFractionDigits: hasFraction ? 2 : 0,
+    maximumFractionDigits: 2
+  });
+  return `${negative ? "-" : ""}${sym}${formatted}`;
+}
+function sanitizeDigits(input) {
+  return String(input || "").replace(/[^0-9]/g, "");
+}
+function sanitizeCategoryName(input) {
+  return String(input || "").replace(/["'<>|]/g, "").replace(/\s+/g, " ").trim().slice(0, 40);
+}
+
 // src/shared/defaults.ts
 var DEFAULT_CATEGORIES = ["Women", "Men", "Kids", "Accessories"];
 var SIZE_TYPE_DEFAULTS = {
-  clothing: ["XS", "S", "M", "L", "XL"],
-  shoes: ["36", "37", "38", "39", "40", "41", "42", "43", "44", "45"],
+  clothing: ["S", "M", "L", "XL", "XXL"],
+  shoes: ["38", "39", "40", "41", "42", "43", "44", "45", "46"],
   none: []
 };
+var US_TO_NG_SHOE = {
+  "5": "38",
+  "5.5": "38",
+  "6": "39",
+  "6.5": "39",
+  "7": "40",
+  "7.5": "40",
+  "8": "41",
+  "8.5": "42",
+  "9": "42",
+  "9.5": "43",
+  "10": "43",
+  "10.5": "44",
+  "11": "44",
+  "11.5": "45",
+  "12": "45",
+  "12.5": "46",
+  "13": "46",
+  "13.5": "47",
+  "14": "47"
+};
+var UK_TO_NG_SHOE = {
+  "5": "38",
+  "5.5": "39",
+  "6": "40",
+  "6.5": "40",
+  "7": "41",
+  "7.5": "42",
+  "8": "42",
+  "8.5": "43",
+  "9": "43",
+  "9.5": "44",
+  "10": "44",
+  "10.5": "45",
+  "11": "45",
+  "11.5": "46",
+  "12": "46",
+  "13": "47"
+};
+var US_DRESS_TO_LETTER = {
+  "0": "XS",
+  "2": "XS",
+  "4": "S",
+  "6": "S",
+  "8": "M",
+  "10": "M",
+  "12": "L",
+  "14": "XL",
+  "16": "XXL",
+  "18": "XXXL"
+};
+function convertSingleToNigerianSize(raw, sizeType) {
+  const s = String(raw || "").replace(/\s+/g, " ").trim();
+  if (!s) return "";
+  const usMatch = s.match(/^(?:US|U\.S\.?)\s+(.+)$/i);
+  if (usMatch) {
+    const val = usMatch[1].trim();
+    if (sizeType === "shoes" || US_TO_NG_SHOE[val]) {
+      if (US_TO_NG_SHOE[val]) return US_TO_NG_SHOE[val];
+    }
+    if (sizeType === "clothing" && US_DRESS_TO_LETTER[val]) {
+      return US_DRESS_TO_LETTER[val];
+    }
+    return val.toUpperCase();
+  }
+  const ukMatch = s.match(/^(?:UK|U\.K\.?)\s+(.+)$/i);
+  if (ukMatch) {
+    const val = ukMatch[1].trim();
+    if ((sizeType === "shoes" || UK_TO_NG_SHOE[val]) && UK_TO_NG_SHOE[val]) {
+      return UK_TO_NG_SHOE[val];
+    }
+    return val.toUpperCase();
+  }
+  const euMatch = s.match(/^(?:EU|EUR|NG)\s+(\d{2}(?:\.\d)?)$/i);
+  if (euMatch) {
+    return euMatch[1].replace(/\.0$/, "");
+  }
+  return s;
+}
+function normalizeNigerianSizes(rawSizes, sizeType) {
+  if (sizeType === "none") {
+    const hadItems = Array.isArray(rawSizes) && rawSizes.length > 0;
+    return { sizes: [], changed: hadItems };
+  }
+  if (!Array.isArray(rawSizes)) {
+    return { sizes: [], changed: false };
+  }
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  let changed = false;
+  for (const item of rawSizes) {
+    const orig = String(item || "").trim();
+    if (!orig) {
+      changed = true;
+      continue;
+    }
+    const mapped = convertSingleToNigerianSize(orig, sizeType);
+    if (!mapped) {
+      changed = true;
+      continue;
+    }
+    if (mapped !== orig) {
+      changed = true;
+    }
+    const key = mapped.toLowerCase();
+    if (seen.has(key)) {
+      changed = true;
+      continue;
+    }
+    seen.add(key);
+    out.push(mapped);
+  }
+  return { sizes: out, changed };
+}
+function fillMissingCategoryImages(products, categories, existingCatImages) {
+  const nextCatImages = { ...existingCatImages || {} };
+  let changed = false;
+  const allCats = new Set(categories.filter(Boolean));
+  for (const p of products) {
+    if (p.cat) allCats.add(p.cat);
+  }
+  for (const cat of allCats) {
+    const currentKey = Object.keys(nextCatImages).find(
+      (k) => k.toLowerCase() === cat.toLowerCase()
+    );
+    const existingUrl = currentKey ? nextCatImages[currentKey]?.trim() : "";
+    if (existingUrl) {
+      if (currentKey && currentKey !== cat && !nextCatImages[cat]) {
+        nextCatImages[cat] = existingUrl;
+        changed = true;
+      }
+      continue;
+    }
+    const publishedMatch = products.find(
+      (p) => p.status !== "draft" && p.cat.toLowerCase() === cat.toLowerCase() && Boolean(getImageUrl(p.images?.[0]))
+    );
+    const anyMatch = publishedMatch || products.find(
+      (p) => p.cat.toLowerCase() === cat.toLowerCase() && Boolean(getImageUrl(p.images?.[0]))
+    );
+    const imgUrl = anyMatch ? getImageUrl(anyMatch.images?.[0]) : "";
+    if (imgUrl) {
+      nextCatImages[cat] = imgUrl;
+      changed = true;
+    }
+  }
+  return { catImages: nextCatImages, changed };
+}
 function slugifyProductName(input) {
   return String(input || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60);
 }
@@ -344,7 +536,7 @@ function getProductSizes(product) {
     return [];
   }
   if (Array.isArray(product.sizes)) {
-    return product.sizes.map((s) => s.trim()).filter(Boolean);
+    return normalizeNigerianSizes(product.sizes, product.sizeType).sizes;
   }
   if (product.sizeType === "shoes") {
     return SIZE_TYPE_DEFAULTS.shoes;
@@ -426,6 +618,13 @@ var DEFAULT_WELCOME_MODAL = {
   buttonText: "Start shopping",
   image: ""
 };
+var DEFAULT_ITEM_REQUEST = {
+  enabled: true,
+  title: "Can't find what you're looking for?",
+  message: "Didn't see the exact item, size, or color you want? Send us a message immediately and we'll help you check stock or source it.",
+  buttonText: "Message us immediately",
+  prefillMessage: "Hi Silv Wears, I couldn't find what I'm looking for in the store. Can you help me check?"
+};
 var DEFAULT_SOCIAL_LINKS = {
   facebook: "",
   instagram: "",
@@ -452,12 +651,19 @@ var DEFAULT_SEASONAL_SETTINGS = {
   intensity: "medium",
   schedules: DEFAULT_SEASONAL_SCHEDULES
 };
+var DEFAULT_STORE_ADDRESS = "Oluwole, along Saki Road,\nIseyin, Oyo State";
+var DEFAULT_DELIVERY_NOTE = "Delivery nationwide";
+var DEFAULT_MAP_URL = "https://www.google.com/maps/search/?api=1&query=Oluwole+Saki+Road+Iseyin+Oyo+State";
 var DEFAULT_SETTINGS = {
   storeName: "Silv Wears",
   currency: "NGN",
   categories: DEFAULT_CATEGORIES,
   whatsappEnabled: true,
   whatsappNumber: "2348000000000",
+  storeAddress: DEFAULT_STORE_ADDRESS,
+  deliveryNote: DEFAULT_DELIVERY_NOTE,
+  mapUrl: DEFAULT_MAP_URL,
+  showMapLink: true,
   korapayEnabled: true,
   korapayMode: "test",
   korapayPublicKey: "",
@@ -467,6 +673,7 @@ var DEFAULT_SETTINGS = {
   knownBrands: [],
   aboutBgImage: "",
   welcomeModal: DEFAULT_WELCOME_MODAL,
+  itemRequest: DEFAULT_ITEM_REQUEST,
   social: DEFAULT_SOCIAL_LINKS,
   slides: DEFAULT_SLIDES,
   catImages: {
@@ -693,46 +900,51 @@ function normalizeSeasonalSettings(raw) {
   };
 }
 
-// src/shared/types.ts
-function getImageUrl(entry) {
-  if (!entry) return "";
-  return typeof entry === "string" ? entry : entry.url || "";
-}
-var CURRENCY_SYMBOLS = {
-  NGN: "\u20A6",
-  USD: "$",
-  GHS: "GH\u20B5",
-  KES: "KSh ",
-  ZAR: "R",
-  GBP: "\xA3"
-};
-function formatMoney(cents, currency = "USD") {
-  const safeCents = Number.isFinite(cents) ? Math.round(cents) : 0;
-  const negative = safeCents < 0;
-  const absMajor = Math.abs(safeCents) / 100;
-  const sym = CURRENCY_SYMBOLS[currency] ?? `${currency} `;
-  const hasFraction = Math.abs(safeCents) % 100 !== 0;
-  const formatted = absMajor.toLocaleString("en-US", {
-    minimumFractionDigits: hasFraction ? 2 : 0,
-    maximumFractionDigits: 2
-  });
-  return `${negative ? "-" : ""}${sym}${formatted}`;
-}
-function sanitizeDigits(input) {
-  return String(input || "").replace(/[^0-9]/g, "");
-}
-function sanitizeCategoryName(input) {
-  return String(input || "").replace(/["'<>|]/g, "").replace(/\s+/g, " ").trim().slice(0, 40);
-}
+// server/routes/adminRoutes.ts
+var import_firestore2 = require("firebase-admin/firestore");
 
 // server/gemini.ts
 var import_genai = require("@google/genai");
-var FALLBACK_MODELS = [
-  "gemini-2.5-flash",
-  "gemini-2.5-flash-lite",
-  "gemini-3.1-flash-lite",
-  "gemini-4-hydrogen"
+var VALID_FALLBACK_MODELS = [
+  "gemini-4-hydrogen",
+  "gemini-3.5-flash-lite"
 ];
+var DEPRECATED_MODEL_RE = /(gemini-1\.|gemini-2\.|gemini-pro$)/i;
+var BLOCKED_WATERMARK_HOSTS = [
+  "shutterstock.com",
+  "gettyimages.com",
+  "gettyimages.co.uk",
+  "alamy.com",
+  "istockphoto.com",
+  "dreamstime.com",
+  "123rf.com",
+  "depositphotos.com",
+  "vecteezy.com",
+  "canstockphoto.com",
+  "pond5.com",
+  "agefotostock.com",
+  "bigstockphoto.com",
+  "vectorstock.com",
+  "megapixl.com",
+  "colourbox.com",
+  "panthermedia.net"
+];
+var BAD_IMAGE_URL_RE = /(shutterstock|gettyimages|alamy|istockphoto|dreamstime|123rf|depositphotos|vecteezy|placeholder|no[-_]?image|avatar|favicon|sprite|spacer|1x1|blank\.|\.svg(\?|$)|\.gif(\?|$))/i;
+function getModelQueue(preferFast = false) {
+  const envModel = process.env.GEMINI_MODEL?.trim() || "";
+  const safePreferred = envModel && !DEPRECATED_MODEL_RE.test(envModel) ? envModel : preferFast ? "gemini-3.5-flash-lite" : "gemini-4-hydrogen";
+  const ordered = preferFast ? [safePreferred, "gemini-3.5-flash-lite", "gemini-4-hydrogen"] : [safePreferred, ...VALID_FALLBACK_MODELS];
+  return Array.from(new Set(ordered));
+}
+function getThinkingConfig(model) {
+  if (model === "gemini-4-hydrogen") {
+    return { thinkingLevel: import_genai.ThinkingLevel.LOW };
+  }
+  if (model === "gemini-3.5-flash-lite") {
+    return { thinkingLevel: import_genai.ThinkingLevel.MINIMAL };
+  }
+  return void 0;
+}
 function getGeminiClient() {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
@@ -770,74 +982,47 @@ function toTitleCaseCategory(raw) {
   if (!clean) return "";
   return clean.split(/\s+/).map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(" ").slice(0, 40);
 }
-async function synthesizeProductFromImage(input) {
+function sanitizeDetectedColors(rawColors, imageCount) {
+  if (!Array.isArray(rawColors)) return [];
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const item of rawColors) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item;
+    const cleanName = String(obj.name || "").replace(/["'<>|]/g, "").replace(/\s+/g, " ").trim().slice(0, 40);
+    if (!cleanName) continue;
+    const key = cleanName.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const rawIdx = typeof obj.imageIndex === "number" && Number.isFinite(obj.imageIndex) ? Math.round(obj.imageIndex) : null;
+    const validIdx = rawIdx !== null && rawIdx >= 0 && rawIdx < imageCount ? rawIdx : null;
+    out.push({
+      name: cleanName,
+      hex: normalizeHexColor(typeof obj.hex === "string" ? obj.hex : ""),
+      imageIndex: validIdx
+    });
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+async function generateStructuredJson(parts, responseSchema, options) {
   const ai = getGeminiClient();
-  const preferredModel = process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash";
-  const modelQueue = Array.from(/* @__PURE__ */ new Set([preferredModel, ...FALLBACK_MODELS]));
-  const cats = input.categories.slice(0, 50).map((c) => sanitizeCategoryName(c)).filter(Boolean);
-  const known = input.brands.slice(0, 100).map(String).filter(Boolean);
-  const prompt = `You are a product copywriter for a clothing and accessories store. Look at the product photo and fill in the listing.
-Rules:
-- name: a refined, appealing product title (max 8 words). No brand in the title unless it is clearly visible on the item.
-- short_name: a crisp short label for product cards, 2 to 4 words and at most 28 characters (no brand unless essential).
-- brand: only if a logo or label is clearly visible; otherwise an empty string. If it matches one of these known brands, use that exact spelling: ${known.join(", ") || "(none)"}.
-- category: pick the best fit from the store's current categories (${cats.join(", ") || "Women, Men, Kids, Accessories"}). If nothing in that list fits the item well, return a new short category name (1 to 2 words, singular, Title Case, like "Hoodie" or "Wrist Watch").
-- description: a crisp promotional blurb of 10 to 20 words, in this tone: ${input.tone || "warm and confident"}. Plain text, no emojis, no hype claims you cannot see in the photo.
-- base_price: your estimate of the raw cost / market value as a number in ${input.currency || "NGN"}. It is only a starting point for the owner to review.
-- size_type: "clothing", "shoes" or "none". sizes: sensible default sizes for that type (empty array for none).`;
-  const requestConfig = {
-    responseMimeType: "application/json",
-    responseSchema: {
-      type: import_genai.Type.OBJECT,
-      properties: {
-        name: { type: import_genai.Type.STRING },
-        short_name: { type: import_genai.Type.STRING },
-        brand: { type: import_genai.Type.STRING },
-        category: { type: import_genai.Type.STRING },
-        description: { type: import_genai.Type.STRING },
-        base_price: { type: import_genai.Type.NUMBER },
-        size_type: {
-          type: import_genai.Type.STRING,
-          enum: ["clothing", "shoes", "none"]
-        },
-        sizes: {
-          type: import_genai.Type.ARRAY,
-          items: { type: import_genai.Type.STRING }
-        }
-      },
-      required: [
-        "name",
-        "short_name",
-        "brand",
-        "category",
-        "description",
-        "base_price",
-        "size_type",
-        "sizes"
-      ]
-    }
-  };
-  const contents = {
-    parts: [
-      { text: prompt },
-      {
-        inlineData: {
-          mimeType: input.mimeType,
-          data: input.imageBase64
-        }
-      }
-    ]
-  };
+  const modelQueue = getModelQueue(Boolean(options?.preferFast));
   let responseText = "";
   let lastError = null;
   for (let i = 0; i < modelQueue.length; i++) {
     const model = modelQueue[i];
+    const thinkingConfig = getThinkingConfig(model);
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const response = await ai.models.generateContent({
           model,
-          contents,
-          config: requestConfig
+          contents: { parts },
+          config: {
+            responseMimeType: "application/json",
+            responseSchema,
+            ...thinkingConfig ? { thinkingConfig } : {}
+          }
         });
         const text = response.text?.trim() || "";
         if (!text) {
@@ -851,7 +1036,7 @@ Rules:
           throw err;
         }
         if (attempt === 0) {
-          await sleep(600);
+          await sleep(400);
         }
       }
     }
@@ -860,6 +1045,92 @@ Rules:
   if (!responseText) {
     throw lastError || new Error("Empty response from Gemini. Please try again.");
   }
+  return responseText;
+}
+function buildNumberedImageParts(prompt, images) {
+  const parts = [{ text: prompt }];
+  images.forEach((img, idx) => {
+    parts.push({ text: `Image ${idx}:` });
+    parts.push({
+      inlineData: {
+        mimeType: img.mimeType,
+        data: img.imageBase64
+      }
+    });
+  });
+  return parts;
+}
+async function synthesizeProductFromImage(input) {
+  const normalizedImages = Array.isArray(input.images) && input.images.length > 0 ? input.images.slice(0, 8) : input.imageBase64 ? [
+    {
+      imageBase64: input.imageBase64,
+      mimeType: input.mimeType || "image/jpeg"
+    }
+  ] : [];
+  if (normalizedImages.length === 0) {
+    throw new Error("No product images supplied for analysis.");
+  }
+  const cats = input.categories.slice(0, 50).map((c) => sanitizeCategoryName(c)).filter(Boolean);
+  const known = input.brands.slice(0, 100).map(String).filter(Boolean);
+  const prompt = `You are a product copywriter and fashion merchandiser for a clothing and accessories store. You are given ${normalizedImages.length} photo(s) of this product, labeled Image 0 through Image ${normalizedImages.length - 1}. Image 0 is the main cover photo.
+Analyze ALL uploaded photos and fill in the listing:
+Rules:
+- name: a refined, appealing product title (max 8 words). No brand in the title unless it is clearly visible on the item. Do not lock the title to a single color if multiple color variants are shown across the photos.
+- short_name: a crisp short label for product cards, 2 to 4 words and at most 28 characters (no brand unless essential).
+- brand: only if a logo or label is clearly visible; otherwise an empty string. If it matches one of these known brands, use that exact spelling: ${known.join(", ") || "(none)"}.
+- category: pick the best fit from the store's current categories (${cats.join(", ") || "Women, Men, Kids, Accessories"}). If nothing in that list fits the item well, return a new short category name (1 to 2 words, singular, Title Case, like "Hoodie" or "Wrist Watch").
+- description: a crisp promotional blurb of 10 to 20 words, in this tone: ${input.tone || "warm and confident"}. Plain text, no emojis, no hype claims you cannot see in the photos.
+- base_price: your estimate of the raw cost / market value as a number in ${input.currency || "NGN"}. It is only a starting point for the owner to review.
+- size_type: "clothing", "shoes" or "none".
+- sizes: ALWAYS use standard Nigerian retail sizes \u2014 NEVER use "US" or "UK" labels (do not write "US 7" or "UK 8"). For "shoes", use Nigerian/EU numbers like ["38", "39", "40", "41", "42", "43", "44", "45", "46"] (choose the realistic range for that footwear). For "clothing", use ["S", "M", "L", "XL", "XXL"] or standard waist numbers like ["30", "32", "34", "36", "38"]. For "none", return [].
+- colors: inspect EVERY image (Image 0 to Image ${normalizedImages.length - 1}) and list every distinct available color of the garment/accessory shown (ignore background props/walls/skin tones). For each color return:
+  - name: concise retail color name in Title Case (e.g. "Midnight Black", "Royal Blue", "Cream", "Olive Green").
+  - hex: accurate 6-digit hex color code (e.g. "#1E3A8A").
+  - imageIndex: integer index (0 to ${normalizedImages.length - 1}) of the photo that best showcases that color (multiple colors may point to the same imageIndex if shown side-by-side in one collage photo). Deduplicate identical colors across photos.`;
+  const responseSchema = {
+    type: import_genai.Type.OBJECT,
+    properties: {
+      name: { type: import_genai.Type.STRING },
+      short_name: { type: import_genai.Type.STRING },
+      brand: { type: import_genai.Type.STRING },
+      category: { type: import_genai.Type.STRING },
+      description: { type: import_genai.Type.STRING },
+      base_price: { type: import_genai.Type.NUMBER },
+      size_type: {
+        type: import_genai.Type.STRING,
+        enum: ["clothing", "shoes", "none"]
+      },
+      sizes: {
+        type: import_genai.Type.ARRAY,
+        items: { type: import_genai.Type.STRING }
+      },
+      colors: {
+        type: import_genai.Type.ARRAY,
+        items: {
+          type: import_genai.Type.OBJECT,
+          properties: {
+            name: { type: import_genai.Type.STRING },
+            hex: { type: import_genai.Type.STRING },
+            imageIndex: { type: import_genai.Type.INTEGER }
+          },
+          required: ["name", "hex", "imageIndex"]
+        }
+      }
+    },
+    required: [
+      "name",
+      "short_name",
+      "brand",
+      "category",
+      "description",
+      "base_price",
+      "size_type",
+      "sizes",
+      "colors"
+    ]
+  };
+  const parts = buildNumberedImageParts(prompt, normalizedImages);
+  const responseText = await generateStructuredJson(parts, responseSchema);
   const parsed = JSON.parse(responseText);
   const sizeType = parsed.size_type === "clothing" || parsed.size_type === "shoes" || parsed.size_type === "none" ? parsed.size_type : "none";
   const rawName = String(parsed.name || "").trim().slice(0, 120);
@@ -868,6 +1139,8 @@ Rules:
   const matchedExisting = cats.find(
     (c) => c.toLowerCase() === rawCategory.toLowerCase()
   );
+  const rawSizes = Array.isArray(parsed.sizes) ? parsed.sizes.map((s) => String(s).trim()).filter(Boolean).slice(0, 20) : [];
+  const normalizedSizes = normalizeNigerianSizes(rawSizes, sizeType).sizes;
   return {
     name: rawName,
     short_name: rawShortName,
@@ -876,8 +1149,640 @@ Rules:
     description: String(parsed.description || "").trim().slice(0, 2e3),
     base_price: typeof parsed.base_price === "number" && Number.isFinite(parsed.base_price) ? Math.max(0, parsed.base_price) : 0,
     size_type: sizeType,
-    sizes: Array.isArray(parsed.sizes) ? parsed.sizes.map((s) => String(s).trim()).filter(Boolean).slice(0, 20) : []
+    sizes: normalizedSizes,
+    colors: sanitizeDetectedColors(parsed.colors, normalizedImages.length)
   };
+}
+async function analyzeProductColorsFromImages(images, context) {
+  const limited = images.slice(0, 8);
+  if (limited.length === 0) {
+    throw new Error("No product images supplied for color analysis.");
+  }
+  const label = [context?.name, context?.cat].filter(Boolean).join(" \xB7 ");
+  const prompt = `You are a fashion merchandiser analyzing ${limited.length} product photo(s)${label ? ` for "${label}"` : ""}, labeled Image 0 through Image ${limited.length - 1}.
+Inspect EVERY uploaded image carefully and identify all distinct product colors available for this item (focus ONLY on the garment, footwear, or accessory being sold \u2014 ignore backgrounds, walls, mannequins, or skin tones).
+Rules:
+- Return one entry per distinct color found across the images (deduplicate if multiple photos show the exact same color variant).
+- name: clear, shopper-friendly Title Case color name (max 3 words, e.g. "Midnight Black", "Royal Blue", "Sage Green", "Burgundy", "Off White").
+- hex: accurate 6-digit hex color code representing that fabric/material shade (e.g. "#1F2937").
+- imageIndex: integer (0 to ${limited.length - 1}) of the photo that best displays that color. If multiple colors are shown together in one collage/multi-item photo, map each of those colors to that photo's imageIndex.`;
+  const responseSchema = {
+    type: import_genai.Type.OBJECT,
+    properties: {
+      colors: {
+        type: import_genai.Type.ARRAY,
+        items: {
+          type: import_genai.Type.OBJECT,
+          properties: {
+            name: { type: import_genai.Type.STRING },
+            hex: { type: import_genai.Type.STRING },
+            imageIndex: { type: import_genai.Type.INTEGER }
+          },
+          required: ["name", "hex", "imageIndex"]
+        }
+      }
+    },
+    required: ["colors"]
+  };
+  const parts = buildNumberedImageParts(prompt, limited);
+  const responseText = await generateStructuredJson(parts, responseSchema);
+  const parsed = JSON.parse(responseText);
+  return sanitizeDetectedColors(parsed.colors, limited.length);
+}
+function isPublicWebHost(hostname) {
+  const h = hostname.toLowerCase();
+  if (!h || h === "localhost" || h === "0.0.0.0" || h === "::1" || h === "[::1]") {
+    return false;
+  }
+  if (h === "metadata.google.internal" || h.endsWith(".local") || h.endsWith(".internal")) {
+    return false;
+  }
+  if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(h)) {
+    return false;
+  }
+  const match172 = h.match(/^172\.(\d+)\./);
+  if (match172) {
+    const oct = Number(match172[1]);
+    if (oct >= 16 && oct <= 31) return false;
+  }
+  if (h.startsWith("[")) {
+    return false;
+  }
+  return true;
+}
+function isWatermarkOrStockUrl(rawUrl) {
+  const lower = rawUrl.toLowerCase();
+  if (BAD_IMAGE_URL_RE.test(lower)) return true;
+  try {
+    const u = new URL(rawUrl);
+    const host = u.hostname.toLowerCase();
+    return BLOCKED_WATERMARK_HOSTS.some(
+      (blocked) => host === blocked || host.endsWith(`.${blocked}`)
+    );
+  } catch {
+    return true;
+  }
+}
+function normalizeCandidateUrl(raw, baseUrl) {
+  const trimmed = raw.trim().replace(/&amp;/g, "&").replace(/\\u002F/g, "/").replace(/\\"/g, "");
+  if (!trimmed || trimmed.startsWith("data:")) return null;
+  try {
+    const resolved = new URL(trimmed, baseUrl);
+    if (resolved.protocol !== "https:") return null;
+    if (!isPublicWebHost(resolved.hostname)) return null;
+    const str = resolved.toString();
+    if (str.length > 1200 || isWatermarkOrStockUrl(str)) return null;
+    return str;
+  } catch {
+    return null;
+  }
+}
+var BROWSER_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+function extractImageUrlsFromHtml(html, pageUrl) {
+  const found = [];
+  const seen = /* @__PURE__ */ new Set();
+  const push = (raw) => {
+    const clean = normalizeCandidateUrl(raw, pageUrl);
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    found.push(clean);
+  };
+  const metaMatches = html.matchAll(
+    /<meta[^>]+(?:property|name)=["'](?:og:image(?::secure_url)?|twitter:image(?::src)?)["'][^>]*content=["']([^"']+)["'][^>]*>/gi
+  );
+  for (const m of metaMatches) {
+    if (m[1]) push(m[1]);
+  }
+  const metaRevMatches = html.matchAll(
+    /<meta[^>]+content=["']([^"']+)["'][^>]*(?:property|name)=["'](?:og:image(?::secure_url)?|twitter:image(?::src)?)["'][^>]*>/gi
+  );
+  for (const m of metaRevMatches) {
+    if (m[1]) push(m[1]);
+  }
+  const ldMatches = html.matchAll(
+    /<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi
+  );
+  for (const m of ldMatches) {
+    const rawJson = m[1]?.trim();
+    if (!rawJson || rawJson.length > 1e5) continue;
+    try {
+      const parsed = JSON.parse(rawJson);
+      const collectLdImages = (node, depth = 0) => {
+        if (!node || depth > 5) return;
+        if (typeof node === "string" && /^https?:\/\//i.test(node)) {
+          push(node);
+          return;
+        }
+        if (Array.isArray(node)) {
+          for (const item of node.slice(0, 10)) collectLdImages(item, depth + 1);
+          return;
+        }
+        if (typeof node === "object") {
+          const rec = node;
+          if (rec.image !== void 0) collectLdImages(rec.image, depth + 1);
+          if (rec.contentUrl !== void 0) collectLdImages(rec.contentUrl, depth + 1);
+          if (rec.hasVariant !== void 0) collectLdImages(rec.hasVariant, depth + 1);
+          if (rec["@graph"] !== void 0) collectLdImages(rec["@graph"], depth + 1);
+        }
+      };
+      collectLdImages(parsed);
+    } catch {
+    }
+  }
+  const embeddedImgMatches = html.matchAll(
+    /https?:\\?\/\\?\/[^"'\s<>\\]+\.(?:jpe?g|png|webp)(?:\?[^"'\s<>\\]*)?/gi
+  );
+  for (const m of embeddedImgMatches) {
+    if (m[0]) push(m[0]);
+    if (found.length >= 16) break;
+  }
+  const srcsetMatches = html.matchAll(
+    /(?:data-srcset|srcset)=["']([^"']+)["']/gi
+  );
+  for (const m of srcsetMatches) {
+    const entries = String(m[1] || "").split(",").map((s) => s.trim().split(/\s+/)[0]).filter(Boolean);
+    if (entries.length > 0) {
+      push(entries[entries.length - 1]);
+    }
+    if (found.length >= 18) break;
+  }
+  const imgMatches = html.matchAll(
+    /<img[^>]+(?:src|data-src|data-original|data-lazy-src)=["']([^"']+\.(?:jpe?g|png|webp)[^"']*)["'][^>]*>/gi
+  );
+  for (const m of imgMatches) {
+    if (m[1]) push(m[1]);
+    if (found.length >= 20) break;
+  }
+  return found.slice(0, 14);
+}
+async function fetchCandidateImage(imageUrl, sourcePageUrl) {
+  if (isWatermarkOrStockUrl(imageUrl)) return null;
+  try {
+    const res = await fetch(imageUrl, {
+      redirect: "follow",
+      signal: AbortSignal.timeout(3200),
+      headers: {
+        "User-Agent": BROWSER_USER_AGENT,
+        Accept: "image/jpeg,image/png,image/webp;q=0.9"
+      }
+    });
+    if (!res.ok) return null;
+    const finalUrl = res.url || imageUrl;
+    const parsedFinal = new URL(finalUrl);
+    if (parsedFinal.protocol !== "https:" || !isPublicWebHost(parsedFinal.hostname) || isWatermarkOrStockUrl(finalUrl)) {
+      return null;
+    }
+    const ct = (res.headers.get("content-type") || "").toLowerCase();
+    let mimeType = null;
+    if (ct.includes("image/jpeg") || ct.includes("image/jpg")) {
+      mimeType = "image/jpeg";
+    } else if (ct.includes("image/png")) {
+      mimeType = "image/png";
+    } else if (ct.includes("image/webp")) {
+      mimeType = "image/webp";
+    }
+    if (!mimeType) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length < 3e3 || buf.length > 2 * 1024 * 1024) {
+      return null;
+    }
+    return {
+      imageBase64: buf.toString("base64"),
+      mimeType,
+      imageUrl: finalUrl,
+      sourcePageUrl
+    };
+  } catch {
+    return null;
+  }
+}
+async function searchBingImages(query) {
+  try {
+    const url = `https://www.bing.com/images/search?q=${encodeURIComponent(query)}&form=HDRSC3&first=1`;
+    const res = await fetch(url, {
+      redirect: "follow",
+      signal: AbortSignal.timeout(4500),
+      headers: {
+        "User-Agent": BROWSER_USER_AGENT,
+        "Accept-Language": "en-US,en;q=0.9",
+        Accept: "text/html,application/xhtml+xml"
+      }
+    });
+    if (!res.ok) return [];
+    const html = (await res.text()).slice(0, 12e5);
+    const out = [];
+    const seen = /* @__PURE__ */ new Set();
+    const metaAttrMatches = html.matchAll(/class=["']iusc["'][^>]*\bm=["']([^"']+)["']/gi);
+    for (const match of metaAttrMatches) {
+      const decoded = match[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;/g, "'");
+      try {
+        const meta = JSON.parse(decoded);
+        const rawImg = typeof meta.murl === "string" ? meta.murl : "";
+        const rawPage = typeof meta.purl === "string" ? meta.purl : "";
+        const cleanImg = normalizeCandidateUrl(rawImg, "https://www.bing.com");
+        if (!cleanImg || seen.has(cleanImg)) continue;
+        const cleanPage = rawPage && /^https:\/\//i.test(rawPage) && !isWatermarkOrStockUrl(rawPage) ? rawPage : cleanImg;
+        seen.add(cleanImg);
+        out.push({ imageUrl: cleanImg, sourcePageUrl: cleanPage });
+        if (out.length >= 12) break;
+      } catch {
+      }
+    }
+    if (out.length === 0) {
+      const murlMatches = html.matchAll(/murl&quot;:&quot;(https?:\/\/[^&]+)&quot;/gi);
+      for (const m of murlMatches) {
+        const cleanImg = normalizeCandidateUrl(m[1], "https://www.bing.com");
+        if (!cleanImg || seen.has(cleanImg)) continue;
+        seen.add(cleanImg);
+        out.push({ imageUrl: cleanImg, sourcePageUrl: cleanImg });
+        if (out.length >= 12) break;
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+async function searchDuckDuckGoImages(query) {
+  try {
+    const pageRes = await fetch(
+      `https://duckduckgo.com/?q=${encodeURIComponent(query)}&iax=images&ia=images`,
+      {
+        redirect: "follow",
+        signal: AbortSignal.timeout(4500),
+        headers: { "User-Agent": BROWSER_USER_AGENT }
+      }
+    );
+    if (!pageRes.ok) return [];
+    const html = await pageRes.text();
+    const vqd = html.match(/vqd=(["']?)([0-9-]+)\1/)?.[2] || html.match(/vqd=([0-9-]+)/)?.[1];
+    if (!vqd) return [];
+    const jsonRes = await fetch(
+      `https://duckduckgo.com/i.js?l=us-en&o=json&q=${encodeURIComponent(query)}&vqd=${encodeURIComponent(vqd)}&f=,,,&p=1`,
+      {
+        redirect: "follow",
+        signal: AbortSignal.timeout(4500),
+        headers: {
+          "User-Agent": BROWSER_USER_AGENT,
+          Referer: "https://duckduckgo.com/",
+          Accept: "application/json"
+        }
+      }
+    );
+    if (!jsonRes.ok) return [];
+    const data = await jsonRes.json();
+    const out = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const item of data.results || []) {
+      const rawImg = typeof item.image === "string" ? item.image : "";
+      const cleanImg = normalizeCandidateUrl(rawImg, "https://duckduckgo.com");
+      if (!cleanImg || seen.has(cleanImg)) continue;
+      const rawPage = typeof item.url === "string" ? item.url : "";
+      const cleanPage = rawPage && /^https:\/\//i.test(rawPage) && !isWatermarkOrStockUrl(rawPage) ? rawPage : cleanImg;
+      seen.add(cleanImg);
+      out.push({ imageUrl: cleanImg, sourcePageUrl: cleanPage });
+      if (out.length >= 12) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+async function generateColorwaySearchQueries(input) {
+  const fallbackBase = [input.productLabel, input.cat].filter(Boolean).join(" ").trim();
+  const fallbackQueries = fallbackBase ? [
+    `${fallbackBase} different colors`,
+    `${fallbackBase} product photo`
+  ] : [];
+  try {
+    const prompt = `You are a fashion retail product sourcer.
+Product title/category: "${input.productLabel || input.cat || "fashion item"}"
+Already uploaded color(s): ${input.existingDesc || "none"}
+${input.coverImage ? "Inspect the attached product photo carefully (cut, collar, pockets, silhouette, material, graphic/accents)." : ""}
+Generate 3 short, clean e-commerce product image search queries (4 to 8 words each) to find clean retail photos of this same style in DIFFERENT available colors (for example: white, navy, olive, beige, grey, brown, burgundy) so the store owner can pick colorway photos.
+Rules:
+- Avoid mentioning already uploaded colors if searching for alternate colors (include 1 general style query without color, and 2 queries targeting popular contrasting colors like white/beige or navy/olive).
+- Do NOT include words like "watermark", "shutterstock", or "stock".
+Return JSON { "queries": string[] }.`;
+    const parts = [{ text: prompt }];
+    if (input.coverImage) {
+      parts.push({
+        inlineData: {
+          mimeType: input.coverImage.mimeType,
+          data: input.coverImage.imageBase64
+        }
+      });
+    }
+    const raw = await generateStructuredJson(
+      parts,
+      {
+        type: import_genai.Type.OBJECT,
+        properties: {
+          queries: {
+            type: import_genai.Type.ARRAY,
+            items: { type: import_genai.Type.STRING }
+          }
+        },
+        required: ["queries"]
+      },
+      { preferFast: true }
+    );
+    const parsed = JSON.parse(raw);
+    const clean = Array.isArray(parsed.queries) ? parsed.queries.map((q) => String(q || "").replace(/["<>]/g, "").trim()).filter((q) => q.length >= 3).slice(0, 3) : [];
+    return clean.length > 0 ? clean : fallbackQueries;
+  } catch {
+    return fallbackQueries;
+  }
+}
+async function findWebColorImagesForProduct(input) {
+  const ai = getGeminiClient();
+  const productLabel = [input.brand, input.name, input.cat].map((s) => (s || "").trim()).filter(Boolean).join(" ");
+  if (!productLabel && !input.coverImage) {
+    return [];
+  }
+  const existingDesc = (input.existingColors || []).map((c) => c.name.trim()).filter(Boolean).join(", ");
+  const queries = await generateColorwaySearchQueries({
+    productLabel,
+    cat: input.cat,
+    existingDesc,
+    coverImage: input.coverImage
+  });
+  const directLeads = [];
+  const seenImageUrls = /* @__PURE__ */ new Set();
+  if (queries.length > 0) {
+    const queryBatches = await Promise.all([
+      ...queries.slice(0, 3).map((q) => searchBingImages(q)),
+      searchDuckDuckGoImages(queries[0])
+    ]);
+    const maxLen = Math.max(0, ...queryBatches.map((b) => b.length));
+    for (let idx = 0; idx < maxLen; idx++) {
+      for (const batch of queryBatches) {
+        const lead = batch[idx];
+        if (!lead || seenImageUrls.has(lead.imageUrl)) continue;
+        seenImageUrls.add(lead.imageUrl);
+        directLeads.push(lead);
+        if (directLeads.length >= 14) break;
+      }
+      if (directLeads.length >= 14) break;
+    }
+  }
+  const directCandidates = [];
+  const imageLeads = [...directLeads];
+  if (imageLeads.length < 4) {
+    const searchPrompt = `Search the web for retail, brand, fashion store, or catalog product pages showing this fashion item and its available colorways:
+Item: "${productLabel || "apparel item shown in attached photo"}"
+Already uploaded color(s): ${existingDesc || "not specified"}
+Include direct product/colorway page URLs.`;
+    const searchParts = [{ text: searchPrompt }];
+    if (input.coverImage) {
+      searchParts.push({
+        inlineData: {
+          mimeType: input.coverImage.mimeType,
+          data: input.coverImage.imageBase64
+        }
+      });
+    }
+    const candidatePageUrls = [];
+    const seenPageUrls = /* @__PURE__ */ new Set();
+    const addPageUrl = (raw) => {
+      const clean = raw.trim().replace(/[),.;]+$/, "");
+      if (!clean) return;
+      try {
+        const u = new URL(clean);
+        if (u.protocol !== "https:") return;
+        if (!isPublicWebHost(u.hostname)) return;
+        if (isWatermarkOrStockUrl(clean)) return;
+        if (seenPageUrls.has(clean)) return;
+        seenPageUrls.add(clean);
+        candidatePageUrls.push(clean);
+      } catch {
+      }
+    };
+    for (const model of getModelQueue()) {
+      try {
+        const thinkingConfig = getThinkingConfig(model);
+        const searchRes = await ai.models.generateContent({
+          model,
+          contents: { parts: searchParts },
+          config: {
+            tools: [{ googleSearch: {} }],
+            ...thinkingConfig ? { thinkingConfig } : {}
+          }
+        });
+        const chunks = searchRes.candidates?.[0]?.groundingMetadata?.groundingChunks;
+        if (Array.isArray(chunks)) {
+          for (const chunk of chunks) {
+            if (typeof chunk?.web?.uri === "string") addPageUrl(chunk.web.uri);
+          }
+        }
+        const inlineUrls = (searchRes.text || "").match(/https:\/\/[^\s"'<>]+/g) || [];
+        for (const u of inlineUrls) addPageUrl(u);
+        break;
+      } catch (err) {
+        if (!isRetryableModelError(err)) break;
+      }
+    }
+    if (candidatePageUrls.length > 0) {
+      await Promise.allSettled(
+        candidatePageUrls.slice(0, 6).map(async (pageUrl) => {
+          try {
+            const res = await fetch(pageUrl, {
+              redirect: "follow",
+              signal: AbortSignal.timeout(4500),
+              headers: {
+                "User-Agent": BROWSER_USER_AGENT,
+                Accept: "text/html,application/xhtml+xml,image/jpeg,image/png,image/webp"
+              }
+            });
+            if (!res.ok) return;
+            const finalPageUrl = res.url || pageUrl;
+            const parsedFinal = new URL(finalPageUrl);
+            if (parsedFinal.protocol !== "https:" || !isPublicWebHost(parsedFinal.hostname) || isWatermarkOrStockUrl(finalPageUrl)) {
+              return;
+            }
+            const ct = (res.headers.get("content-type") || "").toLowerCase();
+            if (ct.startsWith("image/")) {
+              const mimeType = ct.includes("png") ? "image/png" : ct.includes("webp") ? "image/webp" : ct.includes("jpeg") || ct.includes("jpg") ? "image/jpeg" : null;
+              if (mimeType && !isWatermarkOrStockUrl(finalPageUrl)) {
+                const buf = Buffer.from(await res.arrayBuffer());
+                if (buf.length >= 3e3 && buf.length <= 4 * 1024 * 1024) {
+                  directCandidates.push({
+                    imageBase64: buf.toString("base64"),
+                    mimeType,
+                    imageUrl: finalPageUrl,
+                    sourcePageUrl: finalPageUrl
+                  });
+                }
+              }
+              return;
+            }
+            if (!ct.includes("html")) return;
+            const html = (await res.text()).slice(0, 42e4);
+            const extracted = extractImageUrlsFromHtml(html, finalPageUrl);
+            for (const imgUrl of extracted) {
+              if (!seenImageUrls.has(imgUrl)) {
+                seenImageUrls.add(imgUrl);
+                imageLeads.push({ imageUrl: imgUrl, sourcePageUrl: finalPageUrl });
+              }
+            }
+          } catch {
+          }
+        })
+      );
+    }
+  }
+  if (imageLeads.length === 0 && directCandidates.length === 0) {
+    return [];
+  }
+  const fetchedLeads = await Promise.all(
+    imageLeads.slice(0, 10).map((lead) => fetchCandidateImage(lead.imageUrl, lead.sourcePageUrl))
+  );
+  const candidates = [];
+  const usedFinalUrls = /* @__PURE__ */ new Set();
+  for (const item of [...directCandidates, ...fetchedLeads]) {
+    if (!item || usedFinalUrls.has(item.imageUrl)) continue;
+    usedFinalUrls.add(item.imageUrl);
+    candidates.push(item);
+    if (candidates.length >= 7) break;
+  }
+  if (candidates.length === 0) {
+    return [];
+  }
+  const auditPrompt = `You are a fashion merchandiser auditing web candidate images for admin review.
+${input.coverImage ? "Reference Product photo is shown first. " : ""}Product title: "${productLabel || "fashion item"}"${input.cat ? ` (category: ${input.cat})` : ""}.
+Below are ${candidates.length} candidate web photo(s) labeled Candidate 0 through Candidate ${candidates.length - 1}.
+
+For EACH candidate (0 to ${candidates.length - 1}), inspect carefully and judge:
+1. matchesProduct: true if this photo shows the same product OR a closely matching style/variant in the same garment/shoe type (including different colors, studio shots, hanger shots, or model shots). Return false ONLY if it is a completely unrelated category, website screenshot/UI chrome, blank graphic, brand logo icon, or size chart.
+2. watermarkSeverity:
+   - "clean": No visible watermark or stamp anywhere.
+   - "minor": Acceptable light corner brand/store watermark, small price badge, or faint mark that leaves the item clearly visible for admin review.
+   - "heavy": Dense tiled/diagonal stock-agency watermarks (X grids or big agency text stamps across the product itself).
+3. colorName: Title Case colorway name shown on the item (1-3 words, e.g. "Midnight Black", "Royal Blue", "Burgundy", "Cream White").
+4. hex: accurate 6-digit hex color code for the item's main colorway in that candidate photo.`;
+  const auditParts = [{ text: auditPrompt }];
+  if (input.coverImage) {
+    auditParts.push({ text: "Reference Product:" });
+    auditParts.push({
+      inlineData: {
+        mimeType: input.coverImage.mimeType,
+        data: input.coverImage.imageBase64
+      }
+    });
+  }
+  candidates.forEach((cand, idx) => {
+    auditParts.push({ text: `Candidate ${idx}:` });
+    auditParts.push({
+      inlineData: {
+        mimeType: cand.mimeType,
+        data: cand.imageBase64
+      }
+    });
+  });
+  const auditSchema = {
+    type: import_genai.Type.OBJECT,
+    properties: {
+      candidates: {
+        type: import_genai.Type.ARRAY,
+        items: {
+          type: import_genai.Type.OBJECT,
+          properties: {
+            candidateIndex: { type: import_genai.Type.INTEGER },
+            matchesProduct: { type: import_genai.Type.BOOLEAN },
+            watermarkSeverity: {
+              type: import_genai.Type.STRING,
+              enum: ["clean", "minor", "heavy"]
+            },
+            colorName: { type: import_genai.Type.STRING },
+            hex: { type: import_genai.Type.STRING }
+          },
+          required: [
+            "candidateIndex",
+            "matchesProduct",
+            "watermarkSeverity",
+            "colorName",
+            "hex"
+          ]
+        }
+      }
+    },
+    required: ["candidates"]
+  };
+  const auditText = await generateStructuredJson(auditParts, auditSchema, {
+    preferFast: true
+  });
+  const parsedAudit = JSON.parse(auditText);
+  const scored = [];
+  for (const verdict of parsedAudit.candidates || []) {
+    if (!verdict.matchesProduct || verdict.watermarkSeverity === "heavy") continue;
+    const idx = typeof verdict.candidateIndex === "number" ? Math.round(verdict.candidateIndex) : -1;
+    if (idx < 0 || idx >= candidates.length) continue;
+    const cleanName = String(verdict.colorName || "").replace(/["'<>|]/g, "").replace(/\s+/g, " ").trim().slice(0, 40);
+    if (!cleanName) continue;
+    const cand = candidates[idx];
+    scored.push({
+      name: cleanName,
+      hex: normalizeHexColor(verdict.hex),
+      imageUrl: cand.imageUrl,
+      sourcePageUrl: cand.sourcePageUrl,
+      watermarkStatus: verdict.watermarkSeverity === "minor" ? "minor" : "clean"
+    });
+  }
+  scored.sort((a, b) => {
+    if (a.watermarkStatus === b.watermarkStatus) return 0;
+    return a.watermarkStatus === "clean" ? -1 : 1;
+  });
+  const out = [];
+  const seenColorNames = /* @__PURE__ */ new Set();
+  for (const item of scored) {
+    const key = item.name.toLowerCase();
+    if (seenColorNames.has(key)) continue;
+    seenColorNames.add(key);
+    out.push(item);
+    if (out.length >= 6) break;
+  }
+  return out;
+}
+async function removeWatermarkWithAi(image) {
+  const ai = getGeminiClient();
+  const prompt = "Remove any watermarks, corner logos, text stamps, and promotional badges from this product photo while preserving the exact product design, colors, textures, background, and lighting naturally.";
+  try {
+    const response = await ai.models.generateContent({
+      model: "gemini-3.1-flash-lite-image",
+      contents: {
+        parts: [
+          {
+            inlineData: {
+              mimeType: image.mimeType,
+              data: image.imageBase64
+            }
+          },
+          { text: prompt }
+        ]
+      }
+    });
+    for (const part of response.candidates?.[0]?.content?.parts ?? []) {
+      if (part.thought) continue;
+      if (part.inlineData?.data) {
+        const mimeRaw = (part.inlineData.mimeType || "image/png").toLowerCase();
+        const mimeType = mimeRaw.includes("webp") ? "image/webp" : mimeRaw.includes("jpeg") || mimeRaw.includes("jpg") ? "image/jpeg" : "image/png";
+        return {
+          imageBase64: part.inlineData.data,
+          mimeType
+        };
+      }
+    }
+    throw new Error("AI image editor did not return a cleaned image.");
+  } catch (err) {
+    const status = getErrorStatus(err);
+    const msg = err instanceof Error ? err.message : String(err || "");
+    if (status === 400 || status === 403 || status === 404 || status === 429 || msg.includes("PERMISSION_DENIED") || msg.includes("RESOURCE_EXHAUSTED") || msg.includes("API_KEY_INVALID") || msg.includes("NOT_FOUND")) {
+      throw new Error(
+        "AI watermark removal requires a paid GEMINI_API_KEY in Settings -> Secrets. You can still approve this photo as-is or upload another."
+      );
+    }
+    throw err;
+  }
 }
 
 // server/korapay.ts
@@ -1097,6 +2002,88 @@ async function ensureSeeded() {
   await batch.commit();
   seedChecked = true;
 }
+var catalogSyncPromise = null;
+async function syncCatalogCategoriesAndSizes(products, settings) {
+  const { catImages: filledCatImages, changed: catChanged } = fillMissingCategoryImages(products, settings.categories, settings.catImages);
+  const sizeFixes = [];
+  const normalizedProducts = products.map((p) => {
+    const { sizes: nextSizes, changed } = normalizeNigerianSizes(
+      p.sizes,
+      p.sizeType
+    );
+    if (changed) {
+      sizeFixes.push({ id: p.id, sizes: nextSizes });
+      return { ...p, sizes: nextSizes };
+    }
+    return p;
+  });
+  const nextSettings = catChanged ? { ...settings, catImages: filledCatImages } : settings;
+  if (!catalogSyncPromise && (catChanged || sizeFixes.length > 0)) {
+    catalogSyncPromise = (async () => {
+      const now = Date.now();
+      const batch = adminDb.batch();
+      let writes = 0;
+      if (catChanged) {
+        batch.set(
+          adminDb.collection("settings").doc("public"),
+          { catImages: filledCatImages, updatedAt: now },
+          { merge: true }
+        );
+        writes++;
+      }
+      for (const fix of sizeFixes.slice(0, 450)) {
+        batch.update(adminDb.collection("products").doc(fix.id), {
+          sizes: fix.sizes,
+          updatedAt: now
+        });
+        writes++;
+      }
+      if (writes > 0) {
+        await batch.commit();
+      }
+      return {
+        catImages: filledCatImages,
+        fixedProductIds: sizeFixes.map((f) => f.id)
+      };
+    })().catch((err) => {
+      catalogSyncPromise = null;
+      throw err;
+    });
+    await catalogSyncPromise.catch(() => {
+    });
+  } else if (!catalogSyncPromise) {
+    catalogSyncPromise = Promise.resolve({
+      catImages: filledCatImages,
+      fixedProductIds: []
+    });
+  }
+  return {
+    settings: nextSettings,
+    products: normalizedProducts
+  };
+}
+async function autoAssignCategoryImage(category, images, currentSettings) {
+  const cleanCat = sanitizeCategoryName(category);
+  const firstImg = getImageUrl(images?.[0]);
+  if (!cleanCat || !firstImg) return;
+  const settings = currentSettings || await getPublicSettings();
+  const existingKey = Object.keys(settings.catImages || {}).find(
+    (k) => k.toLowerCase() === cleanCat.toLowerCase()
+  );
+  const existingUrl = existingKey ? settings.catImages[existingKey]?.trim() : "";
+  if (existingUrl) return;
+  const nextCatImages = {
+    ...settings.catImages || {},
+    [cleanCat]: firstImg
+  };
+  await adminDb.collection("settings").doc("public").set(
+    {
+      catImages: nextCatImages,
+      updatedAt: Date.now()
+    },
+    { merge: true }
+  );
+}
 function normalizeCategoryList(raw) {
   if (!Array.isArray(raw)) return [...DEFAULT_CATEGORIES];
   const seen = /* @__PURE__ */ new Set();
@@ -1138,11 +2125,19 @@ async function getPublicSettings() {
   return {
     ...DEFAULT_SETTINGS,
     ...data,
+    storeAddress: typeof data.storeAddress === "string" ? data.storeAddress : DEFAULT_SETTINGS.storeAddress,
+    deliveryNote: typeof data.deliveryNote === "string" ? data.deliveryNote : DEFAULT_SETTINGS.deliveryNote,
+    mapUrl: typeof data.mapUrl === "string" ? data.mapUrl : DEFAULT_SETTINGS.mapUrl,
+    showMapLink: typeof data.showMapLink === "boolean" ? data.showMapLink : DEFAULT_SETTINGS.showMapLink,
     categories: normalizeCategoryList(data.categories),
     aboutBgImage: typeof data.aboutBgImage === "string" ? data.aboutBgImage : "",
     welcomeModal: {
       ...DEFAULT_WELCOME_MODAL,
       ...data.welcomeModal && typeof data.welcomeModal === "object" ? data.welcomeModal : {}
+    },
+    itemRequest: {
+      ...DEFAULT_ITEM_REQUEST,
+      ...data.itemRequest && typeof data.itemRequest === "object" ? data.itemRequest : {}
     },
     social: {
       ...DEFAULT_SOCIAL_LINKS,
@@ -1250,6 +2245,10 @@ async function listActivityLogs(limitCount = 200) {
   const snap = await adminDb.collection("activity_logs").orderBy("ts", "desc").limit(limitCount).get();
   return snap.docs.map((d) => ({ ...d.data(), id: d.id }));
 }
+async function listItemRequests(limitCount = 200) {
+  const snap = await adminDb.collection("item_requests").orderBy("createdAt", "desc").limit(limitCount).get();
+  return snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+}
 async function releaseExpiredOrders() {
   const now = Date.now();
   const snap = await adminDb.collection("orders").where("status", "==", "New").limit(50).get();
@@ -1351,15 +2350,29 @@ adminRouter.get("/bootstrap", async (req, res) => {
     await releaseExpiredOrders().catch(() => {
     });
     const webhookUrl = `${getSiteUrl(getRequestOrigin(req))}/api/webhooks/korapay`;
-    const [settings, secretSummary, products, orders, expenses, logs, promotions] = await Promise.all([
+    const [
+      rawSettings,
+      secretSummary,
+      rawProducts,
+      orders,
+      expenses,
+      logs,
+      promotions,
+      itemRequests
+    ] = await Promise.all([
       getPublicSettings(),
       getSecretSummary(webhookUrl),
       listProducts(),
       listOrders(1e3),
       listExpenses(500),
       listActivityLogs(200),
-      listPromotions()
+      listPromotions(),
+      listItemRequests(200)
     ]);
+    const { settings, products } = await syncCatalogCategoriesAndSizes(
+      rawProducts,
+      rawSettings
+    );
     res.json({
       adminEmail: req.adminEmail,
       settings,
@@ -1368,7 +2381,8 @@ adminRouter.get("/bootstrap", async (req, res) => {
       orders,
       expenses,
       logs,
-      promotions
+      promotions,
+      itemRequests
     });
   } catch (err) {
     handleServerError(res, err, "Could not load admin dashboard data.");
@@ -1385,6 +2399,38 @@ var productImageSchema = import_zod.z.union([
     publicId: import_zod.z.string().trim().max(300).optional()
   })
 ]);
+var productColorSchema = import_zod.z.object({
+  name: import_zod.z.string().trim().min(1, "Color name is required").max(40),
+  hex: import_zod.z.string().trim().max(16).optional().default("#6B7280"),
+  imageUrl: httpUrlSchema.optional().or(import_zod.z.literal("")),
+  source: import_zod.z.enum(["uploaded", "web"]).optional(),
+  sourcePageUrl: httpUrlSchema.optional().or(import_zod.z.literal("")),
+  watermarkStatus: import_zod.z.enum(["clean", "minor", "cleaned"]).optional()
+});
+function sanitizeProductColors(raw, options) {
+  if (!Array.isArray(raw)) return [];
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const item of raw) {
+    const cleanName = String(item.name || "").replace(/["'<>|]/g, "").replace(/\s+/g, " ").trim().slice(0, 40);
+    if (!cleanName) continue;
+    const key = cleanName.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const cleanImg = typeof item.imageUrl === "string" ? item.imageUrl.trim() : "";
+    const cleanSourcePage = options?.preserveSource && typeof item.sourcePageUrl === "string" ? item.sourcePageUrl.trim() : "";
+    out.push({
+      name: cleanName,
+      hex: normalizeHexColor(item.hex),
+      ...cleanImg ? { imageUrl: cleanImg } : {},
+      ...options?.preserveSource && item.source ? { source: item.source } : {},
+      ...cleanSourcePage ? { sourcePageUrl: cleanSourcePage } : {},
+      ...options?.preserveSource && item.watermarkStatus ? { watermarkStatus: item.watermarkStatus } : {}
+    });
+    if (out.length >= 20) break;
+  }
+  return out;
+}
 var productSchema = import_zod.z.object({
   name: import_zod.z.string().trim().min(1, "Product name is required").max(160),
   shortName: import_zod.z.string().trim().max(60).optional().default(""),
@@ -1400,7 +2446,9 @@ var productSchema = import_zod.z.object({
   images: import_zod.z.array(productImageSchema).max(8).optional().default([]),
   description: import_zod.z.string().trim().max(2e3).optional().default(""),
   sizeType: import_zod.z.enum(["clothing", "shoes", "none"]).optional(),
-  sizes: import_zod.z.array(import_zod.z.string().trim().min(1).max(32)).max(20).nullable().optional()
+  sizes: import_zod.z.array(import_zod.z.string().trim().min(1).max(32)).max(20).nullable().optional(),
+  colors: import_zod.z.array(productColorSchema).max(20).nullable().optional(),
+  pendingColors: import_zod.z.array(productColorSchema).max(20).nullable().optional()
 });
 function buildUniqueSlug(rawSlug, name, existing, selfId) {
   const base = slugifyProductName(rawSlug || name) || "product";
@@ -1425,22 +2473,30 @@ adminRouter.post("/products", async (req, res) => {
       getPublicSettings()
     ]);
     const minSort = existing.reduce((m, p) => Math.min(m, p.sortOrder ?? 0), 0);
-    const cleanSizes = Array.isArray(parsed.data.sizes) && parsed.data.sizes.length > 0 ? Array.from(new Set(parsed.data.sizes)) : void 0;
+    const normalizedSizes = normalizeNigerianSizes(
+      parsed.data.sizes,
+      parsed.data.sizeType
+    ).sizes;
+    const cleanSizes = normalizedSizes.length > 0 ? normalizedSizes : void 0;
     const slug = buildUniqueSlug(parsed.data.slug, parsed.data.name, existing, id);
     const cleanCat = sanitizeCategoryName(parsed.data.cat);
     const matchedCat = settings.categories.find(
       (c) => c.toLowerCase() === cleanCat.toLowerCase()
     );
     const finalCat = matchedCat || cleanCat;
+    let currentSettings = settings;
     if (!matchedCat && finalCat) {
+      const nextCategories = [...settings.categories, finalCat];
       await adminDb.collection("settings").doc("public").set(
         {
-          categories: [...settings.categories, finalCat],
+          categories: nextCategories,
           updatedAt: now
         },
         { merge: true }
       );
+      currentSettings = { ...settings, categories: nextCategories };
     }
+    const cleanColors = sanitizeProductColors(parsed.data.colors);
     const product = {
       id,
       name: parsed.data.name,
@@ -1458,11 +2514,16 @@ adminRouter.post("/products", async (req, res) => {
       description: parsed.data.description,
       ...parsed.data.sizeType ? { sizeType: parsed.data.sizeType } : {},
       ...cleanSizes ? { sizes: cleanSizes } : {},
+      ...cleanColors.length > 0 ? { colors: cleanColors } : {},
       sortOrder: minSort - 1,
       createdAt: now,
       updatedAt: now
     };
     await adminDb.collection("products").doc(id).set(product);
+    await autoAssignCategoryImage(finalCat, product.images, currentSettings).catch(
+      () => {
+      }
+    );
     await recordActivity(
       req.adminEmail,
       "product.created",
@@ -1494,6 +2555,8 @@ adminRouter.put("/products/:id", async (req, res) => {
     const prev = snap.data();
     const {
       sizes: incomingSizes,
+      colors: incomingColors,
+      pendingColors: incomingPendingColors,
       slug: incomingSlug,
       brand: incomingBrand,
       shortName: incomingShortName,
@@ -1549,13 +2612,35 @@ adminRouter.put("/products/:id", async (req, res) => {
       );
     }
     if (incomingSizes !== void 0) {
-      if (Array.isArray(incomingSizes) && incomingSizes.length > 0) {
-        updated.sizes = Array.from(new Set(incomingSizes));
+      const normalized = normalizeNigerianSizes(
+        incomingSizes,
+        parsed.data.sizeType ?? prev.sizeType
+      ).sizes;
+      if (normalized.length > 0) {
+        updated.sizes = normalized;
       } else {
         delete updated.sizes;
       }
     }
+    if (incomingColors !== void 0) {
+      const cleanColors = sanitizeProductColors(incomingColors);
+      if (cleanColors.length > 0) {
+        updated.colors = cleanColors;
+      } else {
+        delete updated.colors;
+      }
+    }
+    if (incomingPendingColors !== void 0) {
+      const cleanPending = sanitizeProductColors(incomingPendingColors);
+      if (cleanPending.length > 0) {
+        updated.pendingColors = cleanPending;
+      } else {
+        delete updated.pendingColors;
+      }
+    }
     await docRef.set(updated);
+    await autoAssignCategoryImage(finalCat, updated.images).catch(() => {
+    });
     await recordActivity(
       req.adminEmail,
       "product.updated",
@@ -1947,6 +3032,7 @@ var manualOrderSchema = import_zod.z.object({
     import_zod.z.object({
       productId: import_zod.z.string().trim().min(1).max(64),
       size: import_zod.z.string().trim().max(32).optional(),
+      color: import_zod.z.string().trim().max(40).optional(),
       qty: import_zod.z.number().int().min(1).max(100)
     })
   ).min(1, "Add at least one item")
@@ -1991,10 +3077,12 @@ adminRouter.post("/orders", async (req, res) => {
         const priceCents = Math.max(0, Math.round(prod.priceCents));
         const costCents = Math.max(0, Math.round(prod.costCents || 0));
         const cleanSize = item.size?.trim() || void 0;
+        const cleanColor = item.color?.trim() || void 0;
         orderItems.push({
           productId: pSnap.id,
           name: prod.name,
           ...cleanSize ? { size: cleanSize } : {},
+          ...cleanColor ? { color: cleanColor } : {},
           qty: item.qty,
           priceCents,
           costCents
@@ -2284,6 +3372,13 @@ var welcomeModalSchema = import_zod.z.object({
   buttonText: import_zod.z.string().trim().max(60).optional().default("Start shopping"),
   image: httpUrlSchema.optional().or(import_zod.z.literal(""))
 });
+var itemRequestSchema = import_zod.z.object({
+  enabled: import_zod.z.boolean(),
+  title: import_zod.z.string().trim().max(120).optional().default(""),
+  message: import_zod.z.string().trim().max(400).optional().default(""),
+  buttonText: import_zod.z.string().trim().max(60).optional().default("Message us immediately"),
+  prefillMessage: import_zod.z.string().trim().max(300).optional().default("")
+});
 var socialUrlSchema = import_zod.z.string().trim().max(400).refine((u) => {
   if (!u) return true;
   try {
@@ -2313,12 +3408,25 @@ var seasonalSettingsSchema = import_zod.z.object({
   intensity: import_zod.z.enum(["light", "medium", "heavy"]),
   schedules: import_zod.z.record(import_zod.z.string(), seasonalScheduleSchema).optional()
 });
+var mapUrlSchema = import_zod.z.string().trim().max(800).refine((u) => {
+  if (!u) return true;
+  try {
+    const parsed = new URL(u);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}, "Map link must start with http:// or https://");
 var publicSettingsSchema = import_zod.z.object({
   storeName: import_zod.z.string().trim().min(1).max(80).optional(),
   currency: import_zod.z.enum(SUPPORTED_CURRENCIES).optional(),
   categories: import_zod.z.array(categoryNameSchema).min(1).max(60).optional(),
   whatsappEnabled: import_zod.z.boolean().optional(),
   whatsappNumber: import_zod.z.string().trim().max(32).optional(),
+  storeAddress: import_zod.z.string().trim().max(300).optional(),
+  deliveryNote: import_zod.z.string().trim().max(160).optional(),
+  mapUrl: mapUrlSchema.optional().or(import_zod.z.literal("")),
+  showMapLink: import_zod.z.boolean().optional(),
   korapayEnabled: import_zod.z.boolean().optional(),
   korapayMode: import_zod.z.enum(["test", "live"]).optional(),
   korapayPublicKey: import_zod.z.string().trim().max(200).optional(),
@@ -2328,6 +3436,7 @@ var publicSettingsSchema = import_zod.z.object({
   knownBrands: import_zod.z.array(import_zod.z.string().trim().min(1).max(60)).max(100).optional(),
   aboutBgImage: httpUrlSchema.optional().or(import_zod.z.literal("")),
   welcomeModal: welcomeModalSchema.optional(),
+  itemRequest: itemRequestSchema.optional(),
   social: socialLinksSchema.optional(),
   slides: import_zod.z.array(slideSchema).min(1).max(12).optional(),
   catImages: import_zod.z.record(import_zod.z.string(), httpUrlSchema.or(import_zod.z.literal(""))).optional(),
@@ -2357,6 +3466,10 @@ adminRouter.put("/settings", async (req, res) => {
       ...d,
       categories: nextCategories,
       whatsappNumber: d.whatsappNumber !== void 0 ? sanitizeDigits(d.whatsappNumber) : current.whatsappNumber,
+      storeAddress: d.storeAddress !== void 0 ? d.storeAddress : current.storeAddress ?? DEFAULT_STORE_ADDRESS,
+      deliveryNote: d.deliveryNote !== void 0 ? d.deliveryNote : current.deliveryNote ?? DEFAULT_DELIVERY_NOTE,
+      mapUrl: d.mapUrl !== void 0 ? d.mapUrl : current.mapUrl ?? DEFAULT_MAP_URL,
+      showMapLink: d.showMapLink !== void 0 ? d.showMapLink : current.showMapLink ?? true,
       aboutBgImage: d.aboutBgImage !== void 0 ? d.aboutBgImage : current.aboutBgImage || "",
       welcomeModal: d.welcomeModal !== void 0 ? {
         enabled: d.welcomeModal.enabled,
@@ -2365,6 +3478,13 @@ adminRouter.put("/settings", async (req, res) => {
         buttonText: d.welcomeModal.buttonText || "Start shopping",
         image: d.welcomeModal.image || ""
       } : current.welcomeModal,
+      itemRequest: d.itemRequest !== void 0 ? {
+        enabled: d.itemRequest.enabled,
+        title: d.itemRequest.title,
+        message: d.itemRequest.message,
+        buttonText: d.itemRequest.buttonText || "Message us immediately",
+        prefillMessage: d.itemRequest.prefillMessage
+      } : current.itemRequest || DEFAULT_ITEM_REQUEST,
       social: d.social !== void 0 ? {
         facebook: d.social.facebook || "",
         instagram: d.social.instagram || "",
@@ -2441,18 +3561,244 @@ adminRouter.post("/settings/test-korapay", async (req, res) => {
 });
 var synthesizeRateLimit = createRateLimiter({
   windowMs: 10 * 60 * 1e3,
-  max: 25,
+  max: 240,
   keyPrefix: "ai-synthesize"
+});
+var imageSourceSchema = import_zod.z.object({
+  image: import_zod.z.string().max(65e5).optional(),
+  imageUrl: import_zod.z.string().trim().max(1500).optional(),
+  mime: import_zod.z.enum(["image/jpeg", "image/png", "image/webp"]).optional().default("image/jpeg")
 });
 var synthesizeSchema = import_zod.z.object({
   image: import_zod.z.string().max(65e5).optional(),
   imageUrl: import_zod.z.string().trim().max(1500).optional(),
   mime: import_zod.z.enum(["image/jpeg", "image/png", "image/webp"]).optional().default("image/jpeg"),
+  images: import_zod.z.array(imageSourceSchema).max(8).optional(),
   brands: import_zod.z.array(import_zod.z.string().trim().max(80)).max(100).optional(),
   categories: import_zod.z.array(import_zod.z.string().trim().max(60)).max(60).optional(),
   tone: import_zod.z.string().trim().max(400).optional(),
   currency: import_zod.z.string().trim().max(12).optional()
 });
+var analyzeColorsSchema = import_zod.z.object({
+  images: import_zod.z.array(imageSourceSchema).min(1, "Upload at least one image first.").max(8),
+  name: import_zod.z.string().trim().max(160).optional(),
+  brand: import_zod.z.string().trim().max(80).optional(),
+  cat: import_zod.z.string().trim().max(40).optional(),
+  includeWebSearch: import_zod.z.boolean().optional().default(false),
+  webOnly: import_zod.z.boolean().optional().default(false),
+  existingColors: import_zod.z.array(
+    import_zod.z.object({
+      name: import_zod.z.string().trim().max(40),
+      hex: import_zod.z.string().trim().max(16).optional().default("#6B7280")
+    })
+  ).max(20).optional()
+});
+function isDisallowedImageHost(hostname) {
+  const h = hostname.toLowerCase();
+  if (h === "localhost" || h === "0.0.0.0" || h === "::1" || h === "[::1]" || h === "metadata.google.internal" || h.endsWith(".local") || h.endsWith(".internal")) {
+    return true;
+  }
+  if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(h)) {
+    return true;
+  }
+  const match172 = h.match(/^172\.(\d+)\./);
+  if (match172) {
+    const oct = Number(match172[1]);
+    if (oct >= 16 && oct <= 31) return true;
+  }
+  if (h.startsWith("[")) {
+    return true;
+  }
+  return false;
+}
+function toFastVisionUrl(rawUrl) {
+  if (!rawUrl.startsWith("https://res.cloudinary.com/")) {
+    return rawUrl;
+  }
+  const marker = "/image/upload/";
+  const idx = rawUrl.indexOf(marker);
+  if (idx === -1) return rawUrl;
+  const after = rawUrl.slice(idx + marker.length);
+  if (/^(?:v\d+\/|silvwears\/)/.test(after)) {
+    return `${rawUrl.slice(0, idx + marker.length)}w_768,c_limit,q_auto:good,f_jpg/${after}`;
+  }
+  return rawUrl;
+}
+async function resolveImageForGemini(input) {
+  let mimeType = input.mime || "image/jpeg";
+  if (input.image && input.image.trim().length > 20) {
+    const raw = input.image.trim();
+    const dataUrlMatch = raw.match(
+      /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/
+    );
+    const imageBase64 = dataUrlMatch ? dataUrlMatch[2].replace(/\s+/g, "") : raw.replace(/\s+/g, "");
+    if (dataUrlMatch) {
+      mimeType = dataUrlMatch[1];
+    }
+    return {
+      imageBase64,
+      mimeType,
+      sourceUrl: input.imageUrl?.trim() || ""
+    };
+  }
+  const url = input.imageUrl?.trim() || "";
+  if (!url) return null;
+  const localAssetMatch = url.match(
+    /^\/src\/assets\/images\/([a-zA-Z0-9_\-.]+)$/
+  );
+  if (localAssetMatch) {
+    const fileName = localAssetMatch[1];
+    const candidates = [
+      import_path2.default.resolve(process.cwd(), "src/assets/images", fileName),
+      import_path2.default.resolve(process.cwd(), "dist/src/assets/images", fileName)
+    ];
+    const found = candidates.find((p) => import_fs2.default.existsSync(p));
+    if (!found) {
+      throw new Error("Could not locate product image on server.");
+    }
+    const buf2 = import_fs2.default.readFileSync(found);
+    mimeType = fileName.endsWith(".png") ? "image/png" : fileName.endsWith(".webp") ? "image/webp" : "image/jpeg";
+    return {
+      imageBase64: buf2.toString("base64"),
+      mimeType,
+      sourceUrl: url
+    };
+  }
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(url);
+  } catch {
+    throw new Error("Invalid product image URL.");
+  }
+  if (parsedUrl.protocol !== "https:" || isDisallowedImageHost(parsedUrl.hostname)) {
+    throw new Error("Product image URL must be a public https:// image.");
+  }
+  const fetchTarget = toFastVisionUrl(parsedUrl.toString());
+  const imgRes = await fetch(fetchTarget, {
+    signal: AbortSignal.timeout(5e3),
+    headers: { Accept: "image/jpeg,image/png,image/webp,image/*;q=0.8" }
+  });
+  if (!imgRes.ok) {
+    throw new Error("Could not load stored product photo for analysis.");
+  }
+  const ct = (imgRes.headers.get("content-type") || "").toLowerCase();
+  if (!ct.startsWith("image/")) {
+    throw new Error("Product image URL did not return an image.");
+  }
+  if (ct.includes("png")) mimeType = "image/png";
+  else if (ct.includes("webp")) mimeType = "image/webp";
+  else mimeType = "image/jpeg";
+  const buf = Buffer.from(await imgRes.arrayBuffer());
+  if (buf.length > 5 * 1024 * 1024) {
+    throw new Error("Image is too large for AI analysis.");
+  }
+  return {
+    imageBase64: buf.toString("base64"),
+    mimeType,
+    sourceUrl: url
+  };
+}
+function sendGeminiError(res, err, fallback) {
+  let msg = err instanceof Error ? err.message : "";
+  if (msg.trim().startsWith("{")) {
+    try {
+      const parsedErr = JSON.parse(msg);
+      if (parsedErr.error?.message) {
+        msg = `${parsedErr.error.status || ""} ${parsedErr.error.message}`.trim();
+      }
+    } catch {
+    }
+  }
+  if (msg.includes("GEMINI_API_KEY")) {
+    res.status(500).json({
+      error: "GEMINI_API_KEY is not configured on the server."
+    });
+    return;
+  }
+  if (msg.includes("RESOURCE_EXHAUSTED") || msg.includes("429")) {
+    res.status(429).json({
+      error: "AI quota limit reached. Please try again in a moment."
+    });
+    return;
+  }
+  if (msg.includes("UNAVAILABLE") || msg.includes("high demand") || msg.includes("503")) {
+    res.status(503).json({
+      error: "AI service is temporarily busy. Please try again in a few seconds."
+    });
+    return;
+  }
+  if (msg.includes("API_KEY_INVALID") || msg.includes("PERMISSION_DENIED")) {
+    res.status(502).json({
+      error: "Gemini API key was rejected. Check GEMINI_API_KEY in your server environment."
+    });
+    return;
+  }
+  res.status(502).json({
+    error: msg || fallback
+  });
+}
+function mapDetectedColorsToUrls(detected, resolvedImages) {
+  return detected.map((c) => {
+    const linkedUrl = c.imageIndex !== null && resolvedImages[c.imageIndex]?.sourceUrl ? resolvedImages[c.imageIndex].sourceUrl : void 0;
+    return {
+      name: c.name,
+      hex: normalizeHexColor(c.hex),
+      ...linkedUrl ? { imageUrl: linkedUrl } : {},
+      source: "uploaded"
+    };
+  });
+}
+function mergeColorCandidates(existingApproved, uploadedDetected, webFound) {
+  const byKey = /* @__PURE__ */ new Map();
+  for (const c of existingApproved) {
+    const key = c.name.trim().toLowerCase();
+    if (!key) continue;
+    byKey.set(key, {
+      name: c.name.trim(),
+      hex: normalizeHexColor(c.hex),
+      ...c.imageUrl?.trim() ? { imageUrl: c.imageUrl.trim() } : {},
+      source: "uploaded"
+    });
+  }
+  for (const c of uploadedDetected) {
+    const key = c.name.trim().toLowerCase();
+    if (!key) continue;
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, c);
+    } else if (!prev.imageUrl && c.imageUrl) {
+      byKey.set(key, { ...prev, imageUrl: c.imageUrl });
+    }
+  }
+  for (const w of webFound) {
+    const key = w.name.trim().toLowerCase();
+    if (!key) continue;
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, {
+        name: w.name,
+        hex: normalizeHexColor(w.hex),
+        imageUrl: w.imageUrl,
+        source: "web",
+        ...w.sourcePageUrl ? { sourcePageUrl: w.sourcePageUrl } : {},
+        ...w.watermarkStatus ? { watermarkStatus: w.watermarkStatus } : {}
+      });
+    } else if (!prev.imageUrl && w.imageUrl) {
+      byKey.set(key, {
+        ...prev,
+        imageUrl: w.imageUrl,
+        source: "web",
+        ...w.sourcePageUrl ? { sourcePageUrl: w.sourcePageUrl } : {},
+        ...w.watermarkStatus ? { watermarkStatus: w.watermarkStatus } : {}
+      });
+    }
+  }
+  return Array.from(byKey.values()).slice(0, 20);
+}
+function isFatalAiError(err) {
+  const msg = err instanceof Error ? err.message : String(err || "");
+  return msg.includes("GEMINI_API_KEY") || msg.includes("API_KEY_INVALID") || msg.includes("PERMISSION_DENIED") || msg.includes("RESOURCE_EXHAUSTED") || msg.includes("429");
+}
 adminRouter.post(
   "/synthesize",
   synthesizeRateLimit,
@@ -2465,62 +3811,16 @@ adminRouter.post(
       return;
     }
     const input = parsed.data;
-    let imageBase64 = "";
-    let mimeType = input.mime;
+    const rawInputs = Array.isArray(input.images) && input.images.length > 0 ? input.images : input.image || input.imageUrl ? [{ image: input.image, imageUrl: input.imageUrl, mime: input.mime }] : [];
+    if (rawInputs.length === 0) {
+      res.status(400).json({
+        error: "Upload a product image first, then tap AI Synthesize."
+      });
+      return;
+    }
     try {
-      if (input.image && input.image.trim().length > 20) {
-        const raw = input.image.trim();
-        const dataUrlMatch = raw.match(
-          /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/
-        );
-        if (dataUrlMatch) {
-          mimeType = dataUrlMatch[1];
-          imageBase64 = dataUrlMatch[2].replace(/\s+/g, "");
-        } else {
-          imageBase64 = raw.replace(/\s+/g, "");
-        }
-      } else if (input.imageUrl) {
-        const url = input.imageUrl;
-        const localAssetMatch = url.match(
-          /^\/src\/assets\/images\/([a-zA-Z0-9_\-.]+)$/
-        );
-        if (localAssetMatch) {
-          const fileName = localAssetMatch[1];
-          const candidates = [
-            import_path2.default.resolve(process.cwd(), "src/assets/images", fileName),
-            import_path2.default.resolve(process.cwd(), "dist/src/assets/images", fileName)
-          ];
-          const found = candidates.find((p) => import_fs2.default.existsSync(p));
-          if (!found) {
-            res.status(400).json({ error: "Could not locate product image on server." });
-            return;
-          }
-          const buf = import_fs2.default.readFileSync(found);
-          imageBase64 = buf.toString("base64");
-          mimeType = fileName.endsWith(".png") ? "image/png" : fileName.endsWith(".webp") ? "image/webp" : "image/jpeg";
-        } else if (url.startsWith("https://res.cloudinary.com/") || url.startsWith("https://firebasestorage.googleapis.com/") || url.startsWith("https://storage.googleapis.com/")) {
-          const imgRes = await fetch(url);
-          if (!imgRes.ok) {
-            res.status(400).json({ error: "Could not load stored product photo for analysis." });
-            return;
-          }
-          const ct = (imgRes.headers.get("content-type") || "").toLowerCase();
-          if (ct.includes("png")) mimeType = "image/png";
-          else if (ct.includes("webp")) mimeType = "image/webp";
-          else mimeType = "image/jpeg";
-          const buf = Buffer.from(await imgRes.arrayBuffer());
-          if (buf.length > 5 * 1024 * 1024) {
-            res.status(413).json({ error: "Image is too large for AI analysis." });
-            return;
-          }
-          imageBase64 = buf.toString("base64");
-        } else {
-          res.status(400).json({
-            error: "Upload a product image first, then tap AI Synthesize."
-          });
-          return;
-        }
-      } else {
+      const resolved = (await Promise.all(rawInputs.slice(0, 8).map(resolveImageForGemini))).filter((x) => x !== null);
+      if (resolved.length === 0) {
         res.status(400).json({
           error: "Upload a product image first, then tap AI Synthesize."
         });
@@ -2528,60 +3828,335 @@ adminRouter.post(
       }
       const settings = await getPublicSettings();
       const result = await synthesizeProductFromImage({
-        imageBase64,
-        mimeType,
+        images: resolved.map(({ imageBase64, mimeType }) => ({
+          imageBase64,
+          mimeType
+        })),
         brands: input.brands ?? settings.knownBrands ?? [],
         categories: input.categories && input.categories.length > 0 ? input.categories : settings.categories,
         tone: input.tone || settings.aiTone || DEFAULT_AI_TONE,
         currency: input.currency || settings.currency || "NGN"
       });
+      const mappedColors = mapDetectedColorsToUrls(result.colors, resolved);
       await recordActivity(
         req.adminEmail,
         "product.ai_synthesized",
-        `AI synthesized listing details for "${result.name || "product"}" (${result.category})`
+        `AI synthesized listing details for "${result.name || "product"}" (${result.category}, ${mappedColors.length} color(s))`
       );
-      res.json(result);
-    } catch (err) {
-      let msg = err instanceof Error ? err.message : "";
-      if (msg.trim().startsWith("{")) {
-        try {
-          const parsedErr = JSON.parse(msg);
-          if (parsedErr.error?.message) {
-            msg = `${parsedErr.error.status || ""} ${parsedErr.error.message}`.trim();
-          }
-        } catch {
-        }
-      }
-      if (msg.includes("GEMINI_API_KEY")) {
-        res.status(500).json({
-          error: "GEMINI_API_KEY is not configured on the server."
-        });
-        return;
-      }
-      if (msg.includes("RESOURCE_EXHAUSTED") || msg.includes("429")) {
-        res.status(429).json({
-          error: "AI quota limit reached. Please try again in a moment."
-        });
-        return;
-      }
-      if (msg.includes("UNAVAILABLE") || msg.includes("high demand") || msg.includes("503")) {
-        res.status(503).json({
-          error: "AI service is temporarily busy. Please try again in a few seconds."
-        });
-        return;
-      }
-      if (msg.includes("API_KEY_INVALID") || msg.includes("PERMISSION_DENIED")) {
-        res.status(502).json({
-          error: "Gemini API key was rejected. Check GEMINI_API_KEY in your server environment."
-        });
-        return;
-      }
-      res.status(502).json({
-        error: msg || "Could not analyze the product image. Try again."
+      res.json({
+        ...result,
+        colors: mappedColors
       });
+    } catch (err) {
+      sendGeminiError(res, err, "Could not analyze the product image. Try again.");
     }
   }
 );
+adminRouter.post(
+  "/analyze-colors",
+  synthesizeRateLimit,
+  async (req, res) => {
+    const parsed = analyzeColorsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || "Upload at least one image first."
+      });
+      return;
+    }
+    try {
+      const resolved = (await Promise.all(parsed.data.images.slice(0, 8).map(resolveImageForGemini))).filter((x) => x !== null);
+      if (resolved.length === 0) {
+        res.status(400).json({ error: "No readable images were found." });
+        return;
+      }
+      const uploadedPromise = parsed.data.webOnly ? Promise.resolve([]) : analyzeProductColorsFromImages(
+        resolved.map(({ imageBase64, mimeType }) => ({ imageBase64, mimeType })),
+        { name: parsed.data.name, cat: parsed.data.cat }
+      ).then((det) => mapDetectedColorsToUrls(det, resolved));
+      const webPromise = parsed.data.includeWebSearch || parsed.data.webOnly ? findWebColorImagesForProduct({
+        name: parsed.data.name,
+        brand: parsed.data.brand,
+        cat: parsed.data.cat,
+        coverImage: {
+          imageBase64: resolved[0].imageBase64,
+          mimeType: resolved[0].mimeType
+        },
+        existingColors: parsed.data.existingColors || []
+      }) : Promise.resolve([]);
+      const [uploadedColors, webColors] = await Promise.all([
+        uploadedPromise,
+        webPromise.catch((err) => {
+          if (parsed.data.webOnly || isFatalAiError(err)) throw err;
+          return [];
+        })
+      ]);
+      const colors = parsed.data.webOnly ? mergeColorCandidates([], [], webColors) : mergeColorCandidates([], uploadedColors, webColors);
+      res.json({ colors });
+    } catch (err) {
+      sendGeminiError(res, err, "Could not detect product colors right now.");
+    }
+  }
+);
+var scanStoreColorsSchema = import_zod.z.object({
+  productIds: import_zod.z.array(import_zod.z.string().trim().min(1).max(64)).min(1).max(2),
+  includeWebSearch: import_zod.z.boolean().optional().default(true)
+});
+adminRouter.post(
+  "/colors/scan",
+  synthesizeRateLimit,
+  async (req, res) => {
+    const parsed = scanStoreColorsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || "Select up to 2 products per scan batch."
+      });
+      return;
+    }
+    try {
+      const results = [];
+      for (const productId of parsed.data.productIds) {
+        const docRef = adminDb.collection("products").doc(productId);
+        const snap = await docRef.get();
+        if (!snap.exists) {
+          results.push({ productId, pendingColors: [], error: "Product not found." });
+          continue;
+        }
+        const prod = { ...snap.data(), id: snap.id };
+        const imgUrls = (prod.images || []).map(getImageUrl).filter(Boolean).slice(0, 8);
+        if (imgUrls.length === 0) {
+          results.push({ productId, pendingColors: [], error: "No uploaded photos." });
+          continue;
+        }
+        const settledImages = await Promise.allSettled(
+          imgUrls.map((url) => resolveImageForGemini({ imageUrl: url }))
+        );
+        const resolved = [];
+        let loadErr = null;
+        for (const outcome of settledImages) {
+          if (outcome.status === "fulfilled" && outcome.value) {
+            resolved.push(outcome.value);
+          } else if (outcome.status === "rejected") {
+            loadErr = outcome.reason instanceof Error ? outcome.reason.message : "Could not load image";
+          }
+        }
+        if (resolved.length === 0) {
+          results.push({
+            productId,
+            pendingColors: [],
+            error: loadErr || "Could not load product photos."
+          });
+          continue;
+        }
+        const visionPromise = analyzeProductColorsFromImages(
+          resolved.map(({ imageBase64, mimeType }) => ({ imageBase64, mimeType })),
+          { name: prod.name, cat: prod.cat }
+        ).then((det) => mapDetectedColorsToUrls(det, resolved));
+        const webPromise = parsed.data.includeWebSearch ? findWebColorImagesForProduct({
+          name: prod.name,
+          brand: prod.brand,
+          cat: prod.cat,
+          coverImage: {
+            imageBase64: resolved[0].imageBase64,
+            mimeType: resolved[0].mimeType
+          },
+          existingColors: Array.isArray(prod.colors) ? prod.colors : []
+        }).catch((err) => {
+          if (isFatalAiError(err)) throw err;
+          return [];
+        }) : Promise.resolve([]);
+        const [uploadedColors, webColors] = await Promise.all([
+          visionPromise,
+          webPromise
+        ]);
+        const pendingColors = sanitizeProductColors(
+          mergeColorCandidates(
+            Array.isArray(prod.colors) ? prod.colors : [],
+            uploadedColors,
+            webColors
+          ),
+          { preserveSource: true }
+        );
+        await docRef.update({
+          pendingColors,
+          updatedAt: Date.now()
+        });
+        results.push({ productId, pendingColors });
+      }
+      res.json({ results });
+    } catch (err) {
+      sendGeminiError(res, err, "Could not scan store colors right now.");
+    }
+  }
+);
+var fetchImageDataSchema = import_zod.z.object({
+  url: httpUrlSchema
+});
+adminRouter.post("/fetch-image-data", async (req, res) => {
+  const parsed = fetchImageDataSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid image URL." });
+    return;
+  }
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(parsed.data.url);
+  } catch {
+    res.status(400).json({ error: "Invalid image URL." });
+    return;
+  }
+  if (parsedUrl.protocol !== "https:" || isDisallowedImageHost(parsedUrl.hostname)) {
+    res.status(400).json({ error: "Only public https:// image URLs are allowed." });
+    return;
+  }
+  try {
+    const imgRes = await fetch(parsedUrl.toString(), {
+      redirect: "follow",
+      signal: AbortSignal.timeout(6e3),
+      headers: {
+        "User-Agent": "Mozilla/5.0 (compatible; SilvWearsCatalogBot/1.0)",
+        Accept: "image/jpeg,image/png,image/webp,image/*;q=0.8"
+      }
+    });
+    if (!imgRes.ok) {
+      res.status(400).json({ error: "Could not download remote image." });
+      return;
+    }
+    const finalParsed = new URL(imgRes.url || parsedUrl.toString());
+    if (finalParsed.protocol !== "https:" || isDisallowedImageHost(finalParsed.hostname)) {
+      res.status(400).json({ error: "Blocked redirect image host." });
+      return;
+    }
+    const ct = (imgRes.headers.get("content-type") || "").toLowerCase();
+    const mimeType = ct.includes("png") ? "image/png" : ct.includes("webp") ? "image/webp" : ct.includes("jpeg") || ct.includes("jpg") ? "image/jpeg" : null;
+    if (!mimeType) {
+      res.status(400).json({ error: "URL did not return a JPEG, PNG, or WebP image." });
+      return;
+    }
+    const buf = Buffer.from(await imgRes.arrayBuffer());
+    if (buf.length > 4 * 1024 * 1024) {
+      res.status(400).json({ error: "Remote image exceeds 4 MB." });
+      return;
+    }
+    res.json({
+      dataUrl: `data:${mimeType};base64,${buf.toString("base64")}`,
+      mimeType
+    });
+  } catch {
+    res.status(502).json({ error: "Could not fetch remote image." });
+  }
+});
+var removeWatermarkSchema = import_zod.z.object({
+  image: import_zod.z.string().max(65e5).optional(),
+  imageUrl: import_zod.z.string().trim().max(1500).optional(),
+  mime: import_zod.z.enum(["image/jpeg", "image/png", "image/webp"]).optional().default("image/jpeg")
+});
+adminRouter.post(
+  "/remove-watermark",
+  synthesizeRateLimit,
+  async (req, res) => {
+    const parsed = removeWatermarkSchema.safeParse(req.body);
+    if (!parsed.success || !parsed.data.image && !parsed.data.imageUrl) {
+      res.status(400).json({ error: "Provide a photo URL or image data to clean." });
+      return;
+    }
+    try {
+      const resolved = await resolveImageForGemini(parsed.data);
+      if (!resolved) {
+        res.status(400).json({ error: "Could not read image for watermark cleanup." });
+        return;
+      }
+      const cleaned = await removeWatermarkWithAi({
+        imageBase64: resolved.imageBase64,
+        mimeType: resolved.mimeType
+      });
+      res.json({
+        dataUrl: `data:${cleaned.mimeType};base64,${cleaned.imageBase64}`,
+        mimeType: cleaned.mimeType
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (msg.includes("paid GEMINI_API_KEY")) {
+        res.status(402).json({ error: msg });
+        return;
+      }
+      sendGeminiError(res, err, "Could not clean watermark from this image right now.");
+    }
+  }
+);
+var approveColorsSchema = import_zod.z.object({
+  items: import_zod.z.array(
+    import_zod.z.object({
+      productId: import_zod.z.string().trim().min(1).max(64),
+      colors: import_zod.z.array(productColorSchema).max(20),
+      images: import_zod.z.array(productImageSchema).max(8).optional()
+    })
+  ).min(1).max(100)
+});
+adminRouter.post("/colors/approve", async (req, res) => {
+  const parsed = approveColorsSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message || "Invalid color approval payload."
+    });
+    return;
+  }
+  try {
+    const now = Date.now();
+    const batch = adminDb.batch();
+    let updatedCount = 0;
+    for (const item of parsed.data.items) {
+      const ref = adminDb.collection("products").doc(item.productId);
+      const snap = await ref.get();
+      if (!snap.exists) continue;
+      const cleanColors = sanitizeProductColors(item.colors);
+      const patch = {
+        colors: cleanColors.length > 0 ? cleanColors : import_firestore2.FieldValue.delete(),
+        pendingColors: import_firestore2.FieldValue.delete(),
+        updatedAt: now
+      };
+      if (Array.isArray(item.images)) {
+        patch.images = item.images;
+      }
+      batch.update(ref, patch);
+      updatedCount++;
+    }
+    if (updatedCount > 0) {
+      await batch.commit();
+      await recordActivity(
+        req.adminEmail,
+        "product.colors_approved",
+        `Reviewed and saved color options for ${updatedCount} product(s)`
+      );
+    }
+    res.json({ ok: true, updatedCount });
+  } catch (err) {
+    handleServerError(res, err, "Could not save approved colors.");
+  }
+});
+var dismissColorsSchema = import_zod.z.object({
+  productIds: import_zod.z.array(import_zod.z.string().trim().min(1).max(64)).min(1).max(100)
+});
+adminRouter.post("/colors/dismiss", async (req, res) => {
+  const parsed = dismissColorsSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid product IDs." });
+    return;
+  }
+  try {
+    const now = Date.now();
+    const batch = adminDb.batch();
+    for (const pid of parsed.data.productIds) {
+      batch.update(adminDb.collection("products").doc(pid), {
+        pendingColors: import_firestore2.FieldValue.delete(),
+        updatedAt: now
+      });
+    }
+    await batch.commit();
+    res.json({ ok: true });
+  } catch (err) {
+    handleServerError(res, err, "Could not dismiss color suggestions.");
+  }
+});
 function toCsv(rows) {
   return rows.map(
     (row) => row.map((cell) => {
@@ -2630,7 +4205,13 @@ adminRouter.get("/export/:type", async (req, res) => {
           o.customerName,
           o.customerEmail,
           o.customerPhone,
-          o.items.map((i) => `${i.qty} x ${i.name}${i.size ? ` (Size: ${i.size})` : ""}`).join("; "),
+          o.items.map((i) => {
+            const opts = [
+              i.size ? `Size: ${i.size}` : "",
+              i.color ? `Color: ${i.color}` : ""
+            ].filter(Boolean);
+            return `${i.qty} x ${i.name}${opts.length ? ` (${opts.join(", ")})` : ""}`;
+          }).join("; "),
           ((o.subtotalCents ?? o.totalCents) / 100).toFixed(2),
           ((o.discountCents ?? 0) / 100).toFixed(2),
           o.promotionTitle || "",
@@ -2700,12 +4281,13 @@ adminRouter.get("/export/:type", async (req, res) => {
     }
     if (type === "products") {
       const rows = [
-        ["ID", "Name", "Category", "Sizes", "Price", "Cost", "Stock", "Sold Out", "Photos"],
+        ["ID", "Name", "Category", "Sizes", "Colors", "Price", "Cost", "Stock", "Sold Out", "Photos"],
         ...products.map((p) => [
           p.id,
           p.name,
           p.cat,
           Array.isArray(p.sizes) && p.sizes.length > 0 ? p.sizes.join(" ") : "None",
+          Array.isArray(p.colors) && p.colors.length > 0 ? p.colors.map((c) => c.name).join(", ") : "None",
           (p.priceCents / 100).toFixed(2),
           p.costCents != null ? (p.costCents / 100).toFixed(2) : "",
           p.stockQty != null ? p.stockQty : "",
@@ -2719,6 +4301,7 @@ adminRouter.get("/export/:type", async (req, res) => {
       return;
     }
     if (type === "backup") {
+      const itemRequests = await listItemRequests(1e3);
       const backup = {
         exportedAt: (/* @__PURE__ */ new Date()).toISOString(),
         exportedBy: req.adminEmail,
@@ -2727,6 +4310,7 @@ adminRouter.get("/export/:type", async (req, res) => {
         products,
         orders,
         expenses,
+        itemRequests,
         activityLogs: logs
       };
       res.setHeader("Content-Type", "application/json; charset=utf-8");
@@ -2737,6 +4321,63 @@ adminRouter.get("/export/:type", async (req, res) => {
     res.status(400).json({ error: "Unknown export type." });
   } catch (err) {
     handleServerError(res, err, "Could not generate export.");
+  }
+});
+var itemRequestStatusSchema = import_zod.z.object({
+  status: import_zod.z.enum(["new", "reviewed", "resolved"])
+});
+adminRouter.patch("/item-requests/:id", async (req, res) => {
+  const id = String(req.params.id || "").trim();
+  if (!/^[a-zA-Z0-9_\-]{1,64}$/.test(id)) {
+    res.status(400).json({ error: "Invalid request ID." });
+    return;
+  }
+  const parsed = itemRequestStatusSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid status." });
+    return;
+  }
+  try {
+    const ref = adminDb.collection("item_requests").doc(id);
+    const snap = await ref.get();
+    if (!snap.exists) {
+      res.status(404).json({ error: "Item request not found." });
+      return;
+    }
+    const now = Date.now();
+    await ref.update({ status: parsed.data.status, updatedAt: now });
+    await recordActivity(
+      req.adminEmail,
+      "item_request.status",
+      `Marked item request ${id} as ${parsed.data.status}`
+    );
+    res.json({ ok: true, status: parsed.data.status, updatedAt: now });
+  } catch (err) {
+    handleServerError(res, err, "Could not update item request.");
+  }
+});
+adminRouter.delete("/item-requests/:id", async (req, res) => {
+  const id = String(req.params.id || "").trim();
+  if (!/^[a-zA-Z0-9_\-]{1,64}$/.test(id)) {
+    res.status(400).json({ error: "Invalid request ID." });
+    return;
+  }
+  try {
+    const ref = adminDb.collection("item_requests").doc(id);
+    const snap = await ref.get();
+    if (!snap.exists) {
+      res.status(404).json({ error: "Item request not found." });
+      return;
+    }
+    await ref.delete();
+    await recordActivity(
+      req.adminEmail,
+      "item_request.deleted",
+      `Deleted item request ${id}`
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    handleServerError(res, err, "Could not delete item request.");
   }
 });
 
@@ -2755,24 +4396,58 @@ var verifyRateLimit = createRateLimiter({
   max: 30,
   keyPrefix: "verify"
 });
+var itemRequestRateLimit = createRateLimiter({
+  windowMs: 10 * 60 * 1e3,
+  max: 25,
+  keyPrefix: "item-requests"
+});
+var requestImageSchema = import_zod2.z.string().trim().min(10).max(28e4, "Image is too large").refine(
+  (u) => u.startsWith("https://") || u.startsWith("http://") || /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(u),
+  "Invalid image format"
+);
+var createItemRequestSchema = import_zod2.z.object({
+  id: import_zod2.z.string().trim().regex(/^req-[a-f0-9]{8}$/, "Invalid request ID format").optional(),
+  message: import_zod2.z.string().trim().max(1e3).optional().default(""),
+  searchQuery: import_zod2.z.string().trim().max(160).optional().default(""),
+  images: import_zod2.z.array(requestImageSchema).max(4, "Maximum 4 images allowed").optional().default([])
+});
+var deliveryAddressSchema = import_zod2.z.object({
+  state: import_zod2.z.string().trim().min(2, "Please select your delivery state").max(60),
+  lga: import_zod2.z.string().trim().min(2, "Please select or enter your LGA").max(80),
+  city: import_zod2.z.string().trim().min(2, "Please enter your town or city").max(80),
+  street: import_zod2.z.string().trim().min(4, "Please enter your street address").max(200),
+  landmark: import_zod2.z.string().trim().max(160).optional().default("")
+});
 var createOrderSchema = import_zod2.z.object({
   channel: import_zod2.z.enum(["korapay", "whatsapp"]),
   customerName: import_zod2.z.string().trim().min(2, "Please enter your name").max(120),
   customerEmail: import_zod2.z.string().trim().email("Please enter a valid email address").max(160),
   customerPhone: import_zod2.z.string().trim().min(7, "Please enter a valid phone number").max(32),
+  deliveryAddress: deliveryAddressSchema.optional(),
   note: import_zod2.z.string().trim().max(500).optional().default(""),
   items: import_zod2.z.array(
     import_zod2.z.object({
       productId: import_zod2.z.string().trim().min(1).max(64),
       size: import_zod2.z.string().trim().max(32).optional(),
+      color: import_zod2.z.string().trim().max(40).optional(),
       qty: import_zod2.z.number().int().min(1).max(50)
     })
   ).min(1, "Your cart is empty").max(50)
 });
+function formatDeliveryAddressLine(order) {
+  const addr = order.deliveryAddress;
+  if (!addr) return "";
+  const base = `${addr.street}, ${addr.city}, ${addr.lga} LGA, ${addr.state} State`;
+  return addr.landmark ? `${base} (Landmark: ${addr.landmark})` : base;
+}
 function buildWhatsAppReceipt(storeName, order) {
   const lines = order.items.map((item) => {
-    const sizeSuffix = item.size ? ` (Size: ${item.size})` : "";
-    return `${item.qty} x ${item.name}${sizeSuffix} (${formatMoney(item.priceCents * item.qty, order.currency)})`;
+    const opts = [
+      item.size ? `Size: ${item.size}` : "",
+      item.color ? `Color: ${item.color}` : ""
+    ].filter(Boolean);
+    const optSuffix = opts.length > 0 ? ` (${opts.join(", ")})` : "";
+    return `${item.qty} x ${item.name}${optSuffix} (${formatMoney(item.priceCents * item.qty, order.currency)})`;
   });
   const parts = [
     `Hi ${storeName}, I just placed order ${order.orderNo}:`,
@@ -2792,7 +4467,10 @@ function buildWhatsAppReceipt(storeName, order) {
     `Phone: ${order.customerPhone}`,
     `Email: ${order.customerEmail}`
   );
-  if (order.note) {
+  const addrLine = formatDeliveryAddressLine(order);
+  if (addrLine) {
+    parts.push(`Delivery: ${addrLine}`);
+  } else if (order.note) {
     parts.push(`Note: ${order.note}`);
   }
   return parts.join("\n");
@@ -2806,11 +4484,15 @@ publicRouter.get("/storefront", async (_req, res) => {
   try {
     await releaseExpiredOrders().catch(() => {
     });
-    const [settings, products, promotions] = await Promise.all([
+    const [rawSettings, rawProducts, promotions] = await Promise.all([
       getPublicSettings(),
       listProducts(),
       listActivePromotions()
     ]);
+    const { settings, products } = await syncCatalogCategoriesAndSizes(
+      rawProducts,
+      rawSettings
+    );
     const publicProducts = products.filter((p) => p.status !== "draft").map((p) => ({
       id: p.id,
       name: p.name,
@@ -2825,6 +4507,7 @@ publicRouter.get("/storefront", async (_req, res) => {
       description: p.description || "",
       ...p.sizeType ? { sizeType: p.sizeType } : {},
       ...Array.isArray(p.sizes) ? { sizes: p.sizes } : {},
+      ...Array.isArray(p.colors) && p.colors.length > 0 ? { colors: p.colors } : {},
       sortOrder: p.sortOrder
     }));
     res.json({ settings, products: publicProducts, promotions, dbStatus: "connected" });
@@ -2919,7 +4602,8 @@ publicRouter.post("/orders", orderRateLimit, async (req, res) => {
     const lineMap = /* @__PURE__ */ new Map();
     for (const item of input.items) {
       const cleanSize = item.size?.trim() || void 0;
-      const key = cleanSize ? `${item.productId}::${cleanSize}` : item.productId;
+      const cleanColor = item.color?.trim() || void 0;
+      const key = `${item.productId}::${cleanSize || ""}::${cleanColor || ""}`;
       const existing = lineMap.get(key);
       if (existing) {
         existing.qty += item.qty;
@@ -2927,6 +4611,7 @@ publicRouter.post("/orders", orderRateLimit, async (req, res) => {
         lineMap.set(key, {
           productId: item.productId,
           ...cleanSize ? { size: cleanSize } : {},
+          ...cleanColor ? { color: cleanColor } : {},
           qty: item.qty
         });
       }
@@ -2980,12 +4665,22 @@ publicRouter.post("/orders", orderRateLimit, async (req, res) => {
         if (allowedSizes.length > 0 && !reqItem.size) {
           throw new Error(`Please choose a size for "${prod.name}".`);
         }
+        const availableColors = Array.isArray(prod.colors) ? prod.colors : [];
+        let resolvedColor = reqItem.color;
+        if (availableColors.length > 0 && !resolvedColor) {
+          if (availableColors.length === 1) {
+            resolvedColor = availableColors[0].name;
+          } else {
+            throw new Error(`Please choose a color for "${prod.name}".`);
+          }
+        }
         const priceCents = Math.max(0, Math.round(prod.priceCents));
         const costCents = Math.max(0, Math.round(prod.costCents || 0));
         orderItems.push({
           productId: pSnap.id,
           name: prod.name,
           ...reqItem.size ? { size: reqItem.size } : {},
+          ...resolvedColor ? { color: resolvedColor } : {},
           qty: reqItem.qty,
           priceCents,
           costCents
@@ -3009,6 +4704,8 @@ publicRouter.post("/orders", orderRateLimit, async (req, res) => {
         }
       }
       tx.set(counterRef, { value: nextNum, updatedAt: now }, { merge: true });
+      const formattedAddr = input.deliveryAddress ? `${input.deliveryAddress.street}, ${input.deliveryAddress.city}, ${input.deliveryAddress.lga} LGA, ${input.deliveryAddress.state}${input.deliveryAddress.landmark ? ` (Landmark: ${input.deliveryAddress.landmark})` : ""}` : "";
+      const combinedNote = [formattedAddr, input.note].filter(Boolean).join(" \xB7 ").slice(0, 500);
       const orderData = {
         orderNo,
         reference,
@@ -3019,6 +4716,7 @@ publicRouter.post("/orders", orderRateLimit, async (req, res) => {
         customerName: input.customerName,
         customerEmail: input.customerEmail.toLowerCase(),
         customerPhone: cleanPhone,
+        ...input.deliveryAddress ? { deliveryAddress: input.deliveryAddress } : {},
         currency: settings.currency,
         subtotalCents: pricing.subtotalCents,
         discountCents: pricing.discountCents,
@@ -3026,7 +4724,7 @@ publicRouter.post("/orders", orderRateLimit, async (req, res) => {
         promotionTitle: pricing.appliedPromotions.map((p) => p.title).join(" + ") || null,
         totalCents: pricing.finalTotalCents,
         items: orderItems,
-        note: input.note,
+        note: combinedNote,
         refunds: [],
         stockReserved: true,
         stockReleased: false,
@@ -3130,7 +4828,7 @@ publicRouter.post("/orders", orderRateLimit, async (req, res) => {
       });
     }
   } catch (err) {
-    if (err instanceof Error && err.message.includes("Please choose a size")) {
+    if (err instanceof Error && (err.message.includes("Please choose a size") || err.message.includes("Please choose a color"))) {
       res.status(400).json({ error: err.message });
       return;
     }
@@ -3392,9 +5090,12 @@ publicRouter.get("/checkout/verify", verifyRateLimit, async (req, res) => {
         promotionTitle: order.promotionTitle,
         totalCents: order.totalCents,
         customerName: order.customerName,
+        ...order.deliveryAddress ? { deliveryAddress: order.deliveryAddress } : {},
+        ...order.note ? { note: order.note } : {},
         items: order.items.map((i) => ({
           name: i.name,
           ...i.size ? { size: i.size } : {},
+          ...i.color ? { color: i.color } : {},
           qty: i.qty,
           priceCents: i.priceCents
         })),
@@ -3539,6 +5240,99 @@ publicRouter.post(
     }
   }
 );
+publicRouter.post(
+  "/item-requests",
+  itemRequestRateLimit,
+  async (req, res) => {
+    const parsed = createItemRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || "Invalid item request."
+      });
+      return;
+    }
+    const { message, searchQuery, images } = parsed.data;
+    if (!message && !searchQuery && images.length === 0) {
+      res.status(400).json({
+        error: "Please enter a short message or attach at least one photo."
+      });
+      return;
+    }
+    try {
+      const now = Date.now();
+      let id = parsed.data.id || `req-${import_crypto4.default.randomBytes(4).toString("hex")}`;
+      const existingSnap = await adminDb.collection("item_requests").doc(id).get();
+      if (existingSnap.exists) {
+        id = `req-${import_crypto4.default.randomBytes(4).toString("hex")}`;
+      }
+      const docData = {
+        message: message || (searchQuery ? `Looking for "${searchQuery}"` : "Looking for this item"),
+        ...searchQuery ? { searchQuery } : {},
+        images,
+        status: "new",
+        createdAt: now,
+        updatedAt: now
+      };
+      await adminDb.collection("item_requests").doc(id).create(docData);
+      const settings = await getPublicSettings();
+      const siteUrl = getSiteUrl(getRequestOrigin2(req));
+      const viewPath = `/request/${id}`;
+      const viewUrl = `${siteUrl}${viewPath}`;
+      const waTarget = sanitizeDigits(settings.whatsappNumber);
+      const lines = [
+        `Hi ${settings.storeName}, I couldn't find this in your store:`,
+        docData.message
+      ];
+      if (images.length > 0) {
+        lines.push(`View uploaded photos (${images.length}): ${viewUrl}`);
+      } else {
+        lines.push(`View request link: ${viewUrl}`);
+      }
+      const whatsappUrl = waTarget ? `https://wa.me/${waTarget}?text=${encodeURIComponent(lines.join("\n\n"))}` : viewUrl;
+      await recordActivity(
+        "shopper",
+        "item_request.created",
+        `New item request ${id}${images.length > 0 ? ` (${images.length} photo(s))` : ""}: "${docData.message.slice(0, 80)}"`
+      );
+      res.status(201).json({
+        request: { id, ...docData },
+        viewPath,
+        viewUrl,
+        whatsappUrl
+      });
+    } catch (err) {
+      handleServerError(res, err, "Could not submit your item request.");
+    }
+  }
+);
+publicRouter.get("/item-requests/:id", async (req, res) => {
+  const id = String(req.params.id || "").trim();
+  if (!/^[a-zA-Z0-9_\-]{1,64}$/.test(id)) {
+    res.status(400).json({ error: "Invalid request link." });
+    return;
+  }
+  try {
+    const snap = await adminDb.collection("item_requests").doc(id).get();
+    if (!snap.exists) {
+      res.status(404).json({ error: "This item request was not found or was removed." });
+      return;
+    }
+    const data = snap.data();
+    res.json({
+      request: {
+        id: snap.id,
+        message: data.message || "",
+        ...data.searchQuery ? { searchQuery: data.searchQuery } : {},
+        images: Array.isArray(data.images) ? data.images : [],
+        status: data.status || "new",
+        createdAt: data.createdAt,
+        updatedAt: data.updatedAt
+      }
+    });
+  } catch (err) {
+    handleServerError(res, err, "Could not load item request.");
+  }
+});
 
 // server/app.ts
 function createApiApp() {

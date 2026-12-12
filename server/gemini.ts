@@ -73,13 +73,18 @@ const BLOCKED_WATERMARK_HOSTS = [
 const BAD_IMAGE_URL_RE =
   /(shutterstock|gettyimages|alamy|istockphoto|dreamstime|123rf|depositphotos|vecteezy|placeholder|no[-_]?image|avatar|favicon|sprite|spacer|1x1|blank\.|\.svg(\?|$)|\.gif(\?|$))/i;
 
-function getModelQueue(): string[] {
+function getModelQueue(preferFast = false): string[] {
   const envModel = process.env.GEMINI_MODEL?.trim() || '';
   const safePreferred =
     envModel && !DEPRECATED_MODEL_RE.test(envModel)
       ? envModel
-      : 'gemini-4-hydrogen';
-  return Array.from(new Set([safePreferred, ...VALID_FALLBACK_MODELS]));
+      : preferFast
+        ? 'gemini-3.5-flash-lite'
+        : 'gemini-4-hydrogen';
+  const ordered = preferFast
+    ? [safePreferred, 'gemini-3.5-flash-lite', 'gemini-4-hydrogen']
+    : [safePreferred, ...VALID_FALLBACK_MODELS];
+  return Array.from(new Set(ordered));
 }
 
 function getThinkingConfig(model: string): { thinkingLevel: ThinkingLevel } | undefined {
@@ -199,10 +204,11 @@ async function generateStructuredJson(
   parts: Array<
     { text: string } | { inlineData: { mimeType: string; data: string } }
   >,
-  responseSchema: Record<string, unknown>
+  responseSchema: Record<string, unknown>,
+  options?: { preferFast?: boolean }
 ): Promise<string> {
   const ai = getGeminiClient();
-  const modelQueue = getModelQueue();
+  const modelQueue = getModelQueue(Boolean(options?.preferFast));
 
   let responseText = '';
   let lastError: unknown = null;
@@ -612,10 +618,10 @@ async function fetchCandidateImage(
   try {
     const res = await fetch(imageUrl, {
       redirect: 'follow',
-      signal: AbortSignal.timeout(4500),
+      signal: AbortSignal.timeout(3200),
       headers: {
         'User-Agent': BROWSER_USER_AGENT,
-        Accept: 'image/jpeg,image/png,image/webp,image/*;q=0.8',
+        Accept: 'image/jpeg,image/png,image/webp;q=0.9',
       },
     });
     if (!res.ok) return null;
@@ -642,8 +648,8 @@ async function fetchCandidateImage(
     if (!mimeType) return null;
 
     const buf = Buffer.from(await res.arrayBuffer());
-    // Skip icons/pixels (< 8KB) and huge files (> 4MB)
-    if (buf.length < 8_000 || buf.length > 4 * 1024 * 1024) {
+    // Skip tiny icons/tracking pixels (< 3KB) and huge files (> 2MB) for fast Vision audit
+    if (buf.length < 3_000 || buf.length > 2 * 1024 * 1024) {
       return null;
     }
 
@@ -655,6 +661,188 @@ async function fetchCandidateImage(
     };
   } catch {
     return null;
+  }
+}
+
+interface ImageSearchLead {
+  imageUrl: string;
+  sourcePageUrl: string;
+}
+
+async function searchBingImages(query: string): Promise<ImageSearchLead[]> {
+  try {
+    const url = `https://www.bing.com/images/search?q=${encodeURIComponent(query)}&form=HDRSC3&first=1`;
+    const res = await fetch(url, {
+      redirect: 'follow',
+      signal: AbortSignal.timeout(4500),
+      headers: {
+        'User-Agent': BROWSER_USER_AGENT,
+        'Accept-Language': 'en-US,en;q=0.9',
+        Accept: 'text/html,application/xhtml+xml',
+      },
+    });
+    if (!res.ok) return [];
+    const html = (await res.text()).slice(0, 1_200_000);
+
+    const out: ImageSearchLead[] = [];
+    const seen = new Set<string>();
+    const metaAttrMatches = html.matchAll(/class=["']iusc["'][^>]*\bm=["']([^"']+)["']/gi);
+    for (const match of metaAttrMatches) {
+      const decoded = match[1]
+        .replace(/&quot;/g, '"')
+        .replace(/&amp;/g, '&')
+        .replace(/&#39;/g, "'");
+      try {
+        const meta = JSON.parse(decoded) as { murl?: unknown; purl?: unknown };
+        const rawImg = typeof meta.murl === 'string' ? meta.murl : '';
+        const rawPage = typeof meta.purl === 'string' ? meta.purl : '';
+        const cleanImg = normalizeCandidateUrl(rawImg, 'https://www.bing.com');
+        if (!cleanImg || seen.has(cleanImg)) continue;
+        const cleanPage =
+          rawPage && /^https:\/\//i.test(rawPage) && !isWatermarkOrStockUrl(rawPage)
+            ? rawPage
+            : cleanImg;
+        seen.add(cleanImg);
+        out.push({ imageUrl: cleanImg, sourcePageUrl: cleanPage });
+        if (out.length >= 12) break;
+      } catch {
+        // ignore malformed item metadata
+      }
+    }
+
+    if (out.length === 0) {
+      const murlMatches = html.matchAll(/murl&quot;:&quot;(https?:\/\/[^&]+)&quot;/gi);
+      for (const m of murlMatches) {
+        const cleanImg = normalizeCandidateUrl(m[1], 'https://www.bing.com');
+        if (!cleanImg || seen.has(cleanImg)) continue;
+        seen.add(cleanImg);
+        out.push({ imageUrl: cleanImg, sourcePageUrl: cleanImg });
+        if (out.length >= 12) break;
+      }
+    }
+
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function searchDuckDuckGoImages(query: string): Promise<ImageSearchLead[]> {
+  try {
+    const pageRes = await fetch(
+      `https://duckduckgo.com/?q=${encodeURIComponent(query)}&iax=images&ia=images`,
+      {
+        redirect: 'follow',
+        signal: AbortSignal.timeout(4500),
+        headers: { 'User-Agent': BROWSER_USER_AGENT },
+      }
+    );
+    if (!pageRes.ok) return [];
+    const html = await pageRes.text();
+    const vqd =
+      html.match(/vqd=(["']?)([0-9-]+)\1/)?.[2] ||
+      html.match(/vqd=([0-9-]+)/)?.[1];
+    if (!vqd) return [];
+
+    const jsonRes = await fetch(
+      `https://duckduckgo.com/i.js?l=us-en&o=json&q=${encodeURIComponent(query)}&vqd=${encodeURIComponent(vqd)}&f=,,,&p=1`,
+      {
+        redirect: 'follow',
+        signal: AbortSignal.timeout(4500),
+        headers: {
+          'User-Agent': BROWSER_USER_AGENT,
+          Referer: 'https://duckduckgo.com/',
+          Accept: 'application/json',
+        },
+      }
+    );
+    if (!jsonRes.ok) return [];
+    const data = (await jsonRes.json()) as {
+      results?: Array<{ image?: unknown; url?: unknown }>;
+    };
+
+    const out: ImageSearchLead[] = [];
+    const seen = new Set<string>();
+    for (const item of data.results || []) {
+      const rawImg = typeof item.image === 'string' ? item.image : '';
+      const cleanImg = normalizeCandidateUrl(rawImg, 'https://duckduckgo.com');
+      if (!cleanImg || seen.has(cleanImg)) continue;
+      const rawPage = typeof item.url === 'string' ? item.url : '';
+      const cleanPage =
+        rawPage && /^https:\/\//i.test(rawPage) && !isWatermarkOrStockUrl(rawPage)
+          ? rawPage
+          : cleanImg;
+      seen.add(cleanImg);
+      out.push({ imageUrl: cleanImg, sourcePageUrl: cleanPage });
+      if (out.length >= 12) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function generateColorwaySearchQueries(input: {
+  productLabel: string;
+  cat?: string;
+  existingDesc: string;
+  coverImage?: GeminiImagePart;
+}): Promise<string[]> {
+  const fallbackBase = [input.productLabel, input.cat].filter(Boolean).join(' ').trim();
+  const fallbackQueries = fallbackBase
+    ? [
+        `${fallbackBase} different colors`,
+        `${fallbackBase} product photo`,
+      ]
+    : [];
+
+  try {
+    const prompt = `You are a fashion retail product sourcer.
+Product title/category: "${input.productLabel || input.cat || 'fashion item'}"
+Already uploaded color(s): ${input.existingDesc || 'none'}
+${input.coverImage ? 'Inspect the attached product photo carefully (cut, collar, pockets, silhouette, material, graphic/accents).' : ''}
+Generate 3 short, clean e-commerce product image search queries (4 to 8 words each) to find clean retail photos of this same style in DIFFERENT available colors (for example: white, navy, olive, beige, grey, brown, burgundy) so the store owner can pick colorway photos.
+Rules:
+- Avoid mentioning already uploaded colors if searching for alternate colors (include 1 general style query without color, and 2 queries targeting popular contrasting colors like white/beige or navy/olive).
+- Do NOT include words like "watermark", "shutterstock", or "stock".
+Return JSON { "queries": string[] }.`;
+
+    const parts: Array<
+      { text: string } | { inlineData: { mimeType: string; data: string } }
+    > = [{ text: prompt }];
+    if (input.coverImage) {
+      parts.push({
+        inlineData: {
+          mimeType: input.coverImage.mimeType,
+          data: input.coverImage.imageBase64,
+        },
+      });
+    }
+
+    const raw = await generateStructuredJson(
+      parts,
+      {
+        type: Type.OBJECT,
+        properties: {
+          queries: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+          },
+        },
+        required: ['queries'],
+      },
+      { preferFast: true }
+    );
+    const parsed = JSON.parse(raw) as { queries?: unknown };
+    const clean = Array.isArray(parsed.queries)
+      ? parsed.queries
+          .map((q) => String(q || '').replace(/["<>]/g, '').trim())
+          .filter((q) => q.length >= 3)
+          .slice(0, 3)
+      : [];
+    return clean.length > 0 ? clean : fallbackQueries;
+  } catch {
+    return fallbackQueries;
   }
 }
 
@@ -680,187 +868,171 @@ export async function findWebColorImagesForProduct(input: {
     .filter(Boolean)
     .join(', ');
 
-  const searchPrompt = `Search the web for retail, brand, fashion store, or catalog product pages showing this fashion item and its available colorways:
+  // Step 1: Use Gemini Vision to synthesize clean colorway search queries, then search web images directly
+  const queries = await generateColorwaySearchQueries({
+    productLabel,
+    cat: input.cat,
+    existingDesc,
+    coverImage: input.coverImage,
+  });
+
+  const directLeads: ImageSearchLead[] = [];
+  const seenImageUrls = new Set<string>();
+
+  if (queries.length > 0) {
+    const queryBatches = await Promise.all([
+      ...queries.slice(0, 3).map((q) => searchBingImages(q)),
+      searchDuckDuckGoImages(queries[0]),
+    ]);
+
+    // Interleave results across queries so diverse colors appear
+    const maxLen = Math.max(0, ...queryBatches.map((b) => b.length));
+    for (let idx = 0; idx < maxLen; idx++) {
+      for (const batch of queryBatches) {
+        const lead = batch[idx];
+        if (!lead || seenImageUrls.has(lead.imageUrl)) continue;
+        seenImageUrls.add(lead.imageUrl);
+        directLeads.push(lead);
+        if (directLeads.length >= 14) break;
+      }
+      if (directLeads.length >= 14) break;
+    }
+  }
+
+  const directCandidates: DownloadedCandidateImage[] = [];
+  const imageLeads: ImageSearchLead[] = [...directLeads];
+
+  // Optional Fallback Step 1b: Google Search Grounding (for paid keys) only if direct search found < 4 leads
+  if (imageLeads.length < 4) {
+    const searchPrompt = `Search the web for retail, brand, fashion store, or catalog product pages showing this fashion item and its available colorways:
 Item: "${productLabel || 'apparel item shown in attached photo'}"
 Already uploaded color(s): ${existingDesc || 'not specified'}
+Include direct product/colorway page URLs.`;
 
-Instructions:
-- Search e-commerce stores, fashion retailers, marketplaces (Amazon, ASOS, Zara, Nike, Adidas, Jumia, AliExpress, Etsy, Shopify boutiques, lookbooks) for this item or close colorway listings of the same style.
-- Prioritize finding DIFFERENT available colors of the item, as well as clean product pages for the existing color if helpful.
-- Avoid heavy paid-stock agency pages (no Shutterstock, Getty Images, Alamy, iStock, Dreamstime).
-- Include the product/colorway page URLs in your answer.`;
-
-  const searchParts: Array<
-    { text: string } | { inlineData: { mimeType: string; data: string } }
-  > = [{ text: searchPrompt }];
-  if (input.coverImage) {
-    searchParts.push({
-      inlineData: {
-        mimeType: input.coverImage.mimeType,
-        data: input.coverImage.imageBase64,
-      },
-    });
-  }
-
-  // Step 1: Google Search Grounding (using active models only)
-  const candidatePageUrls: string[] = [];
-  const seenPageUrls = new Set<string>();
-
-  const addPageUrl = (raw: string) => {
-    const clean = raw.trim().replace(/[),.;]+$/, '');
-    if (!clean) return;
-    try {
-      const u = new URL(clean);
-      if (u.protocol !== 'https:') return;
-      if (!isPublicWebHost(u.hostname)) return;
-      if (isWatermarkOrStockUrl(clean)) return;
-      if (seenPageUrls.has(clean)) return;
-      seenPageUrls.add(clean);
-      candidatePageUrls.push(clean);
-    } catch {
-      // ignore invalid URL
-    }
-  };
-
-  for (const model of getModelQueue()) {
-    try {
-      const thinkingConfig = getThinkingConfig(model);
-      const searchRes = await ai.models.generateContent({
-        model,
-        contents: { parts: searchParts },
-        config: {
-          tools: [{ googleSearch: {} }],
-          ...(thinkingConfig ? { thinkingConfig } : {}),
+    const searchParts: Array<
+      { text: string } | { inlineData: { mimeType: string; data: string } }
+    > = [{ text: searchPrompt }];
+    if (input.coverImage) {
+      searchParts.push({
+        inlineData: {
+          mimeType: input.coverImage.mimeType,
+          data: input.coverImage.imageBase64,
         },
       });
-      const groundingResponseText = searchRes.text || '';
-      const chunks =
-        searchRes.candidates?.[0]?.groundingMetadata?.groundingChunks;
-      if (Array.isArray(chunks)) {
-        for (const chunk of chunks) {
-          const uri = chunk?.web?.uri;
-          if (typeof uri === 'string') {
-            addPageUrl(uri);
-          }
-        }
-      }
-      const inlineUrls = groundingResponseText.match(/https:\/\/[^\s"'<>]+/g) || [];
-      for (const u of inlineUrls) {
-        addPageUrl(u);
-      }
-      break;
-    } catch (err) {
-      if (!isRetryableModelError(err)) {
-        throw err;
-      }
     }
-  }
 
-  // Fallback text-only grounded query if multimodal search didn't trigger web links
-  if (candidatePageUrls.length === 0 && productLabel) {
+    const candidatePageUrls: string[] = [];
+    const seenPageUrls = new Set<string>();
+    const addPageUrl = (raw: string) => {
+      const clean = raw.trim().replace(/[),.;]+$/, '');
+      if (!clean) return;
+      try {
+        const u = new URL(clean);
+        if (u.protocol !== 'https:') return;
+        if (!isPublicWebHost(u.hostname)) return;
+        if (isWatermarkOrStockUrl(clean)) return;
+        if (seenPageUrls.has(clean)) return;
+        seenPageUrls.add(clean);
+        candidatePageUrls.push(clean);
+      } catch {
+        // ignore invalid URL
+      }
+    };
+
     for (const model of getModelQueue()) {
       try {
         const thinkingConfig = getThinkingConfig(model);
-        const retryRes = await ai.models.generateContent({
+        const searchRes = await ai.models.generateContent({
           model,
-          contents: {
-            parts: [
-              {
-                text: `Find online retail store product pages showing different colors of "${productLabel}". Avoid stock watermark agencies. List direct product page URLs.`,
-              },
-            ],
-          },
+          contents: { parts: searchParts },
           config: {
             tools: [{ googleSearch: {} }],
             ...(thinkingConfig ? { thinkingConfig } : {}),
           },
         });
-        const chunks = retryRes.candidates?.[0]?.groundingMetadata?.groundingChunks;
+        const chunks = searchRes.candidates?.[0]?.groundingMetadata?.groundingChunks;
         if (Array.isArray(chunks)) {
           for (const chunk of chunks) {
             if (typeof chunk?.web?.uri === 'string') addPageUrl(chunk.web.uri);
           }
         }
-        const urls = (retryRes.text || '').match(/https:\/\/[^\s"'<>]+/g) || [];
-        for (const u of urls) addPageUrl(u);
+        const inlineUrls = (searchRes.text || '').match(/https:\/\/[^\s"'<>]+/g) || [];
+        for (const u of inlineUrls) addPageUrl(u);
         break;
       } catch (err) {
         if (!isRetryableModelError(err)) break;
       }
     }
+
+    if (candidatePageUrls.length > 0) {
+      await Promise.allSettled(
+        candidatePageUrls.slice(0, 6).map(async (pageUrl) => {
+          try {
+            const res = await fetch(pageUrl, {
+              redirect: 'follow',
+              signal: AbortSignal.timeout(4500),
+              headers: {
+                'User-Agent': BROWSER_USER_AGENT,
+                Accept: 'text/html,application/xhtml+xml,image/jpeg,image/png,image/webp',
+              },
+            });
+            if (!res.ok) return;
+
+            const finalPageUrl = res.url || pageUrl;
+            const parsedFinal = new URL(finalPageUrl);
+            if (
+              parsedFinal.protocol !== 'https:' ||
+              !isPublicWebHost(parsedFinal.hostname) ||
+              isWatermarkOrStockUrl(finalPageUrl)
+            ) {
+              return;
+            }
+
+            const ct = (res.headers.get('content-type') || '').toLowerCase();
+            if (ct.startsWith('image/')) {
+              const mimeType = ct.includes('png')
+                ? 'image/png'
+                : ct.includes('webp')
+                  ? 'image/webp'
+                  : ct.includes('jpeg') || ct.includes('jpg')
+                    ? 'image/jpeg'
+                    : null;
+              if (mimeType && !isWatermarkOrStockUrl(finalPageUrl)) {
+                const buf = Buffer.from(await res.arrayBuffer());
+                if (buf.length >= 3_000 && buf.length <= 4 * 1024 * 1024) {
+                  directCandidates.push({
+                    imageBase64: buf.toString('base64'),
+                    mimeType,
+                    imageUrl: finalPageUrl,
+                    sourcePageUrl: finalPageUrl,
+                  });
+                }
+              }
+              return;
+            }
+
+            if (!ct.includes('html')) return;
+            const html = (await res.text()).slice(0, 420_000);
+            const extracted = extractImageUrlsFromHtml(html, finalPageUrl);
+            for (const imgUrl of extracted) {
+              if (!seenImageUrls.has(imgUrl)) {
+                seenImageUrls.add(imgUrl);
+                imageLeads.push({ imageUrl: imgUrl, sourcePageUrl: finalPageUrl });
+              }
+            }
+          } catch {
+            // skip unresponsive pages
+          }
+        })
+      );
+    }
   }
 
-  if (candidatePageUrls.length === 0) {
+  if (imageLeads.length === 0 && directCandidates.length === 0) {
     return [];
   }
 
-  // Step 2: Fetch grounded retailer pages in parallel & extract candidate image URLs
-  const imageLeads: Array<{ imageUrl: string; sourcePageUrl: string }> = [];
-  const seenImageUrls = new Set<string>();
-  const directCandidates: DownloadedCandidateImage[] = [];
-
-  await Promise.allSettled(
-    candidatePageUrls.slice(0, 8).map(async (pageUrl) => {
-      try {
-        const res = await fetch(pageUrl, {
-          redirect: 'follow',
-          signal: AbortSignal.timeout(4500),
-          headers: {
-            'User-Agent': BROWSER_USER_AGENT,
-            Accept: 'text/html,application/xhtml+xml,image/jpeg,image/png,image/webp',
-          },
-        });
-        if (!res.ok) return;
-
-        const finalPageUrl = res.url || pageUrl;
-        const parsedFinal = new URL(finalPageUrl);
-        if (
-          parsedFinal.protocol !== 'https:' ||
-          !isPublicWebHost(parsedFinal.hostname) ||
-          isWatermarkOrStockUrl(finalPageUrl)
-        ) {
-          return;
-        }
-
-        const ct = (res.headers.get('content-type') || '').toLowerCase();
-        if (ct.startsWith('image/')) {
-          const mimeType = ct.includes('png')
-            ? 'image/png'
-            : ct.includes('webp')
-              ? 'image/webp'
-              : ct.includes('jpeg') || ct.includes('jpg')
-                ? 'image/jpeg'
-                : null;
-          if (mimeType && !isWatermarkOrStockUrl(finalPageUrl)) {
-            const buf = Buffer.from(await res.arrayBuffer());
-            if (buf.length >= 8_000 && buf.length <= 4 * 1024 * 1024) {
-              directCandidates.push({
-                imageBase64: buf.toString('base64'),
-                mimeType,
-                imageUrl: finalPageUrl,
-                sourcePageUrl: finalPageUrl,
-              });
-            }
-          }
-          return;
-        }
-
-        if (!ct.includes('html')) return;
-        const html = (await res.text()).slice(0, 420_000);
-        const extracted = extractImageUrlsFromHtml(html, finalPageUrl);
-        for (const imgUrl of extracted) {
-          if (!seenImageUrls.has(imgUrl)) {
-            seenImageUrls.add(imgUrl);
-            imageLeads.push({ imageUrl: imgUrl, sourcePageUrl: finalPageUrl });
-          }
-        }
-      } catch {
-        // skip unresponsive pages without failing whole scan
-      }
-    })
-  );
-
-  // Step 3: Download top image leads in parallel
+  // Step 2: Download top image leads in parallel
   const fetchedLeads = await Promise.all(
     imageLeads
       .slice(0, 10)
@@ -873,20 +1045,20 @@ Instructions:
     if (!item || usedFinalUrls.has(item.imageUrl)) continue;
     usedFinalUrls.add(item.imageUrl);
     candidates.push(item);
-    if (candidates.length >= 9) break;
+    if (candidates.length >= 7) break;
   }
 
   if (candidates.length === 0) {
     return [];
   }
 
-  // Step 4: Gemini Vision review — keep clean AND light-watermark matches so admin can review & pick
+  // Step 3: Gemini Vision review — keep clean AND light-watermark matches so admin can review & pick
   const auditPrompt = `You are a fashion merchandiser auditing web candidate images for admin review.
-${input.coverImage ? 'Reference Product photo is shown first. ' : ''}Product title: "${productLabel || 'fashion item'}".
+${input.coverImage ? 'Reference Product photo is shown first. ' : ''}Product title: "${productLabel || 'fashion item'}"${input.cat ? ` (category: ${input.cat})` : ''}.
 Below are ${candidates.length} candidate web photo(s) labeled Candidate 0 through Candidate ${candidates.length - 1}.
 
 For EACH candidate (0 to ${candidates.length - 1}), inspect carefully and judge:
-1. matchesProduct: true if this photo shows this product or a closely matching style/variant in the same garment/shoe type (including different colors). Return false ONLY if it is an unrelated category, website screenshot/UI chrome, blank graphic, brand logo icon, or size chart.
+1. matchesProduct: true if this photo shows the same product OR a closely matching style/variant in the same garment/shoe type (including different colors, studio shots, hanger shots, or model shots). Return false ONLY if it is a completely unrelated category, website screenshot/UI chrome, blank graphic, brand logo icon, or size chart.
 2. watermarkSeverity:
    - "clean": No visible watermark or stamp anywhere.
    - "minor": Acceptable light corner brand/store watermark, small price badge, or faint mark that leaves the item clearly visible for admin review.
@@ -948,7 +1120,9 @@ For EACH candidate (0 to ${candidates.length - 1}), inspect carefully and judge:
     required: ['candidates'],
   };
 
-  const auditText = await generateStructuredJson(auditParts, auditSchema);
+  const auditText = await generateStructuredJson(auditParts, auditSchema, {
+    preferFast: true,
+  });
   const parsedAudit = JSON.parse(auditText) as {
     candidates?: Array<{
       candidateIndex?: number;

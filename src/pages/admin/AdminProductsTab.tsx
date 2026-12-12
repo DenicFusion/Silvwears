@@ -192,21 +192,28 @@ function buildEditDraft(
 }
 
 function dedupeProductColors(list: ProductColor[]): ProductColor[] {
-  const seen = new Set<string>();
-  const out: ProductColor[] = [];
+  const byKey = new Map<string, ProductColor>();
   for (const c of list) {
     const cleanName = c.name.trim().slice(0, 40);
     if (!cleanName) continue;
     const key = cleanName.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({
-      name: cleanName,
-      hex: normalizeHexColor(c.hex),
-      ...(c.imageUrl?.trim() ? { imageUrl: c.imageUrl.trim() } : {}),
-    });
+    const cleanImg = c.imageUrl?.trim() || '';
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, {
+        name: cleanName,
+        hex: normalizeHexColor(c.hex),
+        ...(cleanImg ? { imageUrl: cleanImg } : {}),
+      });
+    } else if (!existing.imageUrl && cleanImg) {
+      byKey.set(key, {
+        ...existing,
+        imageUrl: cleanImg,
+      });
+    }
+    if (byKey.size >= 20) break;
   }
-  return out;
+  return Array.from(byKey.values());
 }
 
 export function AdminProductsTab({
@@ -708,22 +715,38 @@ export function AdminProductsTab({
         );
         return;
       }
-      setDraft((prev) => {
-        if (!prev) return prev;
-        const merged = [...(prev.aiDetectedColors || [])];
-        const seen = new Set(merged.map((m) => m.name.trim().toLowerCase()));
-        for (const c of colors) {
-          const k = c.name.trim().toLowerCase();
-          if (!seen.has(k)) {
-            seen.add(k);
-            merged.push(c);
-          }
+      const currentAi = draft.aiDetectedColors || [];
+      const seenNames = new Set(currentAi.map((m) => m.name.trim().toLowerCase()));
+      const seenUrls = new Set(currentAi.map((m) => m.imageUrl?.trim()).filter(Boolean));
+      const additions = colors.filter((c) => {
+        const k = c.name.trim().toLowerCase();
+        const url = c.imageUrl?.trim() || '';
+        if (!seenNames.has(k)) {
+          seenNames.add(k);
+          if (url) seenUrls.add(url);
+          return true;
         }
-        return { ...prev, aiDetectedColors: merged };
+        if (url && !seenUrls.has(url)) {
+          seenUrls.add(url);
+          return true;
+        }
+        return false;
       });
+      if (additions.length > 0) {
+        setDraft((prev) =>
+          prev
+            ? {
+                ...prev,
+                aiDetectedColors: [...(prev.aiDetectedColors || []), ...additions],
+              }
+            : prev
+        );
+      }
       notify(
-        `Found ${colors.length} web colorway photo(s) for review.`,
-        'ok'
+        additions.length > 0
+          ? `Found ${additions.length} web colorway photo(s) for review.`
+          : 'Matching web colorway photos are already in the review list.',
+        additions.length > 0 ? 'ok' : 'info'
       );
     } catch (err) {
       notify(

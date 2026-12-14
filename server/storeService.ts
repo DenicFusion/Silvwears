@@ -11,6 +11,7 @@ import {
 import { isPromotionActiveNow } from '../src/shared/promotions.js';
 import { normalizeSeasonalSettings } from '../src/shared/seasonal.js';
 import {
+  formatMoney,
   getImageUrl,
   sanitizeCategoryName,
   type ActivityLog,
@@ -31,6 +32,11 @@ import {
   maskSecretKey,
 } from './crypto.js';
 import { adminDb } from './firebaseAdmin.js';
+import {
+  doesKorapayPaymentMatchOrder,
+  verifyKorapayCharge,
+  type KorapayVerifyResult,
+} from './korapay.js';
 
 const THIRTY_MINUTES_MS = 30 * 60 * 1000;
 
@@ -433,6 +439,103 @@ export async function listItemRequests(
   return snap.docs.map((d) => ({ ...(d.data() as ItemRequest), id: d.id }));
 }
 
+export async function markOrderVerifiedPaid(
+  orderRef: FirebaseFirestore.DocumentReference,
+  verified: KorapayVerifyResult,
+  source: 'webhook' | 'redirect_verify' | 'expiry_guard' | 'admin_verify'
+): Promise<{ ok: boolean; order?: Order; mismatchReason?: string; newlyPaid?: boolean }> {
+  const result = await adminDb.runTransaction(async (tx) => {
+    const snap = await tx.get(orderRef);
+    if (!snap.exists) {
+      return { ok: false, mismatchReason: 'Order not found.' };
+    }
+    const order = { ...(snap.data() as Order), id: snap.id };
+
+    if (order.paymentVerified && order.status !== 'Cancelled') {
+      return { ok: true, order, newlyPaid: false };
+    }
+
+    if (
+      order.status === 'Cancelled' &&
+      (order.paymentVerified || (Array.isArray(order.refunds) && order.refunds.length > 0))
+    ) {
+      return { ok: false, mismatchReason: 'Order was already cancelled or refunded.' };
+    }
+
+    const match = doesKorapayPaymentMatchOrder(order, verified);
+    if (!match.ok) {
+      return { ok: false, mismatchReason: match.mismatchReason };
+    }
+
+    const now = Date.now();
+    let stockReleased = order.stockReleased;
+
+    // If the 30-minute cleanup timer auto-cancelled this order before Korapay confirmation
+    // succeeded, re-reserve its items inside this same transaction (reads before writes).
+    if (order.status === 'Cancelled' && order.stockReleased && order.items.length > 0) {
+      const qtyMap = new Map<string, number>();
+      for (const item of order.items) {
+        qtyMap.set(item.productId, (qtyMap.get(item.productId) || 0) + item.qty);
+      }
+      const pids = Array.from(qtyMap.keys());
+      const pRefs = pids.map((pid) => adminDb.collection('products').doc(pid));
+      const pSnaps = await Promise.all(pRefs.map((r) => tx.get(r)));
+      pSnaps.forEach((ps, idx) => {
+        if (!ps.exists) return;
+        const pData = ps.data() as Product;
+        if (typeof pData.stockQty === 'number') {
+          const nextStock = Math.max(0, pData.stockQty - (qtyMap.get(pids[idx]) || 0));
+          tx.update(ps.ref, {
+            stockQty: nextStock,
+            outOfStock: nextStock <= 0 ? true : pData.outOfStock,
+            updatedAt: now,
+          });
+        }
+      });
+      stockReleased = false;
+    }
+
+    const cleanedNote = (order.note || '')
+      .replace(/\s*·\s*Auto-cancelled \(payment expired\)/g, '')
+      .replace(/^Auto-cancelled after 30-minute unpaid checkout window$/g, '')
+      .trim();
+
+    const nextStatus: Order['status'] =
+      order.status === 'New' || order.status === 'Cancelled' ? 'Paid' : order.status;
+
+    const updated: Partial<Order> = {
+      status: nextStatus,
+      paymentVerified: true,
+      paymentMethod: verified.paymentMethod
+        ? `Korapay (${verified.paymentMethod})`
+        : 'Korapay',
+      korapayReference: verified.reference,
+      korapayChannel: verified.paymentMethod || 'korapay',
+      stockReleased,
+      note: cleanedNote,
+      expiresAt: null,
+      updatedAt: now,
+    };
+
+    tx.update(orderRef, updated);
+    return {
+      ok: true,
+      order: { ...order, ...updated } as Order,
+      newlyPaid: true,
+    };
+  });
+
+  if (result.ok && result.newlyPaid && result.order) {
+    await recordActivity(
+      'korapay',
+      `payment.verified.${source}`,
+      `${result.order.orderNo} verified PAID via Korapay (${formatMoney(result.order.totalCents, result.order.currency)}, ref: ${verified.reference})`
+    );
+  }
+
+  return result;
+}
+
 export async function releaseExpiredOrders(): Promise<number> {
   const now = Date.now();
   const snap = await adminDb
@@ -441,18 +544,54 @@ export async function releaseExpiredOrders(): Promise<number> {
     .limit(50)
     .get();
 
+  const expiredDocs = snap.docs.filter((docSnap) => {
+    const order = docSnap.data() as Order;
+    return Boolean(
+      order.expiresAt &&
+        order.expiresAt <= now &&
+        order.stockReserved &&
+        !order.stockReleased &&
+        !order.paymentVerified
+    );
+  });
+
+  if (expiredDocs.length === 0) return 0;
+
+  const hasKorapayCandidate = expiredDocs.some((docSnap) => {
+    const order = docSnap.data() as Order;
+    return Boolean(order.korapayReference || order.paymentMethod?.startsWith('Korapay'));
+  });
+  const korapaySecret = hasKorapayCandidate
+    ? await getDecryptedKorapaySecret().catch(() => null)
+    : null;
+
   let releasedCount = 0;
 
-  for (const docSnap of snap.docs) {
+  for (const docSnap of expiredDocs) {
     const order = docSnap.data() as Order;
-    if (
-      !order.expiresAt ||
-      order.expiresAt > now ||
-      !order.stockReserved ||
-      order.stockReleased ||
-      order.paymentVerified
-    ) {
-      continue;
+    const isKorapay = Boolean(
+      order.korapayReference || order.paymentMethod?.startsWith('Korapay')
+    );
+
+    // Double-check Korapay before expiring an unpaid-flagged order so confirmed payments
+    // are never auto-cancelled even if the webhook was missed or delayed.
+    if (korapaySecret && isKorapay) {
+      const refToVerify = order.korapayReference || order.reference;
+      if (refToVerify) {
+        const verified = await verifyKorapayCharge(korapaySecret, refToVerify).catch(
+          () => null
+        );
+        if (verified?.ok && verified.status === 'success') {
+          const outcome = await markOrderVerifiedPaid(
+            docSnap.ref,
+            verified,
+            'expiry_guard'
+          ).catch(() => null);
+          if (outcome?.ok) {
+            continue;
+          }
+        }
+      }
     }
 
     const released = await adminDb.runTransaction(async (tx) => {

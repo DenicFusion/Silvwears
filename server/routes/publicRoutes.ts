@@ -36,6 +36,7 @@ import {
   getSiteUrl,
   listActivePromotions,
   listProducts,
+  markOrderVerifiedPaid,
   recordActivity,
   releaseExpiredOrders,
   syncCatalogCategoriesAndSizes,
@@ -596,64 +597,22 @@ publicRouter.post('/orders', orderRateLimit, async (req: Request, res: Response)
   }
 });
 
-async function markOrderVerifiedPaid(
-  orderRef: FirebaseFirestore.DocumentReference,
-  verified: {
-    reference: string;
-    amountMajor: number;
-    currency: string;
-    paymentMethod?: string;
-  },
-  source: 'webhook' | 'redirect_verify'
-): Promise<{ ok: boolean; order?: Order; mismatchReason?: string }> {
-  const result = await adminDb.runTransaction(async (tx) => {
-    const snap = await tx.get(orderRef);
-    if (!snap.exists) {
-      return { ok: false, mismatchReason: 'Order not found.' };
-    }
-    const order = { ...(snap.data() as Order), id: snap.id };
+async function findOrderDocByReference(
+  reference: string
+): Promise<FirebaseFirestore.QueryDocumentSnapshot | null> {
+  const byRef = await adminDb
+    .collection('orders')
+    .where('reference', '==', reference)
+    .limit(1)
+    .get();
+  if (!byRef.empty) return byRef.docs[0];
 
-    if (order.paymentVerified && order.status !== 'Cancelled') {
-      return { ok: true, order };
-    }
-
-    const paidCents = Math.round(verified.amountMajor * 100);
-    if (verified.reference !== order.reference) {
-      return { ok: false, mismatchReason: 'Payment reference mismatch.' };
-    }
-    if (paidCents !== order.totalCents) {
-      return { ok: false, mismatchReason: 'Payment amount mismatch.' };
-    }
-    if (verified.currency.toUpperCase() !== order.currency.toUpperCase()) {
-      return { ok: false, mismatchReason: 'Payment currency mismatch.' };
-    }
-
-    const now = Date.now();
-    const updated: Partial<Order> = {
-      status: order.status === 'New' ? 'Paid' : order.status,
-      paymentVerified: true,
-      paymentMethod: verified.paymentMethod
-        ? `Korapay (${verified.paymentMethod})`
-        : 'Korapay',
-      korapayReference: verified.reference,
-      korapayChannel: verified.paymentMethod || 'korapay',
-      expiresAt: null,
-      updatedAt: now,
-    };
-
-    tx.update(orderRef, updated);
-    return { ok: true, order: { ...order, ...updated } as Order, newlyPaid: true };
-  });
-
-  if (result.ok && result.newlyPaid && result.order) {
-    await recordActivity(
-      'korapay',
-      `payment.verified.${source}`,
-      `${result.order.orderNo} verified PAID via Korapay (${formatMoney(result.order.totalCents, result.order.currency)}, ref: ${verified.reference})`
-    );
-  }
-
-  return result;
+  const byKoraRef = await adminDb
+    .collection('orders')
+    .where('korapayReference', '==', reference)
+    .limit(1)
+    .get();
+  return byKoraRef.empty ? null : byKoraRef.docs[0];
 }
 
 async function cancelOrderFromFailedPayment(
@@ -787,18 +746,12 @@ publicRouter.post('/webhooks/korapay', async (req: Request, res: Response) => {
       return;
     }
 
-    const orderQuery = await adminDb
-      .collection('orders')
-      .where('reference', '==', reference)
-      .limit(1)
-      .get();
+    const orderDoc = await findOrderDocByReference(reference);
 
-    if (orderQuery.empty) {
+    if (!orderDoc) {
       res.status(200).json({ received: true, ignored: 'order_not_found' });
       return;
     }
-
-    const orderDoc = orderQuery.docs[0];
 
     if (eventType === 'charge.success') {
       const verified = await verifyKorapayCharge(secretKey, reference);
@@ -857,24 +810,29 @@ publicRouter.get('/checkout/verify', verifyRateLimit, async (req: Request, res: 
   }
 
   try {
-    const orderQuery = await adminDb
-      .collection('orders')
-      .where('reference', '==', reference)
-      .limit(1)
-      .get();
+    const orderDoc = await findOrderDocByReference(reference);
 
-    if (orderQuery.empty) {
+    if (!orderDoc) {
       res.status(404).json({ error: 'Order not found for this reference.' });
       return;
     }
 
-    const orderDoc = orderQuery.docs[0];
     let order = { ...(orderDoc.data() as Order), id: orderDoc.id };
 
-    if (!order.paymentVerified && order.status !== 'Cancelled') {
+    const isKorapayOrder = Boolean(
+      order.korapayReference || order.paymentMethod?.startsWith('Korapay')
+    );
+    const hasRefunds = Array.isArray(order.refunds) && order.refunds.length > 0;
+
+    if (
+      !order.paymentVerified &&
+      !hasRefunds &&
+      (order.status !== 'Cancelled' || isKorapayOrder)
+    ) {
       const secretKey = await getDecryptedKorapaySecret();
       if (secretKey) {
-        const verified = await verifyKorapayCharge(secretKey, reference);
+        const refToVerify = order.korapayReference || order.reference || reference;
+        const verified = await verifyKorapayCharge(secretKey, refToVerify);
         if (verified.ok && verified.status === 'success') {
           const outcome = await markOrderVerifiedPaid(
             orderDoc.ref,
@@ -883,10 +841,17 @@ publicRouter.get('/checkout/verify', verifyRateLimit, async (req: Request, res: 
           );
           if (outcome.ok && outcome.order) {
             order = outcome.order;
+          } else if (!outcome.ok && outcome.mismatchReason) {
+            await recordActivity(
+              'security',
+              'redirect.amount_mismatch',
+              `Korapay redirect verification mismatch for ${reference}: ${outcome.mismatchReason}`
+            );
           }
         } else if (
           verified.ok &&
-          (verified.status === 'failed' || verified.status === 'expired')
+          (verified.status === 'failed' || verified.status === 'expired') &&
+          order.status !== 'Cancelled'
         ) {
           await cancelOrderFromFailedPayment(
             orderDoc.ref,

@@ -43,7 +43,7 @@ import {
   synthesizeProductFromImage,
   type GeminiImagePart,
 } from '../gemini.js';
-import { testKorapayConnection } from '../korapay.js';
+import { testKorapayConnection, verifyKorapayCharge } from '../korapay.js';
 import {
   createRateLimiter,
   handleServerError,
@@ -63,6 +63,7 @@ import {
   listOrders,
   listProducts,
   listPromotions,
+  markOrderVerifiedPaid,
   normalizeCategoryList,
   recordActivity,
   releaseExpiredOrders,
@@ -1235,6 +1236,78 @@ adminRouter.post('/orders/release-expired', async (req: AdminRequest, res: Respo
     res.json({ ok: true, released });
   } catch (err) {
     handleServerError(res, err, 'Could not run reservation cleanup.');
+  }
+});
+
+adminRouter.post('/orders/:id/verify-korapay', async (req: AdminRequest, res: Response) => {
+  const orderId = String(req.params.id || '').trim();
+  if (!/^[a-zA-Z0-9_\-]{1,64}$/.test(orderId)) {
+    res.status(400).json({ error: 'Invalid order ID.' });
+    return;
+  }
+
+  try {
+    const orderRef = adminDb.collection('orders').doc(orderId);
+    const snap = await orderRef.get();
+    if (!snap.exists) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+
+    const order = { ...(snap.data() as Order), id: snap.id };
+    const refToVerify = order.korapayReference || order.reference;
+    if (!refToVerify) {
+      res.status(400).json({ error: 'This order does not have a Korapay reference.' });
+      return;
+    }
+
+    const secretKey = await getDecryptedKorapaySecret();
+    if (!secretKey) {
+      res.status(400).json({ error: 'Korapay secret key is not configured.' });
+      return;
+    }
+
+    const verified = await verifyKorapayCharge(secretKey, refToVerify);
+    if (!verified.ok) {
+      res.json({
+        ok: false,
+        verified: false,
+        status: verified.status,
+        order,
+        message: verified.rawMessage || 'Korapay could not verify this reference yet.',
+      });
+      return;
+    }
+
+    if (verified.status === 'success') {
+      const outcome = await markOrderVerifiedPaid(orderRef, verified, 'admin_verify');
+      if (!outcome.ok || !outcome.order) {
+        res.status(409).json({
+          error:
+            outcome.mismatchReason ||
+            'Korapay amount or currency did not match this order.',
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        verified: true,
+        status: outcome.order.status,
+        order: outcome.order,
+        message: `${outcome.order.orderNo} confirmed PAID with Korapay.`,
+      });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      verified: false,
+      status: verified.status,
+      order,
+      message: `Korapay reports transaction status: ${verified.status}.`,
+    });
+  } catch (err) {
+    handleServerError(res, err, 'Could not verify Korapay transaction.');
   }
 });
 

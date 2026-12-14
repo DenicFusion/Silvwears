@@ -407,6 +407,18 @@ export async function adminReleaseExpiredOrders(): Promise<{
   return adminFetch('/api/admin/orders/release-expired', { method: 'POST' });
 }
 
+export async function adminVerifyOrderKorapay(id: string): Promise<{
+  ok: boolean;
+  verified: boolean;
+  status: string;
+  order: Order;
+  message: string;
+}> {
+  return adminFetch(`/api/admin/orders/${encodeURIComponent(id)}/verify-korapay`, {
+    method: 'POST',
+  });
+}
+
 export async function adminCreateExpense(body: {
   cat: Expense['cat'];
   amountCents: number;

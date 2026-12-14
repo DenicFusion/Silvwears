@@ -22,9 +22,50 @@ export interface KorapayVerifyResult {
   status: string;
   reference: string;
   amountMajor: number;
+  amountPaidMajor: number;
+  feeMajor: number;
   currency: string;
   paymentMethod?: string;
   rawMessage?: string;
+}
+
+export function doesKorapayPaymentMatchOrder(
+  order: { totalCents: number; currency: string; reference: string; korapayReference?: string },
+  verified: KorapayVerifyResult
+): { ok: true } | { ok: false; mismatchReason: string } {
+  const expectedRefs = [order.reference, order.korapayReference].filter(Boolean);
+  if (!expectedRefs.includes(verified.reference)) {
+    return { ok: false, mismatchReason: 'Payment reference mismatch.' };
+  }
+  if (verified.currency.toUpperCase() !== order.currency.toUpperCase()) {
+    return { ok: false, mismatchReason: 'Payment currency mismatch.' };
+  }
+
+  const principalCents = Math.round(verified.amountMajor * 100);
+  const customerPaidCents = Math.round(
+    (verified.amountPaidMajor || verified.amountMajor) * 100
+  );
+  const feeCents = Math.round((verified.feeMajor || 0) * 100);
+
+  // Never confirm if customer paid less than the order total (1 kobo/cent rounding tolerance)
+  if (customerPaidCents < order.totalCents - 1) {
+    return { ok: false, mismatchReason: 'Payment amount mismatch.' };
+  }
+
+  // With merchant_bears_cost: false, Korapay returns:
+  // - data.amount: requested order principal (e.g. 255)
+  // - data.fee: Korapay processing fee (e.g. 4.12)
+  // - data.amount_paid: total customer paid including fee (e.g. 259.12)
+  const principalMatches = Math.abs(principalCents - order.totalCents) <= 1;
+  const paidMatchesExactly = Math.abs(customerPaidCents - order.totalCents) <= 1;
+  const netOfFeeMatches =
+    feeCents > 0 && Math.abs(customerPaidCents - feeCents - order.totalCents) <= 1;
+
+  if (!principalMatches && !paidMatchesExactly && !netOfFeeMatches) {
+    return { ok: false, mismatchReason: 'Payment amount mismatch.' };
+  }
+
+  return { ok: true };
 }
 
 export async function initializeKorapayCharge(
@@ -98,6 +139,7 @@ export async function verifyKorapayCharge(
       status?: string;
       amount?: number | string;
       amount_paid?: number | string;
+      fee?: number | string;
       currency?: string;
       payment_method?: string;
     };
@@ -109,18 +151,24 @@ export async function verifyKorapayCharge(
       status: 'unknown',
       reference,
       amountMajor: 0,
+      amountPaidMajor: 0,
+      feeMajor: 0,
       currency: '',
       rawMessage: json?.message || `Korapay verification returned HTTP ${res.status}`,
     };
   }
 
   const d = json.data;
-  const amountVal = Number(d.amount_paid ?? d.amount ?? 0);
+  const principalVal = Number(d.amount ?? d.amount_paid ?? 0);
+  const paidVal = Number(d.amount_paid ?? d.amount ?? 0);
+  const feeVal = Number(d.fee ?? 0);
   return {
     ok: true,
     status: String(d.status || '').toLowerCase(),
     reference: String(d.reference || reference),
-    amountMajor: Number.isFinite(amountVal) ? amountVal : 0,
+    amountMajor: Number.isFinite(principalVal) ? principalVal : 0,
+    amountPaidMajor: Number.isFinite(paidVal) ? paidVal : 0,
+    feeMajor: Number.isFinite(feeVal) ? feeVal : 0,
     currency: String(d.currency || '').toUpperCase(),
     paymentMethod: d.payment_method ? String(d.payment_method) : undefined,
     rawMessage: json.message,

@@ -25,6 +25,7 @@ export function CheckoutSuccessPage() {
   const {
     settings,
     promotions,
+    refreshStorefront,
     cartCount,
     setDrawerOpen,
     wishlistCount,
@@ -37,34 +38,67 @@ export function CheckoutSuccessPage() {
   const [params] = useSearchParams();
   const reference = params.get('reference') || params.get('trxref') || '';
   const [loading, setLoading] = useState(true);
+  const [checking, setChecking] = useState(false);
   const [data, setData] = useState<CheckoutVerifyResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const runVerify = useCallback(async () => {
-    if (!reference) {
-      setError('No payment reference was provided in the URL.');
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    setError(null);
-    try {
-      const result = await verifyCheckoutReference(reference);
-      setData(result);
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Could not verify your payment right now.'
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [reference]);
+  const runVerify = useCallback(
+    async (silent = false) => {
+      if (!reference) {
+        setError('No payment reference was provided in the URL.');
+        setLoading(false);
+        return;
+      }
+      if (!silent) {
+        setLoading(true);
+        setError(null);
+      } else {
+        setChecking(true);
+      }
+      try {
+        const result = await verifyCheckoutReference(reference);
+        setData(result);
+        setError(null);
+        if (result.verified) {
+          refreshStorefront().catch(() => {});
+        }
+      } catch (err) {
+        if (!silent) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : 'Could not verify your payment right now.'
+          );
+        }
+      } finally {
+        if (!silent) {
+          setLoading(false);
+        }
+        setChecking(false);
+      }
+    },
+    [reference, refreshStorefront]
+  );
 
   useEffect(() => {
-    runVerify();
+    runVerify(false);
   }, [runVerify]);
+
+  useEffect(() => {
+    if (!reference || loading || !data || data.verified || data.status === 'Cancelled') {
+      return;
+    }
+    let attempts = 0;
+    const timer = window.setInterval(() => {
+      attempts += 1;
+      if (attempts > 8) {
+        window.clearInterval(timer);
+        return;
+      }
+      runVerify(true);
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [reference, loading, data, runVerify]);
 
   const formattedAddress = data?.order.deliveryAddress
     ? `${data.order.deliveryAddress.street}, ${data.order.deliveryAddress.city}, ${data.order.deliveryAddress.lga} LGA, ${data.order.deliveryAddress.state}${data.order.deliveryAddress.landmark ? ` (${data.order.deliveryAddress.landmark})` : ''}`
@@ -121,7 +155,7 @@ export function CheckoutSuccessPage() {
                 {reference && (
                   <button
                     type="button"
-                    onClick={runVerify}
+                    onClick={() => runVerify(false)}
                     className="sw-btn-primary inline-flex items-center gap-2"
                   >
                     <RefreshCw size={16} />
@@ -262,11 +296,12 @@ export function CheckoutSuccessPage() {
               <div className="flex flex-wrap justify-center gap-3">
                 <button
                   type="button"
-                  onClick={runVerify}
+                  disabled={checking}
+                  onClick={() => runVerify(false)}
                   className="sw-btn-primary inline-flex items-center gap-2"
                 >
-                  <RefreshCw size={16} />
-                  <span>Re-check payment status</span>
+                  <RefreshCw size={16} className={checking ? 'animate-spin' : ''} />
+                  <span>{checking ? 'Checking Korapay…' : 'Re-check payment status'}</span>
                 </button>
                 <Link to="/" className="sw-btn-outline no-underline">
                   Back to shop

@@ -1,9 +1,10 @@
-import { CheckCircle2, Plus, RotateCcw } from 'lucide-react';
+import { CheckCircle2, Plus, RefreshCw, RotateCcw } from 'lucide-react';
 import { useState } from 'react';
 import {
   adminCreateManualOrder,
   adminRecordRefund,
   adminUpdateOrderStatus,
+  adminVerifyOrderKorapay,
 } from '../../lib/api';
 import {
   getProductSizes,
@@ -96,6 +97,7 @@ export function AdminOrdersTab({
   const [refundOrderId, setRefundOrderId] = useState<string | null>(null);
   const [refundAmountMajor, setRefundAmountMajor] = useState('');
   const [refundReason, setRefundReason] = useState('');
+  const [verifyingOrderId, setVerifyingOrderId] = useState<string | null>(null);
 
   const selectedProduct = products.find(
     (p) => p.id === (selectedProdId || products[0]?.id)
@@ -210,6 +212,21 @@ export function AdminOrdersTab({
       await onRefresh();
     } catch (err) {
       onMessage(err instanceof Error ? err.message : 'Could not record refund.');
+    }
+  };
+
+  const handleVerifyKorapay = async (order: Order) => {
+    setVerifyingOrderId(order.id);
+    try {
+      const result = await adminVerifyOrderKorapay(order.id);
+      onMessage(result.message);
+      await onRefresh();
+    } catch (err) {
+      onMessage(
+        err instanceof Error ? err.message : 'Could not verify with Korapay.'
+      );
+    } finally {
+      setVerifyingOrderId(null);
     }
   };
 
@@ -556,7 +573,7 @@ export function AdminOrdersTab({
                   </span>
                 )}
 
-                {refundedCents < o.totalCents && o.status !== 'Cancelled' && (
+                {refundedCents < o.totalCents && o.status !== 'Cancelled' ? (
                   <button
                     type="button"
                     onClick={() =>
@@ -567,7 +584,26 @@ export function AdminOrdersTab({
                     <RotateCcw size={12} />
                     <span>Record refund</span>
                   </button>
-                )}
+                ) : null}
+
+                {!o.paymentVerified &&
+                  (Boolean(o.korapayReference) ||
+                    o.paymentMethod?.startsWith('Korapay')) && (
+                    <button
+                      type="button"
+                      disabled={verifyingOrderId === o.id}
+                      onClick={() => handleVerifyKorapay(o)}
+                      className="sw-admx"
+                    >
+                      <RefreshCw
+                        size={12}
+                        className={verifyingOrderId === o.id ? 'animate-spin' : ''}
+                      />
+                      <span>
+                        {verifyingOrderId === o.id ? 'Checking…' : 'Verify Korapay'}
+                      </span>
+                    </button>
+                  )}
               </div>
 
               {refundOrderId === o.id && (

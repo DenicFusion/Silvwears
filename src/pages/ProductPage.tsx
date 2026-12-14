@@ -1,5 +1,5 @@
 import { ArrowLeft, Check, ChevronLeft, ChevronRight, Heart, Share2, ShoppingBag } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ProductCard } from '../components/ProductCard';
 import { PromoTopBar } from '../components/PromoTopBar';
@@ -12,6 +12,15 @@ import { getProductSalePricing } from '../shared/promotions';
 import { formatMoney, makeCartKey, normalizeHexColor } from '../shared/types';
 
 const DEFAULT_TITLE = 'Silv Wears — Clothing & accessories for the whole family';
+
+function isLightHexColor(hex: string): boolean {
+  const clean = normalizeHexColor(hex).slice(1);
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return lum > 0.68;
+}
 
 export function ProductPage() {
   const { id } = useParams<{ id: string }>();
@@ -53,13 +62,32 @@ export function ProductPage() {
   const [sizeError, setSizeError] = useState<string | null>(null);
   const [colorError, setColorError] = useState<string | null>(null);
   const [copiedShare, setCopiedShare] = useState(false);
+  const selectPromptedRef = useRef<string>('');
 
   const colors = useMemo(
     () => (product && Array.isArray(product.colors) ? product.colors : []),
     [product]
   );
   const hasColors = colors.length > 0;
-  const images = useMemo(() => product?.images || [], [product]);
+  const images = useMemo(() => {
+    const base = Array.isArray(product?.images) ? product.images : [];
+    const merged: string[] = [];
+    const seen = new Set<string>();
+    for (const src of base) {
+      if (src && !seen.has(src)) {
+        seen.add(src);
+        merged.push(src);
+      }
+    }
+    for (const c of colors) {
+      const cImg = c.imageUrl?.trim();
+      if (cImg && !seen.has(cImg)) {
+        seen.add(cImg);
+        merged.push(cImg);
+      }
+    }
+    return merged;
+  }, [product, colors]);
 
   useEffect(() => {
     setPhotoIdx(0);
@@ -67,30 +95,49 @@ export function ProductPage() {
     setSelectedColor('');
     setSizeError(null);
     setColorError(null);
+    selectPromptedRef.current = '';
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, [id]);
 
-  // Sync optional ?color= param or auto-select when there is only 1 color
+  // Sync optional ?color= param, single-color auto-select, and ?select=1 prompt once per entry
   useEffect(() => {
-    if (!product || colors.length === 0) return;
+    if (!product) return;
     const paramColor = searchParams.get('color')?.trim();
-    if (paramColor) {
-      const matched = colors.find(
-        (c) => c.name.toLowerCase() === paramColor.toLowerCase()
-      );
-      if (matched) {
-        setSelectedColor(matched.name);
-        if (matched.imageUrl) {
-          const idx = images.indexOf(matched.imageUrl);
-          if (idx >= 0) setPhotoIdx(idx);
+    const wantsOptionPrompt = searchParams.get('select') === '1';
+    let resolvedMatchedColor = '';
+
+    if (colors.length > 0) {
+      if (paramColor) {
+        const matched = colors.find(
+          (c) => c.name.toLowerCase() === paramColor.toLowerCase()
+        );
+        if (matched) {
+          resolvedMatchedColor = matched.name;
+          setSelectedColor(matched.name);
+          if (matched.imageUrl) {
+            const idx = images.indexOf(matched.imageUrl);
+            if (idx >= 0) setPhotoIdx(idx);
+          }
         }
-        return;
+      } else if (colors.length === 1 && !selectedColor) {
+        resolvedMatchedColor = colors[0].name;
+        setSelectedColor(colors[0].name);
       }
     }
-    if (colors.length === 1 && !selectedColor) {
-      setSelectedColor(colors[0].name);
+
+    const promptKey = `${product.id}:${searchParams.toString()}`;
+    if (wantsOptionPrompt && !product.outOfStock && selectPromptedRef.current !== promptKey) {
+      selectPromptedRef.current = promptKey;
+      const productSizes = getProductSizes(product);
+      const hasResolvedColor = Boolean(resolvedMatchedColor || selectedColor);
+      if (colors.length > 1 && !hasResolvedColor) {
+        setColorError('Please select a color to add to cart.');
+      }
+      if (productSizes.length > 0 && !selectedSize) {
+        setSizeError('Please select a size to add to cart.');
+      }
     }
-  }, [product, colors, images, searchParams, selectedColor]);
+  }, [product, colors, images, searchParams, selectedColor, selectedSize]);
 
   useEffect(() => {
     if (product) {
@@ -459,42 +506,34 @@ export function ProductPage() {
                   ) : null}
                 </div>
 
-                {product.description && (
-                  <p className="mt-4 whitespace-pre-line text-[15px] leading-relaxed text-[var(--muted)]">
-                    {product.description}
-                  </p>
-                )}
-
                 {hasColors && (
                   <div className="mt-6">
                     <div className="mb-2.5 flex items-center justify-between">
-                      <span className="text-sm font-bold">
-                        Color
-                        {selectedColor ? (
-                          <span className="ml-1.5 font-normal text-[var(--muted)]">
-                            — {selectedColor}
-                          </span>
-                        ) : null}
-                      </span>
+                      <span className="text-sm font-bold">Color</span>
                     </div>
 
                     <div
-                      className="flex flex-wrap gap-2"
+                      className="flex flex-wrap items-center gap-3"
                       role="group"
                       aria-label="Choose a color"
                     >
                       {colors.map((c) => {
+                        const isSelected = selectedColor === c.name;
                         const qtyInColor = getLineQty(
                           product.id,
                           resolvedSizeParam,
                           c.name
                         );
+                        const normalizedHex = normalizeHexColor(c.hex);
+                        const lightSwatch = isLightHexColor(normalizedHex);
                         return (
                           <button
                             key={c.name}
                             type="button"
                             disabled={product.outOfStock}
-                            aria-pressed={selectedColor === c.name}
+                            title={c.name}
+                            aria-label={c.name}
+                            aria-pressed={isSelected}
                             onClick={() => {
                               setSelectedColor(c.name);
                               setColorError(null);
@@ -505,23 +544,22 @@ export function ProductPage() {
                                 }
                               }
                             }}
-                            className="sw-chip inline-flex items-center gap-2 disabled:cursor-not-allowed disabled:opacity-45"
+                            className={`relative flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border p-0 transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                              isSelected
+                                ? 'scale-105 border-black/30 ring-2 ring-[var(--ink)] ring-offset-2 ring-offset-[var(--surface)]'
+                                : 'border-black/25 hover:scale-105'
+                            }`}
+                            style={{ backgroundColor: normalizedHex }}
                           >
-                            <span
-                              className="h-4 w-4 shrink-0 rounded-full border border-black/25"
-                              style={{ backgroundColor: normalizeHexColor(c.hex) }}
-                            />
-                            {c.imageUrl && (
-                              <img
-                                src={c.imageUrl}
-                                alt=""
-                                referrerPolicy="no-referrer"
-                                className="h-5 w-5 shrink-0 rounded object-cover"
+                            {isSelected && (
+                              <Check
+                                size={16}
+                                strokeWidth={2.75}
+                                className={lightSwatch ? 'text-[#12151F]' : 'text-white'}
                               />
                             )}
-                            <span>{c.name}</span>
                             {qtyInColor > 0 && (
-                              <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--accent)] px-1 text-[11px] font-bold text-[var(--aink)]">
+                              <span className="absolute -top-1 -right-1 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--accent)] px-1 text-[10px] font-bold text-[var(--aink)] shadow-sm">
                                 {qtyInColor}
                               </span>
                             )}

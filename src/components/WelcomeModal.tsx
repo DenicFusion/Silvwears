@@ -1,11 +1,16 @@
 import { X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { useStore } from '../lib/StoreContext';
 
 export function WelcomeModal() {
   const { settings, loading } = useStore();
+  const { pathname } = useLocation();
   const [open, setOpen] = useState(false);
   const triggeredRef = useRef(false);
+
+  const suppressBanner =
+    pathname.startsWith('/checkout') || pathname.startsWith('/request');
 
   const modal = settings.welcomeModal;
   const hasContent = Boolean(
@@ -13,14 +18,19 @@ export function WelcomeModal() {
       (modal.title?.trim() || modal.message?.trim() || modal.image?.trim())
   );
 
-  // Trigger once on every fresh page visit once storefront settings have loaded
+  // Trigger once on fresh storefront visits, never over payment checkout/request pages
   useEffect(() => {
+    if (suppressBanner) {
+      triggeredRef.current = true;
+      setOpen(false);
+      return;
+    }
     if (loading || triggeredRef.current) return;
     triggeredRef.current = true;
     if (modal?.enabled && hasContent) {
       setOpen(true);
     }
-  }, [loading, modal?.enabled, hasContent]);
+  }, [loading, modal?.enabled, hasContent, suppressBanner]);
 
   // Lock body scroll and listen for Escape while open
   useEffect(() => {
@@ -40,7 +50,7 @@ export function WelcomeModal() {
     };
   }, [open]);
 
-  if (!open || !modal) return null;
+  if (!open || !modal || suppressBanner) return null;
 
   const hasImage = Boolean(modal.image?.trim());
   const title = modal.title?.trim() || `Welcome to ${settings.storeName}`;

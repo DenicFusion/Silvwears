@@ -1,5 +1,8 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import { normalizeNigerianSizes } from '../src/shared/defaults.js';
+import {
+  normalizeNigerianSizes,
+  SIZE_TYPE_DEFAULTS,
+} from '../src/shared/defaults.js';
 import { normalizeHexColor, sanitizeCategoryName } from '../src/shared/types.js';
 
 export interface GeminiImagePart {
@@ -309,7 +312,7 @@ Rules:
 - description: a crisp promotional blurb of 10 to 20 words, in this tone: ${input.tone || 'warm and confident'}. Plain text, no emojis, no hype claims you cannot see in the photos.
 - base_price: your estimate of the raw cost / market value as a number in ${input.currency || 'NGN'}. It is only a starting point for the owner to review.
 - size_type: "clothing", "shoes" or "none".
-- sizes: ALWAYS use standard Nigerian retail sizes — NEVER use "US" or "UK" labels (do not write "US 7" or "UK 8"). For "shoes", use Nigerian/EU numbers like ["38", "39", "40", "41", "42", "43", "44", "45", "46"] (choose the realistic range for that footwear). For "clothing", use ["S", "M", "L", "XL", "XXL"] or standard waist numbers like ["30", "32", "34", "36", "38"]. For "none", return [].
+- sizes: ALWAYS use standard Nigerian retail sizes — NEVER use "US" or "UK" labels (do not write "US 7" or "UK 8"). For "shoes", use Nigerian/EU numbers like ["38", "39", "40", "41", "42", "43", "44", "45", "46"] (choose the realistic range for that footwear). For "clothing", ALWAYS use sizes from M up to XXXL (or XXXXL at most): e.g. ["M", "L", "XL", "XXL", "XXXL"] (never return "XS", "S", or anything above "XXXXL"), or standard waist numbers like ["30", "32", "34", "36", "38"] for trousers/jeans. For "none", return [].
 - colors: inspect EVERY image (Image 0 to Image ${normalizedImages.length - 1}) and list every distinct available color of the garment/accessory shown (ignore background props/walls/skin tones). For each color return:
   - name: concise retail color name in Title Case (e.g. "Midnight Black", "Royal Blue", "Cream", "Olive Green").
   - hex: accurate 6-digit hex color code (e.g. "#1E3A8A").
@@ -383,7 +386,15 @@ Rules:
   const rawSizes = Array.isArray(parsed.sizes)
     ? parsed.sizes.map((s) => String(s).trim()).filter(Boolean).slice(0, 20)
     : [];
-  const normalizedSizes = normalizeNigerianSizes(rawSizes, sizeType).sizes;
+  const normalizedSizesRaw = normalizeNigerianSizes(rawSizes, sizeType).sizes;
+  const normalizedSizes =
+    normalizedSizesRaw.length > 0
+      ? normalizedSizesRaw
+      : sizeType === 'clothing'
+        ? SIZE_TYPE_DEFAULTS.clothing
+        : sizeType === 'shoes'
+          ? SIZE_TYPE_DEFAULTS.shoes
+          : [];
 
   return {
     name: rawName,
@@ -782,28 +793,185 @@ async function searchDuckDuckGoImages(query: string): Promise<ImageSearchLead[]>
   }
 }
 
+function decodeHtmlEntities(raw: string): string {
+  return String(raw || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isUsableCoverUrl(rawUrl?: string): string | null {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return null;
+  try {
+    const u = new URL(clean);
+    if (u.protocol !== 'https:') return null;
+    if (!isPublicWebHost(u.hostname)) return null;
+    if (isWatermarkOrStockUrl(clean)) return null;
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+interface ReverseImageResult {
+  visualLeads: ImageSearchLead[];
+  exactSitePages: string[];
+  recognizedTitles: string[];
+}
+
+async function searchYandexReverseImages(
+  coverImageUrl: string
+): Promise<ReverseImageResult> {
+  const empty: ReverseImageResult = {
+    visualLeads: [],
+    exactSitePages: [],
+    recognizedTitles: [],
+  };
+  const validCover = isUsableCoverUrl(coverImageUrl);
+  if (!validCover) return empty;
+
+  try {
+    const url = `https://yandex.com/images/search?rpt=imageview&url=${encodeURIComponent(validCover)}`;
+    const res = await fetch(url, {
+      redirect: 'follow',
+      signal: AbortSignal.timeout(5500),
+      headers: {
+        'User-Agent': BROWSER_USER_AGENT,
+        'Accept-Language': 'en-US,en;q=0.9',
+        Accept: 'text/html,application/xhtml+xml',
+      },
+    });
+    if (!res.ok) return empty;
+    const html = (await res.text()).slice(0, 1_400_000);
+
+    const visualLeads: ImageSearchLead[] = [];
+    const seenImg = new Set<string>([validCover]);
+    const exactSitePages: string[] = [];
+    const seenPages = new Set<string>();
+    const recognizedTitles: string[] = [];
+    const seenTitles = new Set<string>();
+
+    const pushTitle = (raw: string | undefined) => {
+      if (!raw) return;
+      const clean = decodeHtmlEntities(raw).slice(0, 120);
+      if (clean.length < 4) return;
+      const key = clean.toLowerCase();
+      if (!seenTitles.has(key)) {
+        seenTitles.add(key);
+        recognizedTitles.push(clean);
+      }
+    };
+
+    // 1. Exact matching site pages & images ("Sites with information about the image")
+    const siteBlocks = html.matchAll(/<li class="CbirSites-Item">([\s\S]*?)<\/li>/gi);
+    for (const m of siteBlocks) {
+      const block = m[1];
+      const rawThumb = block.match(
+        /CbirSites-ItemThumb[\s\S]*?<a[^>]+href="([^"]+)"/i
+      )?.[1];
+      const rawPage = block.match(
+        /CbirSites-ItemTitle[\s\S]*?<a[^>]+href="([^"]+)"/i
+      )?.[1];
+      const rawTitle = block.match(
+        /CbirSites-ItemTitle[\s\S]*?<a[^>]*>([^<]+)<\/a>/i
+      )?.[1];
+
+      pushTitle(rawTitle);
+
+      let cleanPage = '';
+      if (rawPage) {
+        const normalizedPage = normalizeCandidateUrl(rawPage, 'https://yandex.com');
+        if (normalizedPage && !seenPages.has(normalizedPage)) {
+          seenPages.add(normalizedPage);
+          exactSitePages.push(normalizedPage);
+          cleanPage = normalizedPage;
+        }
+      }
+
+      if (rawThumb) {
+        const cleanImg = normalizeCandidateUrl(rawThumb, 'https://yandex.com');
+        if (cleanImg && !seenImg.has(cleanImg)) {
+          seenImg.add(cleanImg);
+          visualLeads.push({
+            imageUrl: cleanImg,
+            sourcePageUrl: cleanPage || cleanImg,
+          });
+        }
+      }
+      if (exactSitePages.length >= 6 && visualLeads.length >= 8) break;
+    }
+
+    // 2. Visually identical / closely matching product images (CbirSimilarList)
+    const simItems = html.matchAll(
+      /<a\s+href="([^"]*img_url=[^"]+)"[^>]*class="[^"]*CbirSimilarList-ThumbImage[^"]*"[^>]*>[\s\S]{0,400}?aria-label="([^"]*)"/gi
+    );
+    for (const m of simItems) {
+      const decodedHref = m[1].replace(/&amp;/g, '&');
+      pushTitle(m[2]);
+      try {
+        const linkUrl = new URL(decodedHref, 'https://yandex.com');
+        const rawImg = linkUrl.searchParams.get('img_url') || '';
+        const cleanImg = normalizeCandidateUrl(rawImg, 'https://yandex.com');
+        if (cleanImg && !seenImg.has(cleanImg)) {
+          seenImg.add(cleanImg);
+          visualLeads.push({
+            imageUrl: cleanImg,
+            sourcePageUrl: cleanImg,
+          });
+        }
+      } catch {
+        // ignore malformed link
+      }
+      if (visualLeads.length >= 24) break;
+    }
+
+    return {
+      visualLeads,
+      exactSitePages,
+      recognizedTitles: recognizedTitles.slice(0, 8),
+    };
+  } catch {
+    return empty;
+  }
+}
+
 async function generateColorwaySearchQueries(input: {
   productLabel: string;
   cat?: string;
   existingDesc: string;
+  recognizedTitles?: string[];
   coverImage?: GeminiImagePart;
 }): Promise<string[]> {
   const fallbackBase = [input.productLabel, input.cat].filter(Boolean).join(' ').trim();
   const fallbackQueries = fallbackBase
     ? [
-        `${fallbackBase} different colors`,
-        `${fallbackBase} product photo`,
+        `${fallbackBase} product`,
+        `${fallbackBase} black white navy`,
       ]
     : [];
 
   try {
-    const prompt = `You are a fashion retail product sourcer.
+    const titleHint =
+      input.recognizedTitles && input.recognizedTitles.length > 0
+        ? `Reverse-image web matches found these possible exact listing titles:\n${input.recognizedTitles.map((t) => `- ${t}`).join('\n')}\nUse any title that genuinely matches the garment/shoe shown in the photo (especially brand & model name).`
+        : '';
+
+    const prompt = `You are a visual product sourcer (like Google Lens) finding OTHER COLORWAYS of the EXACT SAME item shown in the attached photo.
 Product title/category: "${input.productLabel || input.cat || 'fashion item'}"
 Already uploaded color(s): ${input.existingDesc || 'none'}
-${input.coverImage ? 'Inspect the attached product photo carefully (cut, collar, pockets, silhouette, material, graphic/accents).' : ''}
-Generate 3 short, clean e-commerce product image search queries (4 to 8 words each) to find clean retail photos of this same style in DIFFERENT available colors (for example: white, navy, olive, beige, grey, brown, burgundy) so the store owner can pick colorway photos.
+${titleHint}
+${input.coverImage ? 'Inspect the attached photo closely: identify brand/logo if visible, exact silhouette/cut, collar/lapel/neck shape, buttons/zip/placket, pocket placement, exact embroidery/print motifs & positions, trim/stripes, or exact shoe silhouette/paneling/sole.' : ''}
+
+Generate 4 precise e-commerce search queries (5 to 10 words each) to locate photos of this EXACT SAME product design in other available colorways (for example: black, white, cream, navy, olive, brown, burgundy — avoid colors already uploaded).
 Rules:
-- Avoid mentioning already uploaded colors if searching for alternate colors (include 1 general style query without color, and 2 queries targeting popular contrasting colors like white/beige or navy/olive).
+- Be specific to THIS exact item's brand, model name, or distinctive visual motif/construction — never write vague generic category queries.
+- Query 1 should search for the exact product model/design without a color word.
+- Queries 2, 3, and 4 should pair the exact product model/design with contrasting colorway names (e.g. black, white, navy/olive).
 - Do NOT include words like "watermark", "shutterstock", or "stock".
 Return JSON { "queries": string[] }.`;
 
@@ -838,7 +1006,7 @@ Return JSON { "queries": string[] }.`;
       ? parsed.queries
           .map((q) => String(q || '').replace(/["<>]/g, '').trim())
           .filter((q) => q.length >= 3)
-          .slice(0, 3)
+          .slice(0, 4)
       : [];
     return clean.length > 0 ? clean : fallbackQueries;
   } catch {
@@ -846,11 +1014,76 @@ Return JSON { "queries": string[] }.`;
   }
 }
 
+async function fetchProductPageLeads(
+  pageUrl: string
+): Promise<{
+  direct: DownloadedCandidateImage[];
+  leads: ImageSearchLead[];
+}> {
+  const direct: DownloadedCandidateImage[] = [];
+  const leads: ImageSearchLead[] = [];
+  try {
+    const res = await fetch(pageUrl, {
+      redirect: 'follow',
+      signal: AbortSignal.timeout(4500),
+      headers: {
+        'User-Agent': BROWSER_USER_AGENT,
+        Accept: 'text/html,application/xhtml+xml,image/jpeg,image/png,image/webp',
+      },
+    });
+    if (!res.ok) return { direct, leads };
+
+    const finalPageUrl = res.url || pageUrl;
+    const parsedFinal = new URL(finalPageUrl);
+    if (
+      parsedFinal.protocol !== 'https:' ||
+      !isPublicWebHost(parsedFinal.hostname) ||
+      isWatermarkOrStockUrl(finalPageUrl)
+    ) {
+      return { direct, leads };
+    }
+
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (ct.startsWith('image/')) {
+      const mimeType = ct.includes('png')
+        ? 'image/png'
+        : ct.includes('webp')
+          ? 'image/webp'
+          : ct.includes('jpeg') || ct.includes('jpg')
+            ? 'image/jpeg'
+            : null;
+      if (mimeType && !isWatermarkOrStockUrl(finalPageUrl)) {
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (buf.length >= 3_000 && buf.length <= 2 * 1024 * 1024) {
+          direct.push({
+            imageBase64: buf.toString('base64'),
+            mimeType,
+            imageUrl: finalPageUrl,
+            sourcePageUrl: finalPageUrl,
+          });
+        }
+      }
+      return { direct, leads };
+    }
+
+    if (!ct.includes('html')) return { direct, leads };
+    const html = (await res.text()).slice(0, 420_000);
+    const extracted = extractImageUrlsFromHtml(html, finalPageUrl);
+    for (const imgUrl of extracted) {
+      leads.push({ imageUrl: imgUrl, sourcePageUrl: finalPageUrl });
+    }
+  } catch {
+    // skip unresponsive pages
+  }
+  return { direct, leads };
+}
+
 export async function findWebColorImagesForProduct(input: {
   name?: string;
   brand?: string;
   cat?: string;
   coverImage?: GeminiImagePart;
+  coverImageUrl?: string;
   existingColors?: Array<{ name: string; hex: string }>;
 }): Promise<WebFoundColorImage[]> {
   const ai = getGeminiClient();
@@ -859,53 +1092,81 @@ export async function findWebColorImagesForProduct(input: {
     .filter(Boolean)
     .join(' ');
 
-  if (!productLabel && !input.coverImage) {
+  if (!productLabel && !input.coverImage && !input.coverImageUrl) {
     return [];
   }
 
+  const existingColorNames = new Set(
+    (input.existingColors || []).map((c) => c.name.trim().toLowerCase()).filter(Boolean)
+  );
   const existingDesc = (input.existingColors || [])
     .map((c) => c.name.trim())
     .filter(Boolean)
     .join(', ');
 
-  // Step 1: Use Gemini Vision to synthesize clean colorway search queries, then search web images directly
+  // Step 1A: Reverse visual image search using the public product photo URL (Google-Lens-like exact product matching)
+  const reverseResult: ReverseImageResult = input.coverImageUrl
+    ? await searchYandexReverseImages(input.coverImageUrl)
+    : { visualLeads: [], exactSitePages: [], recognizedTitles: [] };
+
+  // Step 1B: Gemini Vision exact-design fingerprinting + reverse-image title synthesis -> search queries
   const queries = await generateColorwaySearchQueries({
     productLabel,
     cat: input.cat,
     existingDesc,
+    recognizedTitles: reverseResult.recognizedTitles,
     coverImage: input.coverImage,
   });
 
-  const directLeads: ImageSearchLead[] = [];
-  const seenImageUrls = new Set<string>();
-
-  if (queries.length > 0) {
-    const queryBatches = await Promise.all([
-      ...queries.slice(0, 3).map((q) => searchBingImages(q)),
-      searchDuckDuckGoImages(queries[0]),
-    ]);
-
-    // Interleave results across queries so diverse colors appear
-    const maxLen = Math.max(0, ...queryBatches.map((b) => b.length));
-    for (let idx = 0; idx < maxLen; idx++) {
-      for (const batch of queryBatches) {
-        const lead = batch[idx];
-        if (!lead || seenImageUrls.has(lead.imageUrl)) continue;
-        seenImageUrls.add(lead.imageUrl);
-        directLeads.push(lead);
-        if (directLeads.length >= 14) break;
-      }
-      if (directLeads.length >= 14) break;
-    }
-  }
+  // Step 1C: Fetch exact matching product pages (which often list variant colors) + query image search in parallel
+  const [pageExtractions, queryBatches] = await Promise.all([
+    Promise.all(
+      reverseResult.exactSitePages.slice(0, 3).map((pUrl) => fetchProductPageLeads(pUrl))
+    ),
+    queries.length > 0
+      ? Promise.all([
+          ...queries.slice(0, 3).map((q) => searchBingImages(q)),
+          searchDuckDuckGoImages(queries[0]),
+        ])
+      : Promise.resolve([] as ImageSearchLead[][]),
+  ]);
 
   const directCandidates: DownloadedCandidateImage[] = [];
-  const imageLeads: ImageSearchLead[] = [...directLeads];
+  const imageLeads: ImageSearchLead[] = [];
+  const seenImageUrls = new Set<string>();
+  const validCoverUrl = isUsableCoverUrl(input.coverImageUrl);
+  if (validCoverUrl) seenImageUrls.add(validCoverUrl);
 
-  // Optional Fallback Step 1b: Google Search Grounding (for paid keys) only if direct search found < 4 leads
-  if (imageLeads.length < 4) {
-    const searchPrompt = `Search the web for retail, brand, fashion store, or catalog product pages showing this fashion item and its available colorways:
-Item: "${productLabel || 'apparel item shown in attached photo'}"
+  const pushLead = (lead: ImageSearchLead) => {
+    if (!lead.imageUrl || seenImageUrls.has(lead.imageUrl)) return;
+    seenImageUrls.add(lead.imageUrl);
+    imageLeads.push(lead);
+  };
+
+  // Prioritize leads from exact matching site pages first, then visual reverse-search matches
+  for (const res of pageExtractions) {
+    for (const d of res.direct) directCandidates.push(d);
+    for (const lead of res.leads.slice(0, 6)) pushLead(lead);
+  }
+  for (const vLead of reverseResult.visualLeads.slice(0, 12)) {
+    pushLead(vLead);
+  }
+
+  // Interleave exact-query search results across Bing & DuckDuckGo
+  const maxLen = Math.max(0, ...queryBatches.map((b) => b.length));
+  for (let idx = 0; idx < maxLen; idx++) {
+    for (const batch of queryBatches) {
+      const lead = batch[idx];
+      if (lead) pushLead(lead);
+      if (imageLeads.length >= 22) break;
+    }
+    if (imageLeads.length >= 22) break;
+  }
+
+  // Optional Fallback Step 1D: Google Search Grounding (for paid keys) if still fewer than 5 leads
+  if (imageLeads.length < 5) {
+    const searchPrompt = `Search the web for retail, brand, fashion store, or catalog product pages showing this EXACT product design and its available colorways:
+Item: "${queries[0] || productLabel || 'fashion item shown in attached photo'}"
 Already uploaded color(s): ${existingDesc || 'not specified'}
 Include direct product/colorway page URLs.`;
 
@@ -922,7 +1183,7 @@ Include direct product/colorway page URLs.`;
     }
 
     const candidatePageUrls: string[] = [];
-    const seenPageUrls = new Set<string>();
+    const seenPageUrls = new Set<string>(reverseResult.exactSitePages);
     const addPageUrl = (raw: string) => {
       const clean = raw.trim().replace(/[),.;]+$/, '');
       if (!clean) return;
@@ -965,66 +1226,13 @@ Include direct product/colorway page URLs.`;
     }
 
     if (candidatePageUrls.length > 0) {
-      await Promise.allSettled(
-        candidatePageUrls.slice(0, 6).map(async (pageUrl) => {
-          try {
-            const res = await fetch(pageUrl, {
-              redirect: 'follow',
-              signal: AbortSignal.timeout(4500),
-              headers: {
-                'User-Agent': BROWSER_USER_AGENT,
-                Accept: 'text/html,application/xhtml+xml,image/jpeg,image/png,image/webp',
-              },
-            });
-            if (!res.ok) return;
-
-            const finalPageUrl = res.url || pageUrl;
-            const parsedFinal = new URL(finalPageUrl);
-            if (
-              parsedFinal.protocol !== 'https:' ||
-              !isPublicWebHost(parsedFinal.hostname) ||
-              isWatermarkOrStockUrl(finalPageUrl)
-            ) {
-              return;
-            }
-
-            const ct = (res.headers.get('content-type') || '').toLowerCase();
-            if (ct.startsWith('image/')) {
-              const mimeType = ct.includes('png')
-                ? 'image/png'
-                : ct.includes('webp')
-                  ? 'image/webp'
-                  : ct.includes('jpeg') || ct.includes('jpg')
-                    ? 'image/jpeg'
-                    : null;
-              if (mimeType && !isWatermarkOrStockUrl(finalPageUrl)) {
-                const buf = Buffer.from(await res.arrayBuffer());
-                if (buf.length >= 3_000 && buf.length <= 4 * 1024 * 1024) {
-                  directCandidates.push({
-                    imageBase64: buf.toString('base64'),
-                    mimeType,
-                    imageUrl: finalPageUrl,
-                    sourcePageUrl: finalPageUrl,
-                  });
-                }
-              }
-              return;
-            }
-
-            if (!ct.includes('html')) return;
-            const html = (await res.text()).slice(0, 420_000);
-            const extracted = extractImageUrlsFromHtml(html, finalPageUrl);
-            for (const imgUrl of extracted) {
-              if (!seenImageUrls.has(imgUrl)) {
-                seenImageUrls.add(imgUrl);
-                imageLeads.push({ imageUrl: imgUrl, sourcePageUrl: finalPageUrl });
-              }
-            }
-          } catch {
-            // skip unresponsive pages
-          }
-        })
+      const extraPages = await Promise.all(
+        candidatePageUrls.slice(0, 5).map((pageUrl) => fetchProductPageLeads(pageUrl))
       );
+      for (const res of extraPages) {
+        for (const d of res.direct) directCandidates.push(d);
+        for (const lead of res.leads.slice(0, 6)) pushLead(lead);
+      }
     }
   }
 
@@ -1032,39 +1240,51 @@ Include direct product/colorway page URLs.`;
     return [];
   }
 
-  // Step 2: Download top image leads in parallel
+  // Step 2: Download top leads in parallel, excluding duplicates of the exact uploaded bytes
   const fetchedLeads = await Promise.all(
     imageLeads
-      .slice(0, 10)
+      .slice(0, 15)
       .map((lead) => fetchCandidateImage(lead.imageUrl, lead.sourcePageUrl))
   );
 
+  const coverBase64Prefix = input.coverImage?.imageBase64.slice(0, 180) || '';
   const candidates: DownloadedCandidateImage[] = [];
   const usedFinalUrls = new Set<string>();
   for (const item of [...directCandidates, ...fetchedLeads]) {
     if (!item || usedFinalUrls.has(item.imageUrl)) continue;
+    if (
+      coverBase64Prefix &&
+      item.imageBase64.slice(0, 180) === coverBase64Prefix &&
+      item.imageBase64 === input.coverImage?.imageBase64
+    ) {
+      continue;
+    }
     usedFinalUrls.add(item.imageUrl);
     candidates.push(item);
-    if (candidates.length >= 7) break;
+    if (candidates.length >= 10) break;
   }
 
   if (candidates.length === 0) {
     return [];
   }
 
-  // Step 3: Gemini Vision review — keep clean AND light-watermark matches so admin can review & pick
-  const auditPrompt = `You are a fashion merchandiser auditing web candidate images for admin review.
+  // Step 3: Strict Google-Lens-grade Gemini Vision audit — ONLY exact same product design
+  const auditPrompt = `You are a strict fashion product authenticator & visual matcher (like Google Lens exact-product search).
 ${input.coverImage ? 'Reference Product photo is shown first. ' : ''}Product title: "${productLabel || 'fashion item'}"${input.cat ? ` (category: ${input.cat})` : ''}.
+Already uploaded color(s): ${existingDesc || 'none'}.
 Below are ${candidates.length} candidate web photo(s) labeled Candidate 0 through Candidate ${candidates.length - 1}.
 
-For EACH candidate (0 to ${candidates.length - 1}), inspect carefully and judge:
-1. matchesProduct: true if this photo shows the same product OR a closely matching style/variant in the same garment/shoe type (including different colors, studio shots, hanger shots, or model shots). Return false ONLY if it is a completely unrelated category, website screenshot/UI chrome, blank graphic, brand logo icon, or size chart.
-2. watermarkSeverity:
+For EACH candidate (0 to ${candidates.length - 1}), inspect closely against the Reference Product photo and judge:
+1. matchesProduct:
+   - Return TRUE ONLY if this candidate shows the EXACT SAME product design/model (matching silhouette/cut, collar/neckline, button/zip placket, pockets, exact embroidery/print/pattern motifs & positions, trim, logos, or exact footwear paneling & sole geometry) — in a different colorway OR a clean studio/hanger view of that exact same item.
+   - Return FALSE for generic lookalikes, different designs/brands, different prints/graphics/embroidery, different collar or pocket construction, multi-item banners/collages, website screenshots, blank icons, or size charts — even if they belong to the same garment category.
+2. isNewColorway: true if the item in this candidate is a noticeably DIFFERENT colorway than the Reference Product and the already uploaded color(s); false if it is the exact same colorway.
+3. watermarkSeverity:
    - "clean": No visible watermark or stamp anywhere.
-   - "minor": Acceptable light corner brand/store watermark, small price badge, or faint mark that leaves the item clearly visible for admin review.
-   - "heavy": Dense tiled/diagonal stock-agency watermarks (X grids or big agency text stamps across the product itself).
-3. colorName: Title Case colorway name shown on the item (1-3 words, e.g. "Midnight Black", "Royal Blue", "Burgundy", "Cream White").
-4. hex: accurate 6-digit hex color code for the item's main colorway in that candidate photo.`;
+   - "minor": Acceptable light corner store/brand watermark, small price badge, or faint mark leaving the product clearly visible for admin review.
+   - "heavy": Dense tiled/diagonal stock-agency watermarks across the product itself.
+4. colorName: Title Case colorway name shown on the item (1-3 words, e.g. "Midnight Black", "Royal Blue", "Burgundy", "Cream White").
+5. hex: accurate 6-digit hex color code for the item's main colorway in that candidate photo.`;
 
   const auditParts: Array<
     { text: string } | { inlineData: { mimeType: string; data: string } }
@@ -1100,6 +1320,7 @@ For EACH candidate (0 to ${candidates.length - 1}), inspect carefully and judge:
           properties: {
             candidateIndex: { type: Type.INTEGER },
             matchesProduct: { type: Type.BOOLEAN },
+            isNewColorway: { type: Type.BOOLEAN },
             watermarkSeverity: {
               type: Type.STRING,
               enum: ['clean', 'minor', 'heavy'],
@@ -1110,6 +1331,7 @@ For EACH candidate (0 to ${candidates.length - 1}), inspect carefully and judge:
           required: [
             'candidateIndex',
             'matchesProduct',
+            'isNewColorway',
             'watermarkSeverity',
             'colorName',
             'hex',
@@ -1127,13 +1349,14 @@ For EACH candidate (0 to ${candidates.length - 1}), inspect carefully and judge:
     candidates?: Array<{
       candidateIndex?: number;
       matchesProduct?: boolean;
+      isNewColorway?: boolean;
       watermarkSeverity?: 'clean' | 'minor' | 'heavy';
       colorName?: string;
       hex?: string;
     }>;
   };
 
-  const scored: WebFoundColorImage[] = [];
+  const scored: Array<WebFoundColorImage & { priority: number }> = [];
 
   for (const verdict of parsedAudit.candidates || []) {
     if (!verdict.matchesProduct || verdict.watermarkSeverity === 'heavy') continue;
@@ -1151,20 +1374,24 @@ For EACH candidate (0 to ${candidates.length - 1}), inspect carefully and judge:
     if (!cleanName) continue;
 
     const cand = candidates[idx];
+    const isNew =
+      Boolean(verdict.isNewColorway) &&
+      !existingColorNames.has(cleanName.toLowerCase());
+    const cleanScore = verdict.watermarkSeverity === 'clean' ? 2 : 0;
+    const newScore = isNew ? 1 : 0;
+
     scored.push({
       name: cleanName,
       hex: normalizeHexColor(verdict.hex),
       imageUrl: cand.imageUrl,
       sourcePageUrl: cand.sourcePageUrl,
       watermarkStatus: verdict.watermarkSeverity === 'minor' ? 'minor' : 'clean',
+      priority: cleanScore + newScore,
     });
   }
 
-  // Prioritize clean images first, then minor-watermark ones for admin review
-  scored.sort((a, b) => {
-    if (a.watermarkStatus === b.watermarkStatus) return 0;
-    return a.watermarkStatus === 'clean' ? -1 : 1;
-  });
+  // Prioritize clean + different colorways first, then clean same-color angles, then minor-watermark
+  scored.sort((a, b) => b.priority - a.priority);
 
   const out: WebFoundColorImage[] = [];
   const seenColorNames = new Set<string>();
@@ -1172,7 +1399,13 @@ For EACH candidate (0 to ${candidates.length - 1}), inspect carefully and judge:
     const key = item.name.toLowerCase();
     if (seenColorNames.has(key)) continue;
     seenColorNames.add(key);
-    out.push(item);
+    out.push({
+      name: item.name,
+      hex: item.hex,
+      imageUrl: item.imageUrl,
+      sourcePageUrl: item.sourcePageUrl,
+      watermarkStatus: item.watermarkStatus,
+    });
     if (out.length >= 6) break;
   }
 

@@ -33,6 +33,7 @@ import {
   uploadToCloudinary,
 } from '../../lib/cloudinary';
 import {
+  CLOTHING_SIZE_OPTIONS,
   DEFAULT_AI_TONE,
   DEFAULT_CATEGORIES,
   getProductSizes,
@@ -1565,9 +1566,60 @@ export function AdminProductsTab({
             <input
               value={draft.sizesText}
               disabled={draft.sizeType === 'none'}
+              placeholder={
+                draft.sizeType === 'clothing'
+                  ? 'M, L, XL, XXL, XXXL (XXXXL max)'
+                  : draft.sizeType === 'shoes'
+                    ? '38, 39, 40, 41, 42, 43, 44, 45, 46'
+                    : ''
+              }
               onChange={(e) => updateDraft({ sizesText: e.target.value })}
             />
           </label>
+
+          {draft.sizeType === 'clothing' && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] text-[var(--muted)]">
+                Quick pick (M to XXXL, XXXXL max):
+              </span>
+              {CLOTHING_SIZE_OPTIONS.map((sz) => {
+                const activeSizes = normalizeNigerianSizes(
+                  parseSizesInput(draft.sizesText),
+                  'clothing'
+                ).sizes;
+                const active = activeSizes.includes(sz);
+                return (
+                  <button
+                    key={sz}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => {
+                      const next = active
+                        ? activeSizes.filter((s) => s !== sz)
+                        : [...activeSizes, sz];
+                      const ordered = CLOTHING_SIZE_OPTIONS.filter((opt) =>
+                        next.includes(opt)
+                      );
+                      const customExtras = next.filter(
+                        (s) =>
+                          !(CLOTHING_SIZE_OPTIONS as readonly string[]).includes(s)
+                      );
+                      updateDraft({
+                        sizesText: [...ordered, ...customExtras].join(', '),
+                      });
+                    }}
+                    className={`cursor-pointer rounded-full border px-2.5 py-0.5 text-xs font-semibold transition ${
+                      active
+                        ? 'border-[var(--ink)] bg-[var(--ink)] text-[var(--bg)]'
+                        : 'border-[var(--line)] bg-transparent text-[var(--muted)] hover:border-[var(--ink)] hover:text-[var(--ink)]'
+                    }`}
+                  >
+                    {sz}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           <label className="flex cursor-pointer items-center justify-between gap-2 text-sm">
             <span>Show as sold out on the site</span>

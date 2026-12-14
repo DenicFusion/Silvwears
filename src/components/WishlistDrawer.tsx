@@ -176,28 +176,24 @@ export function WishlistDrawer({
                         </span>
                       ) : hasSizes || hasMultiColors ? (
                         <Link
-                          to={productUrl}
+                          to={`${productUrl}?select=1`}
                           onClick={onClose}
-                          className="sw-btn-primary px-3 py-1.5 text-xs no-underline"
+                          className="sw-btn-primary whitespace-nowrap px-3 py-1.5 text-xs no-underline"
                         >
-                          {hasSizes && hasMultiColors
-                            ? 'Options'
-                            : hasSizes
-                              ? 'Size'
-                              : 'Color'}
+                          Add to cart
                         </Link>
                       ) : (
                         <button
                           type="button"
                           disabled={atStockLimit}
                           onClick={() => onAddToCart(product.id, singleColor)}
-                          className="sw-btn-primary px-3 py-1.5 text-xs"
+                          className="sw-btn-primary whitespace-nowrap px-3 py-1.5 text-xs"
                         >
                           {atStockLimit
                             ? 'Max'
                             : qtyInCart > 0
-                              ? `Add (${qtyInCart})`
-                              : 'Add'}
+                              ? `Add to cart (${qtyInCart})`
+                              : 'Add to cart'}
                         </button>
                       )}
 

@@ -21,8 +21,10 @@ export const DEFAULT_CATEGORIES: Category[] = ['Women', 'Men', 'Kids', 'Accessor
 // Backwards alias for any remaining imports during refactoring
 export const CATEGORIES: Category[] = DEFAULT_CATEGORIES;
 
+export const CLOTHING_SIZE_OPTIONS = ['M', 'L', 'XL', 'XXL', 'XXXL', 'XXXXL'] as const;
+
 export const SIZE_TYPE_DEFAULTS = {
-  clothing: ['S', 'M', 'L', 'XL', 'XXL'],
+  clothing: ['M', 'L', 'XL', 'XXL', 'XXXL'],
   shoes: ['38', '39', '40', '41', '42', '43', '44', '45', '46'],
   none: [] as string[],
 };
@@ -69,17 +71,35 @@ const UK_TO_NG_SHOE: Record<string, string> = {
 };
 
 const US_DRESS_TO_LETTER: Record<string, string> = {
-  '0': 'XS',
-  '2': 'XS',
-  '4': 'S',
-  '6': 'S',
+  '0': 'M',
+  '2': 'M',
+  '4': 'M',
+  '6': 'M',
   '8': 'M',
   '10': 'M',
   '12': 'L',
   '14': 'XL',
   '16': 'XXL',
   '18': 'XXXL',
+  '20': 'XXXXL',
 };
+
+function normalizeClothingLetterSize(val: string): string {
+  const upper = val.replace(/\s+/g, '').toUpperCase();
+  if (upper === 'XXS' || upper === 'XS' || upper === 'S') {
+    return '';
+  }
+  if (upper === '2XL') return 'XXL';
+  if (upper === '3XL') return 'XXXL';
+  if (upper === '4XL') return 'XXXXL';
+  if (/^(?:[5-9]XL|\d{2}XL|X{5,}L)$/.test(upper)) {
+    return 'XXXXL';
+  }
+  if (/^(?:M|L|XL|XXL|XXXL|XXXXL)$/.test(upper)) {
+    return upper;
+  }
+  return val;
+}
 
 function convertSingleToNigerianSize(raw: string, sizeType?: SizeType): string {
   const s = String(raw || '').replace(/\s+/g, ' ').trim();
@@ -88,13 +108,14 @@ function convertSingleToNigerianSize(raw: string, sizeType?: SizeType): string {
   const usMatch = s.match(/^(?:US|U\.S\.?)\s+(.+)$/i);
   if (usMatch) {
     const val = usMatch[1].trim();
-    if (sizeType === 'shoes' || US_TO_NG_SHOE[val]) {
-      if (US_TO_NG_SHOE[val]) return US_TO_NG_SHOE[val];
-    }
     if (sizeType === 'clothing' && US_DRESS_TO_LETTER[val]) {
       return US_DRESS_TO_LETTER[val];
     }
-    return val.toUpperCase();
+    if ((sizeType === 'shoes' || sizeType !== 'clothing') && US_TO_NG_SHOE[val]) {
+      return US_TO_NG_SHOE[val];
+    }
+    const upper = val.toUpperCase();
+    return sizeType === 'clothing' ? normalizeClothingLetterSize(upper) : upper;
   }
 
   const ukMatch = s.match(/^(?:UK|U\.K\.?)\s+(.+)$/i);
@@ -103,12 +124,17 @@ function convertSingleToNigerianSize(raw: string, sizeType?: SizeType): string {
     if ((sizeType === 'shoes' || UK_TO_NG_SHOE[val]) && UK_TO_NG_SHOE[val]) {
       return UK_TO_NG_SHOE[val];
     }
-    return val.toUpperCase();
+    const upper = val.toUpperCase();
+    return sizeType === 'clothing' ? normalizeClothingLetterSize(upper) : upper;
   }
 
   const euMatch = s.match(/^(?:EU|EUR|NG)\s+(\d{2}(?:\.\d)?)$/i);
   if (euMatch) {
     return euMatch[1].replace(/\.0$/, '');
+  }
+
+  if (sizeType === 'clothing') {
+    return normalizeClothingLetterSize(s);
   }
 
   return s;

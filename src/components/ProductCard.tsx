@@ -48,11 +48,29 @@ export function ProductCard({
   const [copied, setCopied] = useState(false);
   const [selectedColorIdx, setSelectedColorIdx] = useState<number | null>(null);
 
-  const images = product.images || [];
+  const colors = Array.isArray(product.colors) ? product.colors : [];
+  const images = (() => {
+    const base = Array.isArray(product.images) ? product.images : [];
+    const merged: string[] = [];
+    const seen = new Set<string>();
+    for (const src of base) {
+      if (src && !seen.has(src)) {
+        seen.add(src);
+        merged.push(src);
+      }
+    }
+    for (const c of colors) {
+      const cImg = c.imageUrl?.trim();
+      if (cImg && !seen.has(cImg)) {
+        seen.add(cImg);
+        merged.push(cImg);
+      }
+    }
+    return merged;
+  })();
   const hasMultipleImages = images.length > 1;
   const sizes = getProductSizes(product);
   const hasSizes = sizes.length > 0;
-  const colors = Array.isArray(product.colors) ? product.colors : [];
   const hasColors = colors.length > 0;
   const hasMultipleColors = colors.length > 1;
 
@@ -68,6 +86,9 @@ export function ProductCard({
   const productUrl = activeColorName
     ? `${baseProductUrl}?color=${encodeURIComponent(activeColorName)}`
     : baseProductUrl;
+  const selectProductUrl = activeColorName
+    ? `${baseProductUrl}?color=${encodeURIComponent(activeColorName)}&select=1`
+    : `${baseProductUrl}?select=1`;
   const displayTitle = product.shortName?.trim() || product.name;
   const atStockLimit =
     typeof product.stockQty === 'number' && totalProductQty >= product.stockQty;
@@ -348,8 +369,8 @@ export function ProductCard({
               Sold out
             </button>
           ) : needsOptionPage ? (
-            <Link to={productUrl} className="sw-card-add transition hover:brightness-110">
-              {hasSizes ? 'Select size' : 'Select color'}
+            <Link to={selectProductUrl} className="sw-card-add transition hover:brightness-110">
+              Add to cart
             </Link>
           ) : activeQty > 0 ? (
             <div
@@ -385,7 +406,7 @@ export function ProductCard({
               aria-label={`Add ${product.name} to cart`}
               className="sw-card-add transition hover:brightness-110"
             >
-              Add
+              Add to cart
             </button>
           )}
         </div>

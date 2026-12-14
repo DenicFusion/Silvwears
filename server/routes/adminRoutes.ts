@@ -2069,6 +2069,7 @@ adminRouter.post(
                 imageBase64: resolved[0].imageBase64,
                 mimeType: resolved[0].mimeType,
               },
+              coverImageUrl: resolved[0].sourceUrl,
               existingColors: parsed.data.existingColors || [],
             })
           : Promise.resolve([]);
@@ -2169,6 +2170,7 @@ adminRouter.post(
                 imageBase64: resolved[0].imageBase64,
                 mimeType: resolved[0].mimeType,
               },
+              coverImageUrl: resolved[0].sourceUrl,
               existingColors: Array.isArray(prod.colors) ? prod.colors : [],
             }).catch((err) => {
               if (isFatalAiError(err)) throw err;

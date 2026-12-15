@@ -32,6 +32,7 @@ export interface SynthesizeProductInput {
   categories: string[];
   tone: string;
   currency: string;
+  fastMode?: boolean;
 }
 
 export interface SynthesizeProductResult {
@@ -362,7 +363,9 @@ Rules:
   };
 
   const parts = buildNumberedImageParts(prompt, normalizedImages);
-  const responseText = await generateStructuredJson(parts, responseSchema);
+  const responseText = await generateStructuredJson(parts, responseSchema, {
+    preferFast: Boolean(input.fastMode),
+  });
   const parsed = JSON.parse(responseText) as Partial<SynthesizeProductResult>;
 
   const sizeType =
@@ -506,7 +509,9 @@ Rules:
   };
 
   const parts = buildNumberedImageParts(prompt, limited);
-  const responseText = await generateStructuredJson(parts, responseSchema);
+  const responseText = await generateStructuredJson(parts, responseSchema, {
+    preferFast: true,
+  });
   const parsed = JSON.parse(responseText) as {
     groups?: Array<{ imageIndices?: unknown; hintTitle?: unknown }>;
   };

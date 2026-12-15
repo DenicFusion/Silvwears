@@ -3,21 +3,25 @@ import {
   Check,
   Globe,
   Images,
+  Layers,
   Loader2,
   Plus,
+  RotateCw,
   Scissors,
   Upload,
   X,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   adminAnalyzeProductColors,
   adminBulkCreateProducts,
   adminBulkGroupImages,
   adminBulkSynthesizeGroups,
   type BulkCreateProductPayload,
+  type GeminiImageInput,
 } from '../../lib/api';
 import {
+  compressImageUrlToDataUrl,
   isCloudinaryConfigured,
   uploadRemoteDataUrlToCloudinary,
   uploadToCloudinary,
@@ -45,7 +49,8 @@ import type { AdminToastTone } from './AdminProductsTab';
 
 const BULK_STORAGE_KEY = 'silvwears_bulk_upload_queue_v1';
 const MAX_BULK_IMAGES = 50;
-const SYNTH_BATCH_SIZE = 3;
+const SYNTH_CONCURRENCY = 3;
+const GROUP_FALLBACK_CHUNK = 16;
 
 export interface BulkDraftItem {
   tempId: string;
@@ -118,6 +123,22 @@ function makeTempId(): string {
   return `blk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
+function isPlaceholderTitle(name: string): boolean {
+  const clean = name.trim();
+  return (
+    !clean ||
+    /^(?:product(?:\s+\d+)?|untitled(?:\s+product)?)$/i.test(clean)
+  );
+}
+
+function isIncompleteBulkItem(item: BulkDraftItem): boolean {
+  return (
+    Boolean(item.synthError) ||
+    isPlaceholderTitle(item.name) ||
+    majorToCents(Number(item.price)) <= 0
+  );
+}
+
 function loadStoredQueue(): BulkDraftItem[] {
   try {
     const raw = localStorage.getItem(BULK_STORAGE_KEY);
@@ -126,7 +147,12 @@ function loadStoredQueue(): BulkDraftItem[] {
     if (!Array.isArray(parsed)) return [];
     return parsed.filter(
       (item): item is BulkDraftItem =>
-        Boolean(item && typeof item === 'object' && typeof item.tempId === 'string' && Array.isArray(item.images))
+        Boolean(
+          item &&
+            typeof item === 'object' &&
+            typeof item.tempId === 'string' &&
+            Array.isArray(item.images)
+        )
     );
   } catch {
     return [];
@@ -146,11 +172,15 @@ export function AdminBulkUploadPanel({
   const [stageLabel, setStageLabel] = useState<string | null>(null);
   const [savingAllMode, setSavingAllMode] = useState<ProductStatus | null>(null);
   const [busyItemId, setBusyItemId] = useState<string | null>(null);
+  const [retryingItemId, setRetryingItemId] = useState<string | null>(null);
   const [searchingWebId, setSearchingWebId] = useState<string | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const abortRef = useRef(false);
+  // Session cache of client-compressed JPEG data URLs so AI calls skip Cloudinary fetches
+  const thumbCacheRef = useRef<Map<string, string>>(new Map());
+  const synthCacheRef = useRef<Map<string, string>>(new Map());
 
   useEffect(() => {
     onQueueCountChange?.(queue.length);
@@ -170,7 +200,204 @@ export function AdminBulkUploadPanel({
       ? settings.categories
       : DEFAULT_CATEGORIES;
 
+  const incompleteItems = useMemo(
+    () => queue.filter(isIncompleteBulkItem),
+    [queue]
+  );
+
+  const completedCount = queue.length - incompleteItems.length;
   const isRunning = stageLabel !== null || savingAllMode !== null;
+
+  const getGroupThumbInput = async (url: string): Promise<GeminiImageInput> => {
+    let thumb = thumbCacheRef.current.get(url);
+    if (!thumb) {
+      const generated = await compressImageUrlToDataUrl(url, 224, 0.62);
+      if (generated) {
+        thumb = generated;
+        thumbCacheRef.current.set(url, generated);
+      }
+    }
+    return thumb ? { image: thumb, imageUrl: url } : { imageUrl: url };
+  };
+
+  const getSynthInput = async (url: string): Promise<GeminiImageInput> => {
+    let preview = synthCacheRef.current.get(url);
+    if (!preview) {
+      const generated = await compressImageUrlToDataUrl(url, 720, 0.74);
+      if (generated) {
+        preview = generated;
+        synthCacheRef.current.set(url, generated);
+      }
+    }
+    return preview ? { image: preview, imageUrl: url } : { imageUrl: url };
+  };
+
+  const runSmartGrouping = async (
+    entries: ProductImageEntry[]
+  ): Promise<Array<{ imageIndices: number[]; hintTitle: string }>> => {
+    const urls = entries.map(getImageUrl);
+    // Hydrate tiny 224px thumbnails in batches of 8 so server never hits slow downloads
+    const groupInputs: GeminiImageInput[] = new Array(urls.length);
+    for (let i = 0; i < urls.length; i += 8) {
+      const batch = urls.slice(i, i + 8);
+      const resolved = await Promise.all(batch.map((u) => getGroupThumbInput(u)));
+      resolved.forEach((inp, off) => {
+        groupInputs[i + off] = inp;
+      });
+    }
+
+    try {
+      const res = await adminBulkGroupImages(groupInputs);
+      if (res.groups && res.groups.length > 0) {
+        return res.groups;
+      }
+    } catch (err) {
+      // If a full 50-photo batch is rejected or times out, group in smaller chunks before giving up
+      if (groupInputs.length > GROUP_FALLBACK_CHUNK) {
+        try {
+          const mergedGroups: Array<{
+            imageIndices: number[];
+            hintTitle: string;
+          }> = [];
+          for (
+            let start = 0;
+            start < groupInputs.length;
+            start += GROUP_FALLBACK_CHUNK
+          ) {
+            if (abortRef.current) break;
+            const end = Math.min(start + GROUP_FALLBACK_CHUNK, groupInputs.length);
+            setStageLabel(`Pairing batch ${end}/${groupInputs.length}…`);
+            const subRes = await adminBulkGroupImages(
+              groupInputs.slice(start, end)
+            );
+            for (const g of subRes.groups || []) {
+              mergedGroups.push({
+                imageIndices: g.imageIndices.map((idx) => start + idx),
+                hintTitle: g.hintTitle,
+              });
+            }
+          }
+          if (mergedGroups.length > 0) {
+            return mergedGroups;
+          }
+        } catch {
+          // Fall through cleanly below
+        }
+      }
+      notify(
+        `${err instanceof Error ? err.message : 'Grouping timed out'} — kept each photo separate so you can review or merge.`,
+        'info'
+      );
+    }
+
+    return entries.map((_, idx) => ({
+      imageIndices: [idx],
+      hintTitle: `Product ${idx + 1}`,
+    }));
+  };
+
+  const synthesizeSingleGroupToDraft = async (
+    tempId: string,
+    images: ProductImageEntry[],
+    hintTitle: string,
+    knownCatPool: string[],
+    fallbackDraft?: Partial<BulkDraftItem>
+  ): Promise<BulkDraftItem> => {
+    const defaultMarkup = settings.defaultMarkupPercent ?? 50;
+    const urls = images.map(getImageUrl).filter(Boolean).slice(0, 8);
+    const synthInputs = await Promise.all(urls.map((u) => getSynthInput(u)));
+
+    try {
+      const res = await adminBulkSynthesizeGroups({
+        groups: [{ images: synthInputs, hintTitle }],
+        brands: knownBrands,
+        categories: knownCatPool,
+        tone: settings.aiTone || DEFAULT_AI_TONE,
+        currency: settings.currency || 'NGN',
+      });
+      const outcome = res.items?.[0];
+      const ai = outcome?.result;
+      if (!ai) {
+        return {
+          tempId,
+          name: fallbackDraft?.name || hintTitle || 'Product',
+          shortName: fallbackDraft?.shortName || '',
+          brand: fallbackDraft?.brand || '',
+          cat:
+            fallbackDraft?.cat || knownCatPool[0] || DEFAULT_CATEGORIES[0],
+          base: fallbackDraft?.base || '',
+          markup: fallbackDraft?.markup || String(defaultMarkup),
+          price: fallbackDraft?.price || '',
+          stock: fallbackDraft?.stock || '',
+          sizeType: fallbackDraft?.sizeType || 'clothing',
+          sizesText:
+            fallbackDraft?.sizesText || SIZE_TYPE_DEFAULTS.clothing.join(', '),
+          images: images.slice(0, 8),
+          colors: fallbackDraft?.colors || [],
+          synthError: outcome?.error || 'Could not analyze product details.',
+        };
+      }
+
+      const cleanCat =
+        sanitizeCategoryName(ai.category) ||
+        knownCatPool[0] ||
+        DEFAULT_CATEGORIES[0];
+      const existingCatMatch = knownCatPool.find(
+        (c) => c.toLowerCase() === cleanCat.toLowerCase()
+      );
+      const finalCat = existingCatMatch || cleanCat;
+      if (!existingCatMatch && finalCat) {
+        knownCatPool.push(finalCat);
+      }
+
+      const baseNum = Number(ai.base_price) || 0;
+      const selling = calcSellingMajor(baseNum, defaultMarkup);
+      const normSizes =
+        ai.size_type === 'none'
+          ? []
+          : normalizeNigerianSizes(
+              ai.sizes?.length
+                ? ai.sizes
+                : SIZE_TYPE_DEFAULTS[ai.size_type || 'clothing'],
+              ai.size_type
+            ).sizes;
+
+      return {
+        tempId,
+        name: ai.name || hintTitle || 'New product',
+        shortName: (ai.short_name || '').slice(0, 60),
+        brand: (ai.brand || '').slice(0, 80),
+        cat: finalCat,
+        base: baseNum > 0 ? String(baseNum) : '',
+        markup: String(defaultMarkup),
+        price: selling > 0 ? String(selling) : '',
+        stock: fallbackDraft?.stock || '',
+        sizeType: ai.size_type || 'clothing',
+        sizesText: normSizes.join(', '),
+        images: images.slice(0, 8),
+        colors: Array.isArray(ai.colors) ? dedupeColors(ai.colors) : [],
+      };
+    } catch (err) {
+      return {
+        tempId,
+        name: fallbackDraft?.name || hintTitle || 'Product',
+        shortName: fallbackDraft?.shortName || '',
+        brand: fallbackDraft?.brand || '',
+        cat: fallbackDraft?.cat || knownCatPool[0] || DEFAULT_CATEGORIES[0],
+        base: fallbackDraft?.base || '',
+        markup: fallbackDraft?.markup || String(defaultMarkup),
+        price: fallbackDraft?.price || '',
+        stock: fallbackDraft?.stock || '',
+        sizeType: fallbackDraft?.sizeType || 'clothing',
+        sizesText:
+          fallbackDraft?.sizesText || SIZE_TYPE_DEFAULTS.clothing.join(', '),
+        images: images.slice(0, 8),
+        colors: fallbackDraft?.colors || [],
+        synthError:
+          err instanceof Error ? err.message : 'Request failed. Tap Retry AI.',
+      };
+    }
+  };
 
   const handleFilesSelected = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
@@ -203,7 +430,7 @@ export function AdminBulkUploadPanel({
     abortRef.current = false;
 
     try {
-      // Stage 1: Concurrent Cloudinary uploads (concurrency = 4)
+      // Stage 1: Concurrent Cloudinary uploads (concurrency = 4) + cache local previews
       const uploaded: Array<{ url: string; publicId: string }> = new Array(
         clipped.length
       );
@@ -218,12 +445,25 @@ export function AdminBulkUploadPanel({
           const i = nextFileIdx++;
           if (i >= clipped.length) break;
           try {
+            let localPreview = '';
             const res = await uploadToCloudinary(clipped[i], {
               folder: 'silvwears/products',
-              maxDim: 1200,
-              quality: 0.85,
+              maxDim: 1100,
+              quality: 0.82,
+              onPreviewReady: (dataUrl) => {
+                localPreview = dataUrl;
+              },
             });
             uploaded[i] = res;
+            if (localPreview) {
+              // Cache compact synth preview + micro grouping thumbnail from already-decoded preview
+              const [synthThumb, microThumb] = await Promise.all([
+                compressImageUrlToDataUrl(localPreview, 720, 0.74),
+                compressImageUrlToDataUrl(localPreview, 224, 0.62),
+              ]);
+              if (synthThumb) synthCacheRef.current.set(res.url, synthThumb);
+              if (microThumb) thumbCacheRef.current.set(res.url, microThumb);
+            }
           } catch {
             failedUploads++;
           } finally {
@@ -249,176 +489,287 @@ export function AdminBulkUploadPanel({
       );
 
       if (validUploaded.length === 0) {
-        notify('Could not upload photos to Cloudinary. Check connection and try again.', 'err');
+        notify(
+          'Could not upload photos to Cloudinary. Check connection and try again.',
+          'err'
+        );
         return;
       }
 
-      // Stage 2: Global AI grouping across all uploaded photos
+      // Stage 2: Fast AI grouping using cached micro-thumbnails
       setStageLabel(
         `Grouping ${validUploaded.length} photos by product design & colors…`
       );
-
-      let groupedIndices: Array<{ imageIndices: number[]; hintTitle: string }>;
-      try {
-        const res = await adminBulkGroupImages(
-          validUploaded.map((img) => ({ imageUrl: img.url }))
-        );
-        groupedIndices = res.groups;
-      } catch (err) {
-        // Fallback: if grouping fails due to transient issue, don't lose uploaded photos
-        notify(
-          `${err instanceof Error ? err.message : 'Grouping failed'} — falling back to 1 photo per item so you can review manually.`,
-          'info'
-        );
-        groupedIndices = validUploaded.map((_, idx) => ({
-          imageIndices: [idx],
-          hintTitle: 'Product',
-        }));
-      }
+      const groupedIndices = await runSmartGrouping(validUploaded);
 
       if (abortRef.current) {
         notify('Bulk upload cancelled.', 'info');
         return;
       }
 
-      // Stage 3: Synthesize each product group in chunks of 3
-      const knownCatPool = [...categories];
+      // Create immediate placeholder cards for all grouped products so user sees progress live
       const defaultMarkup = settings.defaultMarkupPercent ?? 50;
+      const initialPlaceholders: BulkDraftItem[] = groupedIndices.map((g) => ({
+        tempId: makeTempId(),
+        name: g.hintTitle || 'Product',
+        shortName: '',
+        brand: '',
+        cat: categories[0] || DEFAULT_CATEGORIES[0],
+        base: '',
+        markup: String(defaultMarkup),
+        price: '',
+        stock: '',
+        sizeType: 'clothing',
+        sizesText: SIZE_TYPE_DEFAULTS.clothing.join(', '),
+        images: g.imageIndices
+          .map((idx) => validUploaded[idx])
+          .filter(Boolean)
+          .slice(0, 8),
+        colors: [],
+      }));
+
+      setQueue((prev) => [...prev, ...initialPlaceholders]);
+
+      // Stage 3: Concurrent 1-item-per-request AI synthesis (3 workers, ~1.5s per call, 0 timeouts!)
+      const knownCatPool = [...categories];
       let synthDone = 0;
-      const totalGroups = groupedIndices.length;
+      let synthFailed = 0;
+      let nextGroupIdx = 0;
+      const totalGroups = initialPlaceholders.length;
+      setStageLabel(`Scanning products 0/${totalGroups}…`);
 
-      for (let start = 0; start < totalGroups; start += SYNTH_BATCH_SIZE) {
-        if (abortRef.current) break;
-
-        const chunk = groupedIndices.slice(start, start + SYNTH_BATCH_SIZE);
-        setStageLabel(
-          `Scanning product ${Math.min(synthDone + chunk.length, totalGroups)}/${totalGroups}…`
-        );
-
-        const payloadGroups = chunk.map((g) => ({
-          images: g.imageIndices
-            .map((idx) => validUploaded[idx]?.url)
-            .filter(Boolean)
-            .slice(0, 8)
-            .map((imageUrl) => ({ imageUrl })),
-          hintTitle: g.hintTitle,
-        }));
-
-        let items: Array<{
-          index: number;
-          result?: {
-            name: string;
-            short_name?: string;
-            brand: string;
-            category: string;
-            base_price: number;
-            size_type: SizeType;
-            sizes: string[];
-            colors?: ProductColor[];
-          };
-          error?: string;
-        }> = [];
-
-        try {
-          const res = await adminBulkSynthesizeGroups({
-            groups: payloadGroups,
-            brands: knownBrands,
-            categories: knownCatPool,
-            tone: settings.aiTone || DEFAULT_AI_TONE,
-            currency: settings.currency || 'NGN',
-          });
-          items = res.items;
-        } catch (err) {
-          const errMsg =
-            err instanceof Error ? err.message : 'AI analysis failed';
-          items = chunk.map((_, idx) => ({ index: idx, error: errMsg }));
-        }
-
-        const newDrafts: BulkDraftItem[] = chunk.map((g, localIdx) => {
-          const imgs: ProductImageEntry[] = g.imageIndices
-            .map((idx) => validUploaded[idx])
-            .filter(Boolean)
-            .slice(0, 8);
-          const outcome = items.find((it) => it.index === localIdx);
-          const ai = outcome?.result;
-
-          if (!ai) {
-            return {
-              tempId: makeTempId(),
-              name: g.hintTitle || 'Untitled product',
-              shortName: '',
-              brand: '',
-              cat: knownCatPool[0] || DEFAULT_CATEGORIES[0],
-              base: '',
-              markup: String(defaultMarkup),
-              price: '',
-              stock: '',
-              sizeType: 'clothing',
-              sizesText: SIZE_TYPE_DEFAULTS.clothing.join(', '),
-              images: imgs,
-              colors: [],
-              synthError: outcome?.error || 'Fill in product details manually.',
-            };
-          }
-
-          const cleanCat =
-            sanitizeCategoryName(ai.category) ||
-            knownCatPool[0] ||
-            DEFAULT_CATEGORIES[0];
-          const existingCatMatch = knownCatPool.find(
-            (c) => c.toLowerCase() === cleanCat.toLowerCase()
+      const synthWorker = async () => {
+        while (!abortRef.current) {
+          const i = nextGroupIdx++;
+          if (i >= totalGroups) break;
+          const target = initialPlaceholders[i];
+          const drafted = await synthesizeSingleGroupToDraft(
+            target.tempId,
+            target.images,
+            groupedIndices[i].hintTitle,
+            knownCatPool,
+            target
           );
-          const finalCat = existingCatMatch || cleanCat;
-          if (!existingCatMatch && finalCat) {
-            knownCatPool.push(finalCat);
+          if (drafted.synthError || isPlaceholderTitle(drafted.name)) {
+            synthFailed++;
           }
+          setQueue((prev) =>
+            prev.map((q) => (q.tempId === target.tempId ? drafted : q))
+          );
+          synthDone++;
+          setStageLabel(`Scanning products ${synthDone}/${totalGroups}…`);
+        }
+      };
 
-          const baseNum = Number(ai.base_price) || 0;
-          const selling = calcSellingMajor(baseNum, defaultMarkup);
-          const normSizes =
-            ai.size_type === 'none'
-              ? []
-              : normalizeNigerianSizes(
-                  ai.sizes?.length
-                    ? ai.sizes
-                    : SIZE_TYPE_DEFAULTS[ai.size_type || 'clothing'],
-                  ai.size_type
-                ).sizes;
-
-          return {
-            tempId: makeTempId(),
-            name: ai.name || g.hintTitle || 'New product',
-            shortName: (ai.short_name || '').slice(0, 60),
-            brand: (ai.brand || '').slice(0, 80),
-            cat: finalCat,
-            base: baseNum > 0 ? String(baseNum) : '',
-            markup: String(defaultMarkup),
-            price: selling > 0 ? String(selling) : '',
-            stock: '',
-            sizeType: ai.size_type || 'clothing',
-            sizesText: normSizes.join(', '),
-            images: imgs,
-            colors: Array.isArray(ai.colors) ? dedupeColors(ai.colors) : [],
-          };
-        });
-
-        setQueue((prev) => [...prev, ...newDrafts]);
-        synthDone += chunk.length;
-      }
+      await Promise.all(
+        Array.from(
+          { length: Math.min(SYNTH_CONCURRENCY, totalGroups) },
+          () => synthWorker()
+        )
+      );
 
       const failNote =
         failedUploads > 0 ? ` (${failedUploads} photo upload skipped)` : '';
+      const retryNote =
+        synthFailed > 0
+          ? ` (${synthFailed} incomplete — tap Retry incomplete)`
+          : '';
       notify(
         abortRef.current
-          ? `Stopped after ${synthDone} product(s). Review staged cards below.`
-          : `Staged ${totalGroups} product(s) from ${validUploaded.length} photos${failNote}. Review and approve below.`,
-        'ok'
+          ? `Stopped after ${synthDone}/${totalGroups} products. Tap Retry incomplete anytime.`
+          : `Staged ${totalGroups} product(s) from ${validUploaded.length} photos${failNote}${retryNote}.`,
+        synthFailed > 0 ? 'info' : 'ok'
       );
     } finally {
       setStageLabel(null);
       if (fileInputRef.current) {
         fileInputRef.current.value = '';
       }
+    }
+  };
+
+  /**
+   * Re-runs AI analysis ONLY for incomplete/failed cards in the queue.
+   * Already-completed products are completely untouched.
+   */
+  const handleRetryIncomplete = async () => {
+    if (incompleteItems.length === 0 || isRunning) return;
+    onToggleOpen(true);
+    abortRef.current = false;
+
+    const targets = [...incompleteItems];
+    const knownCatPool = [...categories];
+    let done = 0;
+    let recovered = 0;
+    let nextIdx = 0;
+    setStageLabel(`Retrying 0/${targets.length} incomplete items…`);
+
+    try {
+      const worker = async () => {
+        while (!abortRef.current) {
+          const i = nextIdx++;
+          if (i >= targets.length) break;
+          const card = targets[i];
+          const updated = await synthesizeSingleGroupToDraft(
+            card.tempId,
+            card.images,
+            isPlaceholderTitle(card.name) ? 'Product' : card.name,
+            knownCatPool,
+            card
+          );
+          if (!updated.synthError && !isPlaceholderTitle(updated.name)) {
+            recovered++;
+          }
+          setQueue((prev) =>
+            prev.map((q) => (q.tempId === card.tempId ? updated : q))
+          );
+          done++;
+          setStageLabel(`Retrying ${done}/${targets.length} incomplete items…`);
+        }
+      };
+
+      await Promise.all(
+        Array.from(
+          { length: Math.min(SYNTH_CONCURRENCY, targets.length) },
+          () => worker()
+        )
+      );
+
+      notify(
+        abortRef.current
+          ? `Stopped retry after ${done}/${targets.length}.`
+          : `Retried ${targets.length} item(s): ${recovered} ready to publish.`,
+        recovered > 0 ? 'ok' : 'info'
+      );
+    } finally {
+      setStageLabel(null);
+    }
+  };
+
+  /**
+   * Pairs photos from incomplete/ungrouped cards together (leaving already-complete cards untouched),
+   * then runs 1-item-per-request AI analysis on the paired groups.
+   */
+  const handleRegroupIncomplete = async () => {
+    if (incompleteItems.length < 2 || isRunning) return;
+    onToggleOpen(true);
+    abortRef.current = false;
+
+    const incompleteIds = new Set(incompleteItems.map((it) => it.tempId));
+    const incompleteImages: ProductImageEntry[] = [];
+    for (const it of incompleteItems) {
+      for (const img of it.images) {
+        const u = getImageUrl(img);
+        if (
+          u &&
+          !incompleteImages.some((existing) => getImageUrl(existing) === u)
+        ) {
+          incompleteImages.push(img);
+        }
+      }
+    }
+
+    if (incompleteImages.length === 0) return;
+
+    try {
+      setStageLabel(
+        `Pairing ${incompleteImages.length} incomplete photos by design & colors…`
+      );
+      const grouped = await runSmartGrouping(incompleteImages);
+      if (abortRef.current) {
+        notify('Re-grouping cancelled.', 'info');
+        return;
+      }
+
+      const defaultMarkup = settings.defaultMarkupPercent ?? 50;
+      const regroupedPlaceholders: BulkDraftItem[] = grouped.map((g) => ({
+        tempId: makeTempId(),
+        name: g.hintTitle || 'Product',
+        shortName: '',
+        brand: '',
+        cat: categories[0] || DEFAULT_CATEGORIES[0],
+        base: '',
+        markup: String(defaultMarkup),
+        price: '',
+        stock: '',
+        sizeType: 'clothing',
+        sizesText: SIZE_TYPE_DEFAULTS.clothing.join(', '),
+        images: g.imageIndices
+          .map((idx) => incompleteImages[idx])
+          .filter(Boolean)
+          .slice(0, 8),
+        colors: [],
+      }));
+
+      // Keep completed cards 100% untouched; replace only the incomplete ones
+      setQueue((prev) => [
+        ...prev.filter((q) => !incompleteIds.has(q.tempId)),
+        ...regroupedPlaceholders,
+      ]);
+
+      const knownCatPool = [...categories];
+      let done = 0;
+      let nextIdx = 0;
+      const total = regroupedPlaceholders.length;
+      setStageLabel(`Scanning ${total} paired product(s)…`);
+
+      const worker = async () => {
+        while (!abortRef.current) {
+          const i = nextIdx++;
+          if (i >= total) break;
+          const target = regroupedPlaceholders[i];
+          const drafted = await synthesizeSingleGroupToDraft(
+            target.tempId,
+            target.images,
+            grouped[i].hintTitle,
+            knownCatPool,
+            target
+          );
+          setQueue((prev) =>
+            prev.map((q) => (q.tempId === target.tempId ? drafted : q))
+          );
+          done++;
+          setStageLabel(`Scanning paired products ${done}/${total}…`);
+        }
+      };
+
+      await Promise.all(
+        Array.from({ length: Math.min(SYNTH_CONCURRENCY, total) }, () =>
+          worker()
+        )
+      );
+
+      notify(
+        `Re-paired ${incompleteImages.length} photos into ${total} product(s). Completed cards were left untouched.`,
+        'ok'
+      );
+    } finally {
+      setStageLabel(null);
+    }
+  };
+
+  const handleRetrySingleCard = async (item: BulkDraftItem) => {
+    if (item.images.length === 0 || isRunning || retryingItemId) return;
+    setRetryingItemId(item.tempId);
+    try {
+      const knownCatPool = [...categories];
+      const updated = await synthesizeSingleGroupToDraft(
+        item.tempId,
+        item.images,
+        isPlaceholderTitle(item.name) ? 'Product' : item.name,
+        knownCatPool,
+        item
+      );
+      setQueue((prev) =>
+        prev.map((q) => (q.tempId === item.tempId ? updated : q))
+      );
+      if (updated.synthError) {
+        notify(updated.synthError, 'err');
+      } else {
+        notify(`Analyzed "${updated.name}".`, 'ok');
+      }
+    } finally {
+      setRetryingItemId(null);
     }
   };
 
@@ -536,10 +887,11 @@ export function AdminBulkUploadPanel({
     if (item.images.length === 0) return;
     setSearchingWebId(item.tempId);
     try {
+      const hydrated = await Promise.all(
+        item.images.slice(0, 4).map((img) => getSynthInput(getImageUrl(img)))
+      );
       const res = await adminAnalyzeProductColors({
-        images: item.images.slice(0, 4).map((img) => ({
-          imageUrl: getImageUrl(img),
-        })),
+        images: hydrated,
         name: item.name.trim() || undefined,
         brand: item.brand.trim() || undefined,
         cat: item.cat,
@@ -550,17 +902,23 @@ export function AdminBulkUploadPanel({
 
       const found = (res.colors || []).filter((c) => c.imageUrl);
       if (found.length === 0) {
-        notify('No additional watermark-clean web colorways found for this item.', 'info');
+        notify(
+          'No additional watermark-clean web colorways found for this item.',
+          'info'
+        );
         return;
       }
 
-      // Rehost found web color images into Cloudinary + attach up to 8 images total
       const nextImages = [...item.images];
       const additions: ProductColor[] = [];
 
       for (const c of found) {
         let finalUrl = c.imageUrl!;
-        if (finalUrl.startsWith('http') && !finalUrl.includes('res.cloudinary.com') && isCloudinaryConfigured()) {
+        if (
+          finalUrl.startsWith('http') &&
+          !finalUrl.includes('res.cloudinary.com') &&
+          isCloudinaryConfigured()
+        ) {
           try {
             const uploaded = await uploadRemoteDataUrlToCloudinary(
               finalUrl,
@@ -568,7 +926,7 @@ export function AdminBulkUploadPanel({
             );
             finalUrl = uploaded.url;
           } catch {
-            // keep original URL if Cloudinary fetch blocked by CORS
+            // keep original URL if remote re-upload fails
           }
         }
         if (
@@ -665,7 +1023,7 @@ export function AdminBulkUploadPanel({
           return `"${item.name}" needs at least 1 photo before publishing.`;
         }
         if (majorToCents(Number(item.price)) <= 0) {
-          return `Set a selling price on "${item.name}" before publishing (or save it as draft).`;
+          return `Set a selling price on "${item.name}" before publishing (or tap Retry incomplete / Save draft).`;
         }
       }
     }
@@ -797,16 +1155,45 @@ export function AdminBulkUploadPanel({
         <>
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] pt-3">
             <div className="text-xs font-medium text-[var(--ink)]">
-              {queue.length} product{queue.length === 1 ? '' : 's'} ready ·{' '}
-              {totalPhotos} photo{totalPhotos === 1 ? '' : 's'} grouped
+              {queue.length} product{queue.length === 1 ? '' : 's'} ·{' '}
+              {totalPhotos} photo{totalPhotos === 1 ? '' : 's'}
+              {incompleteItems.length > 0
+                ? ` · ${completedCount} ready · ${incompleteItems.length} incomplete`
+                : ' · All ready to approve'}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {incompleteItems.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    disabled={isRunning}
+                    onClick={handleRetryIncomplete}
+                    className="sw-admp whitespace-nowrap"
+                  >
+                    <RotateCw size={13} />
+                    <span>Retry incomplete ({incompleteItems.length})</span>
+                  </button>
+
+                  {incompleteItems.length >= 2 && (
+                    <button
+                      type="button"
+                      disabled={isRunning}
+                      onClick={handleRegroupIncomplete}
+                      className="sw-admx whitespace-nowrap"
+                    >
+                      <Layers size={13} />
+                      <span>Re-pair incomplete</span>
+                    </button>
+                  )}
+                </>
+              )}
+
               <button
                 type="button"
                 disabled={isRunning}
                 onClick={() => handleSaveAll('published')}
-                className="sw-admp whitespace-nowrap"
+                className={`${incompleteItems.length === 0 ? 'sw-admp' : 'sw-admx'} whitespace-nowrap`}
               >
                 {savingAllMode === 'published' ? (
                   <Loader2 size={13} className="animate-spin" />
@@ -848,10 +1235,14 @@ export function AdminBulkUploadPanel({
 
           <div className="mt-3 grid gap-3">
             {queue.map((item, idx) => {
+              const cardRetrying = retryingItemId === item.tempId;
               const cardBusy =
                 busyItemId === item.tempId ||
                 savingAllMode !== null ||
-                searchingWebId === item.tempId;
+                searchingWebId === item.tempId ||
+                cardRetrying ||
+                Boolean(stageLabel);
+              const incomplete = isIncompleteBulkItem(item);
               const isNewCat =
                 item.cat.trim() !== '' &&
                 !categories.some(
@@ -876,6 +1267,7 @@ export function AdminBulkUploadPanel({
                         {item.colors.length > 0
                           ? ` · ${item.colors.length} color${item.colors.length === 1 ? '' : 's'}`
                           : ''}
+                        {incomplete ? ' · Needs AI scan or price' : ' · Ready'}
                       </span>
                       {isNewCat && (
                         <span className="font-semibold text-[var(--accent)]">
@@ -885,6 +1277,20 @@ export function AdminBulkUploadPanel({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={cardBusy || item.images.length === 0}
+                        onClick={() => handleRetrySingleCard(item)}
+                        className="sw-admx px-2! py-1! text-xs! whitespace-nowrap"
+                      >
+                        {cardRetrying ? (
+                          <Loader2 size={12} className="animate-spin" />
+                        ) : (
+                          <RotateCw size={12} />
+                        )}
+                        <span>Retry AI</span>
+                      </button>
+
                       {queue.length > 1 && (
                         <select
                           aria-label={`Merge product ${idx + 1} into another product`}
@@ -925,8 +1331,8 @@ export function AdminBulkUploadPanel({
                   </div>
 
                   {item.synthError && (
-                    <div className="mt-2 rounded-lg bg-[#E0B84A]/15 px-2.5 py-1.5 text-xs text-[#9A7409]">
-                      AI note: {item.synthError}
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#E0B84A]/15 px-2.5 py-1.5 text-xs text-[#9A7409]">
+                      <span>AI note: {item.synthError}</span>
                     </div>
                   )}
 

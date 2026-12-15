@@ -274,3 +274,60 @@ export async function uploadRemoteDataUrlToCloudinary(
     quality: 0.86,
   });
 }
+
+/**
+ * Loads an https:// or data: URL onto an HTML canvas and returns a compact
+ * JPEG data URL so Gemini analysis doesn't fail on strict CDN transforms or
+ * slow server-side downloads. Returns null silently if CORS blocks drawing.
+ */
+export async function compressImageUrlToDataUrl(
+  url: string,
+  maxDim: number = 768,
+  quality: number = 0.74
+): Promise<string | null> {
+  const clean = (url || '').trim();
+  if (!clean) return null;
+  if (clean.startsWith('data:image/') && clean.length < 180_000) {
+    return clean;
+  }
+
+  return new Promise<string | null>((resolve) => {
+    const img = new Image();
+    let settled = false;
+    const finish = (res: string | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(res);
+    };
+    const timer = window.setTimeout(() => finish(null), 5000);
+
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || img.width;
+        const h = img.naturalHeight || img.height;
+        if (!w || !h) {
+          finish(null);
+          return;
+        }
+        const scale = Math.min(1, maxDim / Math.max(w, h));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(w * scale));
+        canvas.height = Math.max(1, Math.round(h * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          finish(null);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        finish(canvas.toDataURL('image/jpeg', quality));
+      } catch {
+        finish(null);
+      }
+    };
+    img.onerror = () => finish(null);
+    img.src = clean;
+  });
+}
+

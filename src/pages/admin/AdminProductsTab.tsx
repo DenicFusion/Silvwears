@@ -30,6 +30,7 @@ import {
 } from '../../lib/api';
 import { AdminBulkUploadPanel } from './AdminBulkUploadPanel';
 import {
+  compressImageUrlToDataUrl,
   isCloudinaryConfigured,
   uploadRemoteDataUrlToCloudinary,
   uploadToCloudinary,
@@ -455,28 +456,42 @@ export function AdminProductsTab({
     });
   };
 
-  const buildImagePayload = (entries: ProductImageEntry[]) =>
-    entries
-      .slice(0, 8)
-      .map((entry) => {
+  const buildHydratedImagePayload = async (entries: ProductImageEntry[]) => {
+    const sliced = entries.slice(0, 8);
+    const results = await Promise.all(
+      sliced.map(async (entry) => {
         const url = getImageUrl(entry);
-        const cached = dataUrlCacheRef.current.get(url);
-        return cached
-          ? { image: cached, imageUrl: url }
-          : { imageUrl: url };
+        if (!url) return null;
+        let cached = dataUrlCacheRef.current.get(url);
+        if (!cached) {
+          const compressed = await compressImageUrlToDataUrl(url, 800, 0.78);
+          if (compressed) {
+            cached = compressed;
+            dataUrlCacheRef.current.set(url, compressed);
+          }
+        }
+        return cached ? { image: cached, imageUrl: url } : { imageUrl: url };
       })
-      .filter((x) => x.image || x.imageUrl);
+    );
+    return results.filter(
+      (x): x is { image?: string; imageUrl: string } => x !== null
+    );
+  };
 
   const handleSynthesize = async () => {
     if (!draft) return;
-    const payloadImages = buildImagePayload(draft.images);
-    if (payloadImages.length === 0) {
+    if (draft.images.length === 0) {
       notify('Upload a product image first, then tap AI Synthesize.', 'err');
       return;
     }
 
     setSynthesizing(true);
     try {
+      const payloadImages = await buildHydratedImagePayload(draft.images);
+      if (payloadImages.length === 0) {
+        notify('Upload a product image first, then tap AI Synthesize.', 'err');
+        return;
+      }
       const currentCategories = settings.categories?.length
         ? settings.categories
         : DEFAULT_CATEGORIES;
@@ -663,14 +678,18 @@ export function AdminProductsTab({
 
   const handleDetectColors = async () => {
     if (!draft) return;
-    const payloadImages = buildImagePayload(draft.images);
-    if (payloadImages.length === 0) {
+    if (draft.images.length === 0) {
       notify('Upload at least one photo first.', 'err');
       return;
     }
 
     setDetectingColors(true);
     try {
+      const payloadImages = await buildHydratedImagePayload(draft.images);
+      if (payloadImages.length === 0) {
+        notify('Upload at least one photo first.', 'err');
+        return;
+      }
       const { colors } = await adminAnalyzeProductColors({
         images: payloadImages,
         name: draft.name,
@@ -696,14 +715,14 @@ export function AdminProductsTab({
 
   const handleFindWebColors = async () => {
     if (!draft) return;
-    const payloadImages = buildImagePayload(draft.images);
-    if (payloadImages.length === 0 && !draft.name.trim()) {
+    if (draft.images.length === 0 && !draft.name.trim()) {
       notify('Add a product name or upload at least one photo first.', 'err');
       return;
     }
 
     setSearchingWebColors(true);
     try {
+      const payloadImages = await buildHydratedImagePayload(draft.images);
       const { colors } = await adminAnalyzeProductColors({
         images: payloadImages.length > 0 ? payloadImages : [{ imageUrl: '' }],
         name: draft.name,

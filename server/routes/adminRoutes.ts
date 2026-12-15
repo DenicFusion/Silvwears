@@ -1923,12 +1923,33 @@ async function resolveImageForGemini(
     throw new Error('Product image URL must be a public https:// image.');
   }
 
-  const fetchTarget = toFastVisionUrl(parsedUrl.toString(), visionWidth);
-  const imgRes = await fetch(fetchTarget, {
-    signal: AbortSignal.timeout(5000),
-    headers: { Accept: 'image/jpeg,image/png,image/webp,image/*;q=0.8' },
-  });
-  if (!imgRes.ok) {
+  const originalTarget = parsedUrl.toString();
+  const fastTarget = toFastVisionUrl(originalTarget, visionWidth);
+  const candidates =
+    fastTarget !== originalTarget
+      ? [fastTarget, originalTarget]
+      : [originalTarget];
+
+  let imgRes: globalThis.Response | null = null;
+  for (const target of candidates) {
+    try {
+      const attempt = await fetch(target, {
+        signal: AbortSignal.timeout(7000),
+        headers: {
+          Accept: 'image/jpeg,image/png,image/webp,image/*;q=0.8',
+          'User-Agent': 'silvwears-store/1.0',
+        },
+      });
+      if (attempt.ok) {
+        imgRes = attempt;
+        break;
+      }
+    } catch {
+      // try next fallback URL candidate
+    }
+  }
+
+  if (!imgRes || !imgRes.ok) {
     throw new Error('Could not load stored product photo for analysis.');
   }
   const ct = (imgRes.headers.get('content-type') || '').toLowerCase();
@@ -2304,6 +2325,7 @@ adminRouter.post(
               categories,
               tone,
               currency,
+              fastMode: true,
             });
 
             const mappedColors = mapDetectedColorsToUrls(result.colors, resolved);

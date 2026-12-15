@@ -6,7 +6,7 @@
   "functions": {
     "api/index.js": {
       "maxDuration": 60,
-      "includeFiles": "{firebase-applet-config.json,api/_app.cjs}"
+      "includeFiles": "{firebase-applet-config.json,api/_app.cjs,dist/index.html}"
     }
   },
   "rewrites": [
@@ -15,7 +15,11 @@
       "destination": "/api/index"
     },
     {
-      "source": "/((?!api/|assets/|src/assets/|robots\\.txt|favicon\\.ico|favicon\\.svg|favicon-32x32\\.png|favicon-192x192\\.png|apple-touch-icon\\.png).*)",
+      "source": "/product/:slug",
+      "destination": "/api/index?ogProduct=:slug"
+    },
+    {
+      "source": "/((?!api/|assets/|src/assets/|robots\\.txt|favicon\\.ico|favicon\\.svg|favicon-32x32\\.png|favicon-192x192\\.png|apple-touch-icon\\.png|og-brand\\.png).*)",
       "destination": "/index.html"
     }
   ]

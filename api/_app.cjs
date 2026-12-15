@@ -322,12 +322,9 @@ function handleServerError(res, err, fallbackMessage) {
   res.status(500).json({ error: message || fallbackMessage });
 }
 
-// server/routes/adminRoutes.ts
-var import_crypto3 = __toESM(require("crypto"), 1);
+// server/ogMeta.ts
 var import_fs2 = __toESM(require("fs"), 1);
 var import_path2 = __toESM(require("path"), 1);
-var import_express = require("express");
-var import_zod = require("zod");
 
 // src/shared/types.ts
 function getImageUrl(entry) {
@@ -367,6 +364,9 @@ function formatMoney(cents, currency = "USD") {
   });
   return `${negative ? "-" : ""}${sym}${formatted}`;
 }
+function centsToMajor(cents) {
+  return Math.round(cents) / 100;
+}
 function sanitizeDigits(input) {
   return String(input || "").replace(/[^0-9]/g, "");
 }
@@ -377,7 +377,7 @@ function sanitizeCategoryName(input) {
 // src/shared/defaults.ts
 var DEFAULT_CATEGORIES = ["Women", "Men", "Kids", "Accessories"];
 var SIZE_TYPE_DEFAULTS = {
-  clothing: ["S", "M", "L", "XL", "XXL"],
+  clothing: ["M", "L", "XL", "XXL", "XXXL"],
   shoes: ["38", "39", "40", "41", "42", "43", "44", "45", "46"],
   none: []
 };
@@ -421,30 +421,48 @@ var UK_TO_NG_SHOE = {
   "13": "47"
 };
 var US_DRESS_TO_LETTER = {
-  "0": "XS",
-  "2": "XS",
-  "4": "S",
-  "6": "S",
+  "0": "M",
+  "2": "M",
+  "4": "M",
+  "6": "M",
   "8": "M",
   "10": "M",
   "12": "L",
   "14": "XL",
   "16": "XXL",
-  "18": "XXXL"
+  "18": "XXXL",
+  "20": "XXXXL"
 };
+function normalizeClothingLetterSize(val) {
+  const upper = val.replace(/\s+/g, "").toUpperCase();
+  if (upper === "XXS" || upper === "XS" || upper === "S") {
+    return "";
+  }
+  if (upper === "2XL") return "XXL";
+  if (upper === "3XL") return "XXXL";
+  if (upper === "4XL") return "XXXXL";
+  if (/^(?:[5-9]XL|\d{2}XL|X{5,}L)$/.test(upper)) {
+    return "XXXXL";
+  }
+  if (/^(?:M|L|XL|XXL|XXXL|XXXXL)$/.test(upper)) {
+    return upper;
+  }
+  return val;
+}
 function convertSingleToNigerianSize(raw, sizeType) {
   const s = String(raw || "").replace(/\s+/g, " ").trim();
   if (!s) return "";
   const usMatch = s.match(/^(?:US|U\.S\.?)\s+(.+)$/i);
   if (usMatch) {
     const val = usMatch[1].trim();
-    if (sizeType === "shoes" || US_TO_NG_SHOE[val]) {
-      if (US_TO_NG_SHOE[val]) return US_TO_NG_SHOE[val];
-    }
     if (sizeType === "clothing" && US_DRESS_TO_LETTER[val]) {
       return US_DRESS_TO_LETTER[val];
     }
-    return val.toUpperCase();
+    if ((sizeType === "shoes" || sizeType !== "clothing") && US_TO_NG_SHOE[val]) {
+      return US_TO_NG_SHOE[val];
+    }
+    const upper = val.toUpperCase();
+    return sizeType === "clothing" ? normalizeClothingLetterSize(upper) : upper;
   }
   const ukMatch = s.match(/^(?:UK|U\.K\.?)\s+(.+)$/i);
   if (ukMatch) {
@@ -452,11 +470,15 @@ function convertSingleToNigerianSize(raw, sizeType) {
     if ((sizeType === "shoes" || UK_TO_NG_SHOE[val]) && UK_TO_NG_SHOE[val]) {
       return UK_TO_NG_SHOE[val];
     }
-    return val.toUpperCase();
+    const upper = val.toUpperCase();
+    return sizeType === "clothing" ? normalizeClothingLetterSize(upper) : upper;
   }
   const euMatch = s.match(/^(?:EU|EUR|NG)\s+(\d{2}(?:\.\d)?)$/i);
   if (euMatch) {
     return euMatch[1].replace(/\.0$/, "");
+  }
+  if (sizeType === "clothing") {
+    return normalizeClothingLetterSize(s);
   }
   return s;
 }
@@ -900,1002 +922,6 @@ function normalizeSeasonalSettings(raw) {
   };
 }
 
-// server/routes/adminRoutes.ts
-var import_firestore2 = require("firebase-admin/firestore");
-
-// server/gemini.ts
-var import_genai = require("@google/genai");
-var VALID_FALLBACK_MODELS = [
-  "gemini-4-hydrogen",
-  "gemini-3.5-flash-lite"
-];
-var DEPRECATED_MODEL_RE = /(gemini-1\.|gemini-2\.|gemini-pro$)/i;
-var BLOCKED_WATERMARK_HOSTS = [
-  "shutterstock.com",
-  "gettyimages.com",
-  "gettyimages.co.uk",
-  "alamy.com",
-  "istockphoto.com",
-  "dreamstime.com",
-  "123rf.com",
-  "depositphotos.com",
-  "vecteezy.com",
-  "canstockphoto.com",
-  "pond5.com",
-  "agefotostock.com",
-  "bigstockphoto.com",
-  "vectorstock.com",
-  "megapixl.com",
-  "colourbox.com",
-  "panthermedia.net"
-];
-var BAD_IMAGE_URL_RE = /(shutterstock|gettyimages|alamy|istockphoto|dreamstime|123rf|depositphotos|vecteezy|placeholder|no[-_]?image|avatar|favicon|sprite|spacer|1x1|blank\.|\.svg(\?|$)|\.gif(\?|$))/i;
-function getModelQueue(preferFast = false) {
-  const envModel = process.env.GEMINI_MODEL?.trim() || "";
-  const safePreferred = envModel && !DEPRECATED_MODEL_RE.test(envModel) ? envModel : preferFast ? "gemini-3.5-flash-lite" : "gemini-4-hydrogen";
-  const ordered = preferFast ? [safePreferred, "gemini-3.5-flash-lite", "gemini-4-hydrogen"] : [safePreferred, ...VALID_FALLBACK_MODELS];
-  return Array.from(new Set(ordered));
-}
-function getThinkingConfig(model) {
-  if (model === "gemini-4-hydrogen") {
-    return { thinkingLevel: import_genai.ThinkingLevel.LOW };
-  }
-  if (model === "gemini-3.5-flash-lite") {
-    return { thinkingLevel: import_genai.ThinkingLevel.MINIMAL };
-  }
-  return void 0;
-}
-function getGeminiClient() {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
-    throw new Error("GEMINI_API_KEY is not set on the server.");
-  }
-  return new import_genai.GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        "User-Agent": "aistudio-build"
-      }
-    }
-  });
-}
-function getErrorStatus(err) {
-  if (!err || typeof err !== "object") return void 0;
-  const e = err;
-  if (typeof e.status === "number") return e.status;
-  if (typeof e.code === "number") return e.code;
-  return void 0;
-}
-function isRetryableModelError(err) {
-  const status = getErrorStatus(err);
-  if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504 || status === 404) {
-    return true;
-  }
-  const msg = err instanceof Error ? err.message : String(err || "");
-  return msg.includes("503") || msg.includes("UNAVAILABLE") || msg.includes("high demand") || msg.includes("RESOURCE_EXHAUSTED") || msg.includes("429") || msg.includes("NOT_FOUND") || msg.includes("overloaded") || msg.includes("try again");
-}
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-function toTitleCaseCategory(raw) {
-  const clean = sanitizeCategoryName(raw);
-  if (!clean) return "";
-  return clean.split(/\s+/).map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(" ").slice(0, 40);
-}
-function sanitizeDetectedColors(rawColors, imageCount) {
-  if (!Array.isArray(rawColors)) return [];
-  const seen = /* @__PURE__ */ new Set();
-  const out = [];
-  for (const item of rawColors) {
-    if (!item || typeof item !== "object") continue;
-    const obj = item;
-    const cleanName = String(obj.name || "").replace(/["'<>|]/g, "").replace(/\s+/g, " ").trim().slice(0, 40);
-    if (!cleanName) continue;
-    const key = cleanName.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const rawIdx = typeof obj.imageIndex === "number" && Number.isFinite(obj.imageIndex) ? Math.round(obj.imageIndex) : null;
-    const validIdx = rawIdx !== null && rawIdx >= 0 && rawIdx < imageCount ? rawIdx : null;
-    out.push({
-      name: cleanName,
-      hex: normalizeHexColor(typeof obj.hex === "string" ? obj.hex : ""),
-      imageIndex: validIdx
-    });
-    if (out.length >= 20) break;
-  }
-  return out;
-}
-async function generateStructuredJson(parts, responseSchema, options) {
-  const ai = getGeminiClient();
-  const modelQueue = getModelQueue(Boolean(options?.preferFast));
-  let responseText = "";
-  let lastError = null;
-  for (let i = 0; i < modelQueue.length; i++) {
-    const model = modelQueue[i];
-    const thinkingConfig = getThinkingConfig(model);
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const response = await ai.models.generateContent({
-          model,
-          contents: { parts },
-          config: {
-            responseMimeType: "application/json",
-            responseSchema,
-            ...thinkingConfig ? { thinkingConfig } : {}
-          }
-        });
-        const text = response.text?.trim() || "";
-        if (!text) {
-          throw new Error("Empty response from Gemini.");
-        }
-        responseText = text;
-        break;
-      } catch (err) {
-        lastError = err;
-        if (!isRetryableModelError(err)) {
-          throw err;
-        }
-        if (attempt === 0) {
-          await sleep(400);
-        }
-      }
-    }
-    if (responseText) break;
-  }
-  if (!responseText) {
-    throw lastError || new Error("Empty response from Gemini. Please try again.");
-  }
-  return responseText;
-}
-function buildNumberedImageParts(prompt, images) {
-  const parts = [{ text: prompt }];
-  images.forEach((img, idx) => {
-    parts.push({ text: `Image ${idx}:` });
-    parts.push({
-      inlineData: {
-        mimeType: img.mimeType,
-        data: img.imageBase64
-      }
-    });
-  });
-  return parts;
-}
-async function synthesizeProductFromImage(input) {
-  const normalizedImages = Array.isArray(input.images) && input.images.length > 0 ? input.images.slice(0, 8) : input.imageBase64 ? [
-    {
-      imageBase64: input.imageBase64,
-      mimeType: input.mimeType || "image/jpeg"
-    }
-  ] : [];
-  if (normalizedImages.length === 0) {
-    throw new Error("No product images supplied for analysis.");
-  }
-  const cats = input.categories.slice(0, 50).map((c) => sanitizeCategoryName(c)).filter(Boolean);
-  const known = input.brands.slice(0, 100).map(String).filter(Boolean);
-  const prompt = `You are a product copywriter and fashion merchandiser for a clothing and accessories store. You are given ${normalizedImages.length} photo(s) of this product, labeled Image 0 through Image ${normalizedImages.length - 1}. Image 0 is the main cover photo.
-Analyze ALL uploaded photos and fill in the listing:
-Rules:
-- name: a refined, appealing product title (max 8 words). No brand in the title unless it is clearly visible on the item. Do not lock the title to a single color if multiple color variants are shown across the photos.
-- short_name: a crisp short label for product cards, 2 to 4 words and at most 28 characters (no brand unless essential).
-- brand: only if a logo or label is clearly visible; otherwise an empty string. If it matches one of these known brands, use that exact spelling: ${known.join(", ") || "(none)"}.
-- category: pick the best fit from the store's current categories (${cats.join(", ") || "Women, Men, Kids, Accessories"}). If nothing in that list fits the item well, return a new short category name (1 to 2 words, singular, Title Case, like "Hoodie" or "Wrist Watch").
-- description: a crisp promotional blurb of 10 to 20 words, in this tone: ${input.tone || "warm and confident"}. Plain text, no emojis, no hype claims you cannot see in the photos.
-- base_price: your estimate of the raw cost / market value as a number in ${input.currency || "NGN"}. It is only a starting point for the owner to review.
-- size_type: "clothing", "shoes" or "none".
-- sizes: ALWAYS use standard Nigerian retail sizes \u2014 NEVER use "US" or "UK" labels (do not write "US 7" or "UK 8"). For "shoes", use Nigerian/EU numbers like ["38", "39", "40", "41", "42", "43", "44", "45", "46"] (choose the realistic range for that footwear). For "clothing", use ["S", "M", "L", "XL", "XXL"] or standard waist numbers like ["30", "32", "34", "36", "38"]. For "none", return [].
-- colors: inspect EVERY image (Image 0 to Image ${normalizedImages.length - 1}) and list every distinct available color of the garment/accessory shown (ignore background props/walls/skin tones). For each color return:
-  - name: concise retail color name in Title Case (e.g. "Midnight Black", "Royal Blue", "Cream", "Olive Green").
-  - hex: accurate 6-digit hex color code (e.g. "#1E3A8A").
-  - imageIndex: integer index (0 to ${normalizedImages.length - 1}) of the photo that best showcases that color (multiple colors may point to the same imageIndex if shown side-by-side in one collage photo). Deduplicate identical colors across photos.`;
-  const responseSchema = {
-    type: import_genai.Type.OBJECT,
-    properties: {
-      name: { type: import_genai.Type.STRING },
-      short_name: { type: import_genai.Type.STRING },
-      brand: { type: import_genai.Type.STRING },
-      category: { type: import_genai.Type.STRING },
-      description: { type: import_genai.Type.STRING },
-      base_price: { type: import_genai.Type.NUMBER },
-      size_type: {
-        type: import_genai.Type.STRING,
-        enum: ["clothing", "shoes", "none"]
-      },
-      sizes: {
-        type: import_genai.Type.ARRAY,
-        items: { type: import_genai.Type.STRING }
-      },
-      colors: {
-        type: import_genai.Type.ARRAY,
-        items: {
-          type: import_genai.Type.OBJECT,
-          properties: {
-            name: { type: import_genai.Type.STRING },
-            hex: { type: import_genai.Type.STRING },
-            imageIndex: { type: import_genai.Type.INTEGER }
-          },
-          required: ["name", "hex", "imageIndex"]
-        }
-      }
-    },
-    required: [
-      "name",
-      "short_name",
-      "brand",
-      "category",
-      "description",
-      "base_price",
-      "size_type",
-      "sizes",
-      "colors"
-    ]
-  };
-  const parts = buildNumberedImageParts(prompt, normalizedImages);
-  const responseText = await generateStructuredJson(parts, responseSchema);
-  const parsed = JSON.parse(responseText);
-  const sizeType = parsed.size_type === "clothing" || parsed.size_type === "shoes" || parsed.size_type === "none" ? parsed.size_type : "none";
-  const rawName = String(parsed.name || "").trim().slice(0, 120);
-  const rawShortName = String(parsed.short_name || "").replace(/[<>|]/g, "").trim().slice(0, 28);
-  const rawCategory = toTitleCaseCategory(String(parsed.category || ""));
-  const matchedExisting = cats.find(
-    (c) => c.toLowerCase() === rawCategory.toLowerCase()
-  );
-  const rawSizes = Array.isArray(parsed.sizes) ? parsed.sizes.map((s) => String(s).trim()).filter(Boolean).slice(0, 20) : [];
-  const normalizedSizes = normalizeNigerianSizes(rawSizes, sizeType).sizes;
-  return {
-    name: rawName,
-    short_name: rawShortName,
-    brand: String(parsed.brand || "").trim().slice(0, 80),
-    category: matchedExisting || rawCategory || cats[0] || "Women",
-    description: String(parsed.description || "").trim().slice(0, 2e3),
-    base_price: typeof parsed.base_price === "number" && Number.isFinite(parsed.base_price) ? Math.max(0, parsed.base_price) : 0,
-    size_type: sizeType,
-    sizes: normalizedSizes,
-    colors: sanitizeDetectedColors(parsed.colors, normalizedImages.length)
-  };
-}
-async function analyzeProductColorsFromImages(images, context) {
-  const limited = images.slice(0, 8);
-  if (limited.length === 0) {
-    throw new Error("No product images supplied for color analysis.");
-  }
-  const label = [context?.name, context?.cat].filter(Boolean).join(" \xB7 ");
-  const prompt = `You are a fashion merchandiser analyzing ${limited.length} product photo(s)${label ? ` for "${label}"` : ""}, labeled Image 0 through Image ${limited.length - 1}.
-Inspect EVERY uploaded image carefully and identify all distinct product colors available for this item (focus ONLY on the garment, footwear, or accessory being sold \u2014 ignore backgrounds, walls, mannequins, or skin tones).
-Rules:
-- Return one entry per distinct color found across the images (deduplicate if multiple photos show the exact same color variant).
-- name: clear, shopper-friendly Title Case color name (max 3 words, e.g. "Midnight Black", "Royal Blue", "Sage Green", "Burgundy", "Off White").
-- hex: accurate 6-digit hex color code representing that fabric/material shade (e.g. "#1F2937").
-- imageIndex: integer (0 to ${limited.length - 1}) of the photo that best displays that color. If multiple colors are shown together in one collage/multi-item photo, map each of those colors to that photo's imageIndex.`;
-  const responseSchema = {
-    type: import_genai.Type.OBJECT,
-    properties: {
-      colors: {
-        type: import_genai.Type.ARRAY,
-        items: {
-          type: import_genai.Type.OBJECT,
-          properties: {
-            name: { type: import_genai.Type.STRING },
-            hex: { type: import_genai.Type.STRING },
-            imageIndex: { type: import_genai.Type.INTEGER }
-          },
-          required: ["name", "hex", "imageIndex"]
-        }
-      }
-    },
-    required: ["colors"]
-  };
-  const parts = buildNumberedImageParts(prompt, limited);
-  const responseText = await generateStructuredJson(parts, responseSchema);
-  const parsed = JSON.parse(responseText);
-  return sanitizeDetectedColors(parsed.colors, limited.length);
-}
-function isPublicWebHost(hostname) {
-  const h = hostname.toLowerCase();
-  if (!h || h === "localhost" || h === "0.0.0.0" || h === "::1" || h === "[::1]") {
-    return false;
-  }
-  if (h === "metadata.google.internal" || h.endsWith(".local") || h.endsWith(".internal")) {
-    return false;
-  }
-  if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(h)) {
-    return false;
-  }
-  const match172 = h.match(/^172\.(\d+)\./);
-  if (match172) {
-    const oct = Number(match172[1]);
-    if (oct >= 16 && oct <= 31) return false;
-  }
-  if (h.startsWith("[")) {
-    return false;
-  }
-  return true;
-}
-function isWatermarkOrStockUrl(rawUrl) {
-  const lower = rawUrl.toLowerCase();
-  if (BAD_IMAGE_URL_RE.test(lower)) return true;
-  try {
-    const u = new URL(rawUrl);
-    const host = u.hostname.toLowerCase();
-    return BLOCKED_WATERMARK_HOSTS.some(
-      (blocked) => host === blocked || host.endsWith(`.${blocked}`)
-    );
-  } catch {
-    return true;
-  }
-}
-function normalizeCandidateUrl(raw, baseUrl) {
-  const trimmed = raw.trim().replace(/&amp;/g, "&").replace(/\\u002F/g, "/").replace(/\\"/g, "");
-  if (!trimmed || trimmed.startsWith("data:")) return null;
-  try {
-    const resolved = new URL(trimmed, baseUrl);
-    if (resolved.protocol !== "https:") return null;
-    if (!isPublicWebHost(resolved.hostname)) return null;
-    const str = resolved.toString();
-    if (str.length > 1200 || isWatermarkOrStockUrl(str)) return null;
-    return str;
-  } catch {
-    return null;
-  }
-}
-var BROWSER_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-function extractImageUrlsFromHtml(html, pageUrl) {
-  const found = [];
-  const seen = /* @__PURE__ */ new Set();
-  const push = (raw) => {
-    const clean = normalizeCandidateUrl(raw, pageUrl);
-    if (!clean || seen.has(clean)) return;
-    seen.add(clean);
-    found.push(clean);
-  };
-  const metaMatches = html.matchAll(
-    /<meta[^>]+(?:property|name)=["'](?:og:image(?::secure_url)?|twitter:image(?::src)?)["'][^>]*content=["']([^"']+)["'][^>]*>/gi
-  );
-  for (const m of metaMatches) {
-    if (m[1]) push(m[1]);
-  }
-  const metaRevMatches = html.matchAll(
-    /<meta[^>]+content=["']([^"']+)["'][^>]*(?:property|name)=["'](?:og:image(?::secure_url)?|twitter:image(?::src)?)["'][^>]*>/gi
-  );
-  for (const m of metaRevMatches) {
-    if (m[1]) push(m[1]);
-  }
-  const ldMatches = html.matchAll(
-    /<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi
-  );
-  for (const m of ldMatches) {
-    const rawJson = m[1]?.trim();
-    if (!rawJson || rawJson.length > 1e5) continue;
-    try {
-      const parsed = JSON.parse(rawJson);
-      const collectLdImages = (node, depth = 0) => {
-        if (!node || depth > 5) return;
-        if (typeof node === "string" && /^https?:\/\//i.test(node)) {
-          push(node);
-          return;
-        }
-        if (Array.isArray(node)) {
-          for (const item of node.slice(0, 10)) collectLdImages(item, depth + 1);
-          return;
-        }
-        if (typeof node === "object") {
-          const rec = node;
-          if (rec.image !== void 0) collectLdImages(rec.image, depth + 1);
-          if (rec.contentUrl !== void 0) collectLdImages(rec.contentUrl, depth + 1);
-          if (rec.hasVariant !== void 0) collectLdImages(rec.hasVariant, depth + 1);
-          if (rec["@graph"] !== void 0) collectLdImages(rec["@graph"], depth + 1);
-        }
-      };
-      collectLdImages(parsed);
-    } catch {
-    }
-  }
-  const embeddedImgMatches = html.matchAll(
-    /https?:\\?\/\\?\/[^"'\s<>\\]+\.(?:jpe?g|png|webp)(?:\?[^"'\s<>\\]*)?/gi
-  );
-  for (const m of embeddedImgMatches) {
-    if (m[0]) push(m[0]);
-    if (found.length >= 16) break;
-  }
-  const srcsetMatches = html.matchAll(
-    /(?:data-srcset|srcset)=["']([^"']+)["']/gi
-  );
-  for (const m of srcsetMatches) {
-    const entries = String(m[1] || "").split(",").map((s) => s.trim().split(/\s+/)[0]).filter(Boolean);
-    if (entries.length > 0) {
-      push(entries[entries.length - 1]);
-    }
-    if (found.length >= 18) break;
-  }
-  const imgMatches = html.matchAll(
-    /<img[^>]+(?:src|data-src|data-original|data-lazy-src)=["']([^"']+\.(?:jpe?g|png|webp)[^"']*)["'][^>]*>/gi
-  );
-  for (const m of imgMatches) {
-    if (m[1]) push(m[1]);
-    if (found.length >= 20) break;
-  }
-  return found.slice(0, 14);
-}
-async function fetchCandidateImage(imageUrl, sourcePageUrl) {
-  if (isWatermarkOrStockUrl(imageUrl)) return null;
-  try {
-    const res = await fetch(imageUrl, {
-      redirect: "follow",
-      signal: AbortSignal.timeout(3200),
-      headers: {
-        "User-Agent": BROWSER_USER_AGENT,
-        Accept: "image/jpeg,image/png,image/webp;q=0.9"
-      }
-    });
-    if (!res.ok) return null;
-    const finalUrl = res.url || imageUrl;
-    const parsedFinal = new URL(finalUrl);
-    if (parsedFinal.protocol !== "https:" || !isPublicWebHost(parsedFinal.hostname) || isWatermarkOrStockUrl(finalUrl)) {
-      return null;
-    }
-    const ct = (res.headers.get("content-type") || "").toLowerCase();
-    let mimeType = null;
-    if (ct.includes("image/jpeg") || ct.includes("image/jpg")) {
-      mimeType = "image/jpeg";
-    } else if (ct.includes("image/png")) {
-      mimeType = "image/png";
-    } else if (ct.includes("image/webp")) {
-      mimeType = "image/webp";
-    }
-    if (!mimeType) return null;
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length < 3e3 || buf.length > 2 * 1024 * 1024) {
-      return null;
-    }
-    return {
-      imageBase64: buf.toString("base64"),
-      mimeType,
-      imageUrl: finalUrl,
-      sourcePageUrl
-    };
-  } catch {
-    return null;
-  }
-}
-async function searchBingImages(query) {
-  try {
-    const url = `https://www.bing.com/images/search?q=${encodeURIComponent(query)}&form=HDRSC3&first=1`;
-    const res = await fetch(url, {
-      redirect: "follow",
-      signal: AbortSignal.timeout(4500),
-      headers: {
-        "User-Agent": BROWSER_USER_AGENT,
-        "Accept-Language": "en-US,en;q=0.9",
-        Accept: "text/html,application/xhtml+xml"
-      }
-    });
-    if (!res.ok) return [];
-    const html = (await res.text()).slice(0, 12e5);
-    const out = [];
-    const seen = /* @__PURE__ */ new Set();
-    const metaAttrMatches = html.matchAll(/class=["']iusc["'][^>]*\bm=["']([^"']+)["']/gi);
-    for (const match of metaAttrMatches) {
-      const decoded = match[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;/g, "'");
-      try {
-        const meta = JSON.parse(decoded);
-        const rawImg = typeof meta.murl === "string" ? meta.murl : "";
-        const rawPage = typeof meta.purl === "string" ? meta.purl : "";
-        const cleanImg = normalizeCandidateUrl(rawImg, "https://www.bing.com");
-        if (!cleanImg || seen.has(cleanImg)) continue;
-        const cleanPage = rawPage && /^https:\/\//i.test(rawPage) && !isWatermarkOrStockUrl(rawPage) ? rawPage : cleanImg;
-        seen.add(cleanImg);
-        out.push({ imageUrl: cleanImg, sourcePageUrl: cleanPage });
-        if (out.length >= 12) break;
-      } catch {
-      }
-    }
-    if (out.length === 0) {
-      const murlMatches = html.matchAll(/murl&quot;:&quot;(https?:\/\/[^&]+)&quot;/gi);
-      for (const m of murlMatches) {
-        const cleanImg = normalizeCandidateUrl(m[1], "https://www.bing.com");
-        if (!cleanImg || seen.has(cleanImg)) continue;
-        seen.add(cleanImg);
-        out.push({ imageUrl: cleanImg, sourcePageUrl: cleanImg });
-        if (out.length >= 12) break;
-      }
-    }
-    return out;
-  } catch {
-    return [];
-  }
-}
-async function searchDuckDuckGoImages(query) {
-  try {
-    const pageRes = await fetch(
-      `https://duckduckgo.com/?q=${encodeURIComponent(query)}&iax=images&ia=images`,
-      {
-        redirect: "follow",
-        signal: AbortSignal.timeout(4500),
-        headers: { "User-Agent": BROWSER_USER_AGENT }
-      }
-    );
-    if (!pageRes.ok) return [];
-    const html = await pageRes.text();
-    const vqd = html.match(/vqd=(["']?)([0-9-]+)\1/)?.[2] || html.match(/vqd=([0-9-]+)/)?.[1];
-    if (!vqd) return [];
-    const jsonRes = await fetch(
-      `https://duckduckgo.com/i.js?l=us-en&o=json&q=${encodeURIComponent(query)}&vqd=${encodeURIComponent(vqd)}&f=,,,&p=1`,
-      {
-        redirect: "follow",
-        signal: AbortSignal.timeout(4500),
-        headers: {
-          "User-Agent": BROWSER_USER_AGENT,
-          Referer: "https://duckduckgo.com/",
-          Accept: "application/json"
-        }
-      }
-    );
-    if (!jsonRes.ok) return [];
-    const data = await jsonRes.json();
-    const out = [];
-    const seen = /* @__PURE__ */ new Set();
-    for (const item of data.results || []) {
-      const rawImg = typeof item.image === "string" ? item.image : "";
-      const cleanImg = normalizeCandidateUrl(rawImg, "https://duckduckgo.com");
-      if (!cleanImg || seen.has(cleanImg)) continue;
-      const rawPage = typeof item.url === "string" ? item.url : "";
-      const cleanPage = rawPage && /^https:\/\//i.test(rawPage) && !isWatermarkOrStockUrl(rawPage) ? rawPage : cleanImg;
-      seen.add(cleanImg);
-      out.push({ imageUrl: cleanImg, sourcePageUrl: cleanPage });
-      if (out.length >= 12) break;
-    }
-    return out;
-  } catch {
-    return [];
-  }
-}
-async function generateColorwaySearchQueries(input) {
-  const fallbackBase = [input.productLabel, input.cat].filter(Boolean).join(" ").trim();
-  const fallbackQueries = fallbackBase ? [
-    `${fallbackBase} different colors`,
-    `${fallbackBase} product photo`
-  ] : [];
-  try {
-    const prompt = `You are a fashion retail product sourcer.
-Product title/category: "${input.productLabel || input.cat || "fashion item"}"
-Already uploaded color(s): ${input.existingDesc || "none"}
-${input.coverImage ? "Inspect the attached product photo carefully (cut, collar, pockets, silhouette, material, graphic/accents)." : ""}
-Generate 3 short, clean e-commerce product image search queries (4 to 8 words each) to find clean retail photos of this same style in DIFFERENT available colors (for example: white, navy, olive, beige, grey, brown, burgundy) so the store owner can pick colorway photos.
-Rules:
-- Avoid mentioning already uploaded colors if searching for alternate colors (include 1 general style query without color, and 2 queries targeting popular contrasting colors like white/beige or navy/olive).
-- Do NOT include words like "watermark", "shutterstock", or "stock".
-Return JSON { "queries": string[] }.`;
-    const parts = [{ text: prompt }];
-    if (input.coverImage) {
-      parts.push({
-        inlineData: {
-          mimeType: input.coverImage.mimeType,
-          data: input.coverImage.imageBase64
-        }
-      });
-    }
-    const raw = await generateStructuredJson(
-      parts,
-      {
-        type: import_genai.Type.OBJECT,
-        properties: {
-          queries: {
-            type: import_genai.Type.ARRAY,
-            items: { type: import_genai.Type.STRING }
-          }
-        },
-        required: ["queries"]
-      },
-      { preferFast: true }
-    );
-    const parsed = JSON.parse(raw);
-    const clean = Array.isArray(parsed.queries) ? parsed.queries.map((q) => String(q || "").replace(/["<>]/g, "").trim()).filter((q) => q.length >= 3).slice(0, 3) : [];
-    return clean.length > 0 ? clean : fallbackQueries;
-  } catch {
-    return fallbackQueries;
-  }
-}
-async function findWebColorImagesForProduct(input) {
-  const ai = getGeminiClient();
-  const productLabel = [input.brand, input.name, input.cat].map((s) => (s || "").trim()).filter(Boolean).join(" ");
-  if (!productLabel && !input.coverImage) {
-    return [];
-  }
-  const existingDesc = (input.existingColors || []).map((c) => c.name.trim()).filter(Boolean).join(", ");
-  const queries = await generateColorwaySearchQueries({
-    productLabel,
-    cat: input.cat,
-    existingDesc,
-    coverImage: input.coverImage
-  });
-  const directLeads = [];
-  const seenImageUrls = /* @__PURE__ */ new Set();
-  if (queries.length > 0) {
-    const queryBatches = await Promise.all([
-      ...queries.slice(0, 3).map((q) => searchBingImages(q)),
-      searchDuckDuckGoImages(queries[0])
-    ]);
-    const maxLen = Math.max(0, ...queryBatches.map((b) => b.length));
-    for (let idx = 0; idx < maxLen; idx++) {
-      for (const batch of queryBatches) {
-        const lead = batch[idx];
-        if (!lead || seenImageUrls.has(lead.imageUrl)) continue;
-        seenImageUrls.add(lead.imageUrl);
-        directLeads.push(lead);
-        if (directLeads.length >= 14) break;
-      }
-      if (directLeads.length >= 14) break;
-    }
-  }
-  const directCandidates = [];
-  const imageLeads = [...directLeads];
-  if (imageLeads.length < 4) {
-    const searchPrompt = `Search the web for retail, brand, fashion store, or catalog product pages showing this fashion item and its available colorways:
-Item: "${productLabel || "apparel item shown in attached photo"}"
-Already uploaded color(s): ${existingDesc || "not specified"}
-Include direct product/colorway page URLs.`;
-    const searchParts = [{ text: searchPrompt }];
-    if (input.coverImage) {
-      searchParts.push({
-        inlineData: {
-          mimeType: input.coverImage.mimeType,
-          data: input.coverImage.imageBase64
-        }
-      });
-    }
-    const candidatePageUrls = [];
-    const seenPageUrls = /* @__PURE__ */ new Set();
-    const addPageUrl = (raw) => {
-      const clean = raw.trim().replace(/[),.;]+$/, "");
-      if (!clean) return;
-      try {
-        const u = new URL(clean);
-        if (u.protocol !== "https:") return;
-        if (!isPublicWebHost(u.hostname)) return;
-        if (isWatermarkOrStockUrl(clean)) return;
-        if (seenPageUrls.has(clean)) return;
-        seenPageUrls.add(clean);
-        candidatePageUrls.push(clean);
-      } catch {
-      }
-    };
-    for (const model of getModelQueue()) {
-      try {
-        const thinkingConfig = getThinkingConfig(model);
-        const searchRes = await ai.models.generateContent({
-          model,
-          contents: { parts: searchParts },
-          config: {
-            tools: [{ googleSearch: {} }],
-            ...thinkingConfig ? { thinkingConfig } : {}
-          }
-        });
-        const chunks = searchRes.candidates?.[0]?.groundingMetadata?.groundingChunks;
-        if (Array.isArray(chunks)) {
-          for (const chunk of chunks) {
-            if (typeof chunk?.web?.uri === "string") addPageUrl(chunk.web.uri);
-          }
-        }
-        const inlineUrls = (searchRes.text || "").match(/https:\/\/[^\s"'<>]+/g) || [];
-        for (const u of inlineUrls) addPageUrl(u);
-        break;
-      } catch (err) {
-        if (!isRetryableModelError(err)) break;
-      }
-    }
-    if (candidatePageUrls.length > 0) {
-      await Promise.allSettled(
-        candidatePageUrls.slice(0, 6).map(async (pageUrl) => {
-          try {
-            const res = await fetch(pageUrl, {
-              redirect: "follow",
-              signal: AbortSignal.timeout(4500),
-              headers: {
-                "User-Agent": BROWSER_USER_AGENT,
-                Accept: "text/html,application/xhtml+xml,image/jpeg,image/png,image/webp"
-              }
-            });
-            if (!res.ok) return;
-            const finalPageUrl = res.url || pageUrl;
-            const parsedFinal = new URL(finalPageUrl);
-            if (parsedFinal.protocol !== "https:" || !isPublicWebHost(parsedFinal.hostname) || isWatermarkOrStockUrl(finalPageUrl)) {
-              return;
-            }
-            const ct = (res.headers.get("content-type") || "").toLowerCase();
-            if (ct.startsWith("image/")) {
-              const mimeType = ct.includes("png") ? "image/png" : ct.includes("webp") ? "image/webp" : ct.includes("jpeg") || ct.includes("jpg") ? "image/jpeg" : null;
-              if (mimeType && !isWatermarkOrStockUrl(finalPageUrl)) {
-                const buf = Buffer.from(await res.arrayBuffer());
-                if (buf.length >= 3e3 && buf.length <= 4 * 1024 * 1024) {
-                  directCandidates.push({
-                    imageBase64: buf.toString("base64"),
-                    mimeType,
-                    imageUrl: finalPageUrl,
-                    sourcePageUrl: finalPageUrl
-                  });
-                }
-              }
-              return;
-            }
-            if (!ct.includes("html")) return;
-            const html = (await res.text()).slice(0, 42e4);
-            const extracted = extractImageUrlsFromHtml(html, finalPageUrl);
-            for (const imgUrl of extracted) {
-              if (!seenImageUrls.has(imgUrl)) {
-                seenImageUrls.add(imgUrl);
-                imageLeads.push({ imageUrl: imgUrl, sourcePageUrl: finalPageUrl });
-              }
-            }
-          } catch {
-          }
-        })
-      );
-    }
-  }
-  if (imageLeads.length === 0 && directCandidates.length === 0) {
-    return [];
-  }
-  const fetchedLeads = await Promise.all(
-    imageLeads.slice(0, 10).map((lead) => fetchCandidateImage(lead.imageUrl, lead.sourcePageUrl))
-  );
-  const candidates = [];
-  const usedFinalUrls = /* @__PURE__ */ new Set();
-  for (const item of [...directCandidates, ...fetchedLeads]) {
-    if (!item || usedFinalUrls.has(item.imageUrl)) continue;
-    usedFinalUrls.add(item.imageUrl);
-    candidates.push(item);
-    if (candidates.length >= 7) break;
-  }
-  if (candidates.length === 0) {
-    return [];
-  }
-  const auditPrompt = `You are a fashion merchandiser auditing web candidate images for admin review.
-${input.coverImage ? "Reference Product photo is shown first. " : ""}Product title: "${productLabel || "fashion item"}"${input.cat ? ` (category: ${input.cat})` : ""}.
-Below are ${candidates.length} candidate web photo(s) labeled Candidate 0 through Candidate ${candidates.length - 1}.
-
-For EACH candidate (0 to ${candidates.length - 1}), inspect carefully and judge:
-1. matchesProduct: true if this photo shows the same product OR a closely matching style/variant in the same garment/shoe type (including different colors, studio shots, hanger shots, or model shots). Return false ONLY if it is a completely unrelated category, website screenshot/UI chrome, blank graphic, brand logo icon, or size chart.
-2. watermarkSeverity:
-   - "clean": No visible watermark or stamp anywhere.
-   - "minor": Acceptable light corner brand/store watermark, small price badge, or faint mark that leaves the item clearly visible for admin review.
-   - "heavy": Dense tiled/diagonal stock-agency watermarks (X grids or big agency text stamps across the product itself).
-3. colorName: Title Case colorway name shown on the item (1-3 words, e.g. "Midnight Black", "Royal Blue", "Burgundy", "Cream White").
-4. hex: accurate 6-digit hex color code for the item's main colorway in that candidate photo.`;
-  const auditParts = [{ text: auditPrompt }];
-  if (input.coverImage) {
-    auditParts.push({ text: "Reference Product:" });
-    auditParts.push({
-      inlineData: {
-        mimeType: input.coverImage.mimeType,
-        data: input.coverImage.imageBase64
-      }
-    });
-  }
-  candidates.forEach((cand, idx) => {
-    auditParts.push({ text: `Candidate ${idx}:` });
-    auditParts.push({
-      inlineData: {
-        mimeType: cand.mimeType,
-        data: cand.imageBase64
-      }
-    });
-  });
-  const auditSchema = {
-    type: import_genai.Type.OBJECT,
-    properties: {
-      candidates: {
-        type: import_genai.Type.ARRAY,
-        items: {
-          type: import_genai.Type.OBJECT,
-          properties: {
-            candidateIndex: { type: import_genai.Type.INTEGER },
-            matchesProduct: { type: import_genai.Type.BOOLEAN },
-            watermarkSeverity: {
-              type: import_genai.Type.STRING,
-              enum: ["clean", "minor", "heavy"]
-            },
-            colorName: { type: import_genai.Type.STRING },
-            hex: { type: import_genai.Type.STRING }
-          },
-          required: [
-            "candidateIndex",
-            "matchesProduct",
-            "watermarkSeverity",
-            "colorName",
-            "hex"
-          ]
-        }
-      }
-    },
-    required: ["candidates"]
-  };
-  const auditText = await generateStructuredJson(auditParts, auditSchema, {
-    preferFast: true
-  });
-  const parsedAudit = JSON.parse(auditText);
-  const scored = [];
-  for (const verdict of parsedAudit.candidates || []) {
-    if (!verdict.matchesProduct || verdict.watermarkSeverity === "heavy") continue;
-    const idx = typeof verdict.candidateIndex === "number" ? Math.round(verdict.candidateIndex) : -1;
-    if (idx < 0 || idx >= candidates.length) continue;
-    const cleanName = String(verdict.colorName || "").replace(/["'<>|]/g, "").replace(/\s+/g, " ").trim().slice(0, 40);
-    if (!cleanName) continue;
-    const cand = candidates[idx];
-    scored.push({
-      name: cleanName,
-      hex: normalizeHexColor(verdict.hex),
-      imageUrl: cand.imageUrl,
-      sourcePageUrl: cand.sourcePageUrl,
-      watermarkStatus: verdict.watermarkSeverity === "minor" ? "minor" : "clean"
-    });
-  }
-  scored.sort((a, b) => {
-    if (a.watermarkStatus === b.watermarkStatus) return 0;
-    return a.watermarkStatus === "clean" ? -1 : 1;
-  });
-  const out = [];
-  const seenColorNames = /* @__PURE__ */ new Set();
-  for (const item of scored) {
-    const key = item.name.toLowerCase();
-    if (seenColorNames.has(key)) continue;
-    seenColorNames.add(key);
-    out.push(item);
-    if (out.length >= 6) break;
-  }
-  return out;
-}
-async function removeWatermarkWithAi(image) {
-  const ai = getGeminiClient();
-  const prompt = "Remove any watermarks, corner logos, text stamps, and promotional badges from this product photo while preserving the exact product design, colors, textures, background, and lighting naturally.";
-  try {
-    const response = await ai.models.generateContent({
-      model: "gemini-3.1-flash-lite-image",
-      contents: {
-        parts: [
-          {
-            inlineData: {
-              mimeType: image.mimeType,
-              data: image.imageBase64
-            }
-          },
-          { text: prompt }
-        ]
-      }
-    });
-    for (const part of response.candidates?.[0]?.content?.parts ?? []) {
-      if (part.thought) continue;
-      if (part.inlineData?.data) {
-        const mimeRaw = (part.inlineData.mimeType || "image/png").toLowerCase();
-        const mimeType = mimeRaw.includes("webp") ? "image/webp" : mimeRaw.includes("jpeg") || mimeRaw.includes("jpg") ? "image/jpeg" : "image/png";
-        return {
-          imageBase64: part.inlineData.data,
-          mimeType
-        };
-      }
-    }
-    throw new Error("AI image editor did not return a cleaned image.");
-  } catch (err) {
-    const status = getErrorStatus(err);
-    const msg = err instanceof Error ? err.message : String(err || "");
-    if (status === 400 || status === 403 || status === 404 || status === 429 || msg.includes("PERMISSION_DENIED") || msg.includes("RESOURCE_EXHAUSTED") || msg.includes("API_KEY_INVALID") || msg.includes("NOT_FOUND")) {
-      throw new Error(
-        "AI watermark removal requires a paid GEMINI_API_KEY in Settings -> Secrets. You can still approve this photo as-is or upload another."
-      );
-    }
-    throw err;
-  }
-}
-
-// server/korapay.ts
-var KORAPAY_API_BASE = "https://api.korapay.com";
-async function initializeKorapayCharge(params) {
-  const res = await fetch(
-    `${KORAPAY_API_BASE}/merchant/api/v1/charges/initialize`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${params.secretKey}`,
-        "Content-Type": "application/json",
-        Accept: "application/json"
-      },
-      body: JSON.stringify({
-        amount: params.amountMajor,
-        currency: params.currency,
-        reference: params.reference,
-        narration: params.narration,
-        redirect_url: params.redirectUrl,
-        notification_url: params.notificationUrl,
-        customer: {
-          name: params.customerName,
-          email: params.customerEmail
-        },
-        merchant_bears_cost: false
-      }),
-      signal: AbortSignal.timeout(15e3)
-    }
-  );
-  const json = await res.json().catch(() => null);
-  if (!res.ok || !json?.status || !json?.data?.checkout_url) {
-    throw new Error(
-      json?.message || `Korapay initialization failed (HTTP ${res.status}).`
-    );
-  }
-  return {
-    reference: json.data.reference || params.reference,
-    checkoutUrl: json.data.checkout_url
-  };
-}
-async function verifyKorapayCharge(secretKey, reference) {
-  const res = await fetch(
-    `${KORAPAY_API_BASE}/merchant/api/v1/charges/${encodeURIComponent(reference)}`,
-    {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${secretKey}`,
-        Accept: "application/json"
-      },
-      signal: AbortSignal.timeout(15e3)
-    }
-  );
-  const json = await res.json().catch(() => null);
-  if (!res.ok || !json?.status || !json?.data) {
-    return {
-      ok: false,
-      status: "unknown",
-      reference,
-      amountMajor: 0,
-      currency: "",
-      rawMessage: json?.message || `Korapay verification returned HTTP ${res.status}`
-    };
-  }
-  const d = json.data;
-  const amountVal = Number(d.amount_paid ?? d.amount ?? 0);
-  return {
-    ok: true,
-    status: String(d.status || "").toLowerCase(),
-    reference: String(d.reference || reference),
-    amountMajor: Number.isFinite(amountVal) ? amountVal : 0,
-    currency: String(d.currency || "").toUpperCase(),
-    paymentMethod: d.payment_method ? String(d.payment_method) : void 0,
-    rawMessage: json.message
-  };
-}
-async function testKorapayConnection(secretKey) {
-  try {
-    const res = await fetch(
-      `${KORAPAY_API_BASE}/merchant/api/v1/charges/sw-conn-check-000000`,
-      {
-        method: "GET",
-        headers: {
-          Authorization: `Bearer ${secretKey}`,
-          Accept: "application/json"
-        },
-        signal: AbortSignal.timeout(1e4)
-      }
-    );
-    if (res.status === 401 || res.status === 403) {
-      return {
-        ok: false,
-        message: "Authentication failed. Check your Korapay secret key and mode."
-      };
-    }
-    if (res.status === 404 || res.status === 400 || res.ok) {
-      return {
-        ok: true,
-        message: "Connection verified with Korapay API."
-      };
-    }
-    return {
-      ok: false,
-      message: `Korapay returned unexpected status (${res.status}).`
-    };
-  } catch {
-    return {
-      ok: false,
-      message: "Could not reach Korapay API. Check network connectivity."
-    };
-  }
-}
-
 // server/crypto.ts
 var import_crypto = __toESM(require("crypto"), 1);
 var ALGORITHM = "aes-256-gcm";
@@ -1966,6 +992,147 @@ function verifyKorapayWebhookSignature(payloadData, receivedSignature, secretKey
     return false;
   }
   return import_crypto.default.timingSafeEqual(expectedBuf, actualBuf);
+}
+
+// server/korapay.ts
+var KORAPAY_API_BASE = "https://api.korapay.com";
+function doesKorapayPaymentMatchOrder(order, verified) {
+  const expectedRefs = [order.reference, order.korapayReference].filter(Boolean);
+  if (!expectedRefs.includes(verified.reference)) {
+    return { ok: false, mismatchReason: "Payment reference mismatch." };
+  }
+  if (verified.currency.toUpperCase() !== order.currency.toUpperCase()) {
+    return { ok: false, mismatchReason: "Payment currency mismatch." };
+  }
+  const principalCents = Math.round(verified.amountMajor * 100);
+  const customerPaidCents = Math.round(
+    (verified.amountPaidMajor || verified.amountMajor) * 100
+  );
+  const feeCents = Math.round((verified.feeMajor || 0) * 100);
+  if (customerPaidCents < order.totalCents - 1) {
+    return { ok: false, mismatchReason: "Payment amount mismatch." };
+  }
+  const principalMatches = Math.abs(principalCents - order.totalCents) <= 1;
+  const paidMatchesExactly = Math.abs(customerPaidCents - order.totalCents) <= 1;
+  const netOfFeeMatches = feeCents > 0 && Math.abs(customerPaidCents - feeCents - order.totalCents) <= 1;
+  if (!principalMatches && !paidMatchesExactly && !netOfFeeMatches) {
+    return { ok: false, mismatchReason: "Payment amount mismatch." };
+  }
+  return { ok: true };
+}
+async function initializeKorapayCharge(params) {
+  const res = await fetch(
+    `${KORAPAY_API_BASE}/merchant/api/v1/charges/initialize`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${params.secretKey}`,
+        "Content-Type": "application/json",
+        Accept: "application/json"
+      },
+      body: JSON.stringify({
+        amount: params.amountMajor,
+        currency: params.currency,
+        reference: params.reference,
+        narration: params.narration,
+        redirect_url: params.redirectUrl,
+        notification_url: params.notificationUrl,
+        customer: {
+          name: params.customerName,
+          email: params.customerEmail
+        },
+        merchant_bears_cost: false
+      }),
+      signal: AbortSignal.timeout(15e3)
+    }
+  );
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.status || !json?.data?.checkout_url) {
+    throw new Error(
+      json?.message || `Korapay initialization failed (HTTP ${res.status}).`
+    );
+  }
+  return {
+    reference: json.data.reference || params.reference,
+    checkoutUrl: json.data.checkout_url
+  };
+}
+async function verifyKorapayCharge(secretKey, reference) {
+  const res = await fetch(
+    `${KORAPAY_API_BASE}/merchant/api/v1/charges/${encodeURIComponent(reference)}`,
+    {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${secretKey}`,
+        Accept: "application/json"
+      },
+      signal: AbortSignal.timeout(15e3)
+    }
+  );
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.status || !json?.data) {
+    return {
+      ok: false,
+      status: "unknown",
+      reference,
+      amountMajor: 0,
+      amountPaidMajor: 0,
+      feeMajor: 0,
+      currency: "",
+      rawMessage: json?.message || `Korapay verification returned HTTP ${res.status}`
+    };
+  }
+  const d = json.data;
+  const principalVal = Number(d.amount ?? d.amount_paid ?? 0);
+  const paidVal = Number(d.amount_paid ?? d.amount ?? 0);
+  const feeVal = Number(d.fee ?? 0);
+  return {
+    ok: true,
+    status: String(d.status || "").toLowerCase(),
+    reference: String(d.reference || reference),
+    amountMajor: Number.isFinite(principalVal) ? principalVal : 0,
+    amountPaidMajor: Number.isFinite(paidVal) ? paidVal : 0,
+    feeMajor: Number.isFinite(feeVal) ? feeVal : 0,
+    currency: String(d.currency || "").toUpperCase(),
+    paymentMethod: d.payment_method ? String(d.payment_method) : void 0,
+    rawMessage: json.message
+  };
+}
+async function testKorapayConnection(secretKey) {
+  try {
+    const res = await fetch(
+      `${KORAPAY_API_BASE}/merchant/api/v1/charges/sw-conn-check-000000`,
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${secretKey}`,
+          Accept: "application/json"
+        },
+        signal: AbortSignal.timeout(1e4)
+      }
+    );
+    if (res.status === 401 || res.status === 403) {
+      return {
+        ok: false,
+        message: "Authentication failed. Check your Korapay secret key and mode."
+      };
+    }
+    if (res.status === 404 || res.status === 400 || res.ok) {
+      return {
+        ok: true,
+        message: "Connection verified with Korapay API."
+      };
+    }
+    return {
+      ok: false,
+      message: `Korapay returned unexpected status (${res.status}).`
+    };
+  } catch {
+    return {
+      ok: false,
+      message: "Could not reach Korapay API. Check network connectivity."
+    };
+  }
 }
 
 // server/storeService.ts
@@ -2249,14 +1416,114 @@ async function listItemRequests(limitCount = 200) {
   const snap = await adminDb.collection("item_requests").orderBy("createdAt", "desc").limit(limitCount).get();
   return snap.docs.map((d) => ({ ...d.data(), id: d.id }));
 }
+async function markOrderVerifiedPaid(orderRef, verified, source) {
+  const result = await adminDb.runTransaction(async (tx) => {
+    const snap = await tx.get(orderRef);
+    if (!snap.exists) {
+      return { ok: false, mismatchReason: "Order not found." };
+    }
+    const order = { ...snap.data(), id: snap.id };
+    if (order.paymentVerified && order.status !== "Cancelled") {
+      return { ok: true, order, newlyPaid: false };
+    }
+    if (order.status === "Cancelled" && (order.paymentVerified || Array.isArray(order.refunds) && order.refunds.length > 0)) {
+      return { ok: false, mismatchReason: "Order was already cancelled or refunded." };
+    }
+    const match = doesKorapayPaymentMatchOrder(order, verified);
+    if (!match.ok) {
+      return { ok: false, mismatchReason: match.mismatchReason };
+    }
+    const now = Date.now();
+    let stockReleased = order.stockReleased;
+    if (order.status === "Cancelled" && order.stockReleased && order.items.length > 0) {
+      const qtyMap = /* @__PURE__ */ new Map();
+      for (const item of order.items) {
+        qtyMap.set(item.productId, (qtyMap.get(item.productId) || 0) + item.qty);
+      }
+      const pids = Array.from(qtyMap.keys());
+      const pRefs = pids.map((pid) => adminDb.collection("products").doc(pid));
+      const pSnaps = await Promise.all(pRefs.map((r) => tx.get(r)));
+      pSnaps.forEach((ps, idx) => {
+        if (!ps.exists) return;
+        const pData = ps.data();
+        if (typeof pData.stockQty === "number") {
+          const nextStock = Math.max(0, pData.stockQty - (qtyMap.get(pids[idx]) || 0));
+          tx.update(ps.ref, {
+            stockQty: nextStock,
+            outOfStock: nextStock <= 0 ? true : pData.outOfStock,
+            updatedAt: now
+          });
+        }
+      });
+      stockReleased = false;
+    }
+    const cleanedNote = (order.note || "").replace(/\s*·\s*Auto-cancelled \(payment expired\)/g, "").replace(/^Auto-cancelled after 30-minute unpaid checkout window$/g, "").trim();
+    const nextStatus = order.status === "New" || order.status === "Cancelled" ? "Paid" : order.status;
+    const updated = {
+      status: nextStatus,
+      paymentVerified: true,
+      paymentMethod: verified.paymentMethod ? `Korapay (${verified.paymentMethod})` : "Korapay",
+      korapayReference: verified.reference,
+      korapayChannel: verified.paymentMethod || "korapay",
+      stockReleased,
+      note: cleanedNote,
+      expiresAt: null,
+      updatedAt: now
+    };
+    tx.update(orderRef, updated);
+    return {
+      ok: true,
+      order: { ...order, ...updated },
+      newlyPaid: true
+    };
+  });
+  if (result.ok && result.newlyPaid && result.order) {
+    await recordActivity(
+      "korapay",
+      `payment.verified.${source}`,
+      `${result.order.orderNo} verified PAID via Korapay (${formatMoney(result.order.totalCents, result.order.currency)}, ref: ${verified.reference})`
+    );
+  }
+  return result;
+}
 async function releaseExpiredOrders() {
   const now = Date.now();
   const snap = await adminDb.collection("orders").where("status", "==", "New").limit(50).get();
-  let releasedCount = 0;
-  for (const docSnap of snap.docs) {
+  const expiredDocs = snap.docs.filter((docSnap) => {
     const order = docSnap.data();
-    if (!order.expiresAt || order.expiresAt > now || !order.stockReserved || order.stockReleased || order.paymentVerified) {
-      continue;
+    return Boolean(
+      order.expiresAt && order.expiresAt <= now && order.stockReserved && !order.stockReleased && !order.paymentVerified
+    );
+  });
+  if (expiredDocs.length === 0) return 0;
+  const hasKorapayCandidate = expiredDocs.some((docSnap) => {
+    const order = docSnap.data();
+    return Boolean(order.korapayReference || order.paymentMethod?.startsWith("Korapay"));
+  });
+  const korapaySecret = hasKorapayCandidate ? await getDecryptedKorapaySecret().catch(() => null) : null;
+  let releasedCount = 0;
+  for (const docSnap of expiredDocs) {
+    const order = docSnap.data();
+    const isKorapay = Boolean(
+      order.korapayReference || order.paymentMethod?.startsWith("Korapay")
+    );
+    if (korapaySecret && isKorapay) {
+      const refToVerify = order.korapayReference || order.reference;
+      if (refToVerify) {
+        const verified = await verifyKorapayCharge(korapaySecret, refToVerify).catch(
+          () => null
+        );
+        if (verified?.ok && verified.status === "success") {
+          const outcome = await markOrderVerifiedPaid(
+            docSnap.ref,
+            verified,
+            "expiry_guard"
+          ).catch(() => null);
+          if (outcome?.ok) {
+            continue;
+          }
+        }
+      }
     }
     const released = await adminDb.runTransaction(async (tx) => {
       const freshOrderSnap = await tx.get(docSnap.ref);
@@ -2324,6 +1591,1334 @@ function getSiteUrl(reqOrigin) {
     return `https://${vercelHost.replace(/^https?:\/\//, "").replace(/\/+$/, "")}`;
   }
   return "http://localhost:3000";
+}
+
+// server/ogMeta.ts
+function getPublicOrigin(req) {
+  const protoHeader = req.headers["x-forwarded-proto"]?.split(",")[0]?.trim();
+  const proto = protoHeader || req.protocol || "https";
+  const hostHeader = req.headers["x-forwarded-host"]?.split(",")[0]?.trim();
+  const host = hostHeader || req.get("host");
+  const reqOrigin = host ? `${proto}://${host}` : "";
+  return getSiteUrl(reqOrigin);
+}
+function escapeAttr(raw) {
+  return raw.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+function escapeHtml(raw) {
+  return raw.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+function safeJsonLd(obj) {
+  return JSON.stringify(obj).replace(/</g, "\\u003c");
+}
+async function findPublishedProductBySlugOrId(slugOrId) {
+  const clean = slugOrId.trim().slice(0, 120);
+  if (!clean || !/^[a-zA-Z0-9_-]{1,120}$/.test(clean)) {
+    return null;
+  }
+  try {
+    const directSnap = await adminDb.collection("products").doc(clean).get();
+    if (directSnap.exists) {
+      const data = { ...directSnap.data(), id: directSnap.id };
+      if (data.status !== "draft") {
+        return data;
+      }
+      return null;
+    }
+    const bySlug = await adminDb.collection("products").where("slug", "==", clean).limit(1).get();
+    if (!bySlug.empty) {
+      const doc = bySlug.docs[0];
+      const data = { ...doc.data(), id: doc.id };
+      if (data.status !== "draft") {
+        return data;
+      }
+    }
+  } catch {
+  }
+  return null;
+}
+function pickProductPreviewImage(product, origin) {
+  const candidates = [];
+  for (const entry of product.images || []) {
+    const u = getImageUrl(entry);
+    if (u) candidates.push(u);
+  }
+  for (const col of product.colors || []) {
+    const u = col.imageUrl?.trim();
+    if (u) candidates.push(u);
+  }
+  for (const raw of candidates) {
+    if (raw.startsWith("https://") || raw.startsWith("http://")) {
+      return raw;
+    }
+    if (raw.startsWith("/")) {
+      return `${origin}${raw}`;
+    }
+  }
+  return `${origin}/og-brand.png`;
+}
+async function buildProductOgMeta(slugOrId, origin) {
+  const [product, settings] = await Promise.all([
+    findPublishedProductBySlugOrId(slugOrId),
+    getPublicSettings().catch(() => null)
+  ]);
+  const storeName = settings?.storeName || "Silv Wears";
+  const currency = settings?.currency || "NGN";
+  const brandImage = `${origin}/og-brand.png`;
+  if (!product) {
+    return {
+      title: `${storeName} \u2014 Clothing & accessories for the whole family`,
+      description: "Clothing and accessories for women, men, and kids. Shop online with Korapay or order via WhatsApp.",
+      imageUrl: brandImage,
+      imageAlt: `${storeName} storefront logo`,
+      canonicalUrl: `${origin}/`,
+      siteName: storeName,
+      type: "website",
+      jsonLd: {
+        "@context": "https://schema.org",
+        "@type": "Store",
+        name: storeName,
+        url: `${origin}/`,
+        image: brandImage
+      }
+    };
+  }
+  const priceFormatted = formatMoney(product.priceCents, currency);
+  const imageUrl = pickProductPreviewImage(product, origin);
+  const slugPath = encodeURIComponent(product.slug || product.id);
+  const canonicalUrl = `${origin}/product/${slugPath}`;
+  const isAvailable = !product.outOfStock && (typeof product.stockQty !== "number" || product.stockQty > 0);
+  const metaBits = [
+    priceFormatted,
+    product.brand ? `${product.brand}` : "",
+    product.cat ? `${product.cat}` : "",
+    isAvailable ? `Shop online on ${storeName}` : `Currently out of stock`
+  ].filter(Boolean);
+  return {
+    title: `${product.name} (${priceFormatted}) \u2014 ${storeName}`,
+    description: metaBits.join(" \xB7 ").slice(0, 160),
+    imageUrl,
+    imageAlt: product.name,
+    canonicalUrl,
+    siteName: storeName,
+    type: "product",
+    priceAmount: centsToMajor(product.priceCents),
+    priceCurrency: currency,
+    availability: isAvailable ? "in stock" : "out of stock",
+    jsonLd: {
+      "@context": "https://schema.org",
+      "@type": "Product",
+      name: product.name,
+      image: [imageUrl],
+      category: product.cat,
+      ...product.brand ? { brand: { "@type": "Brand", name: product.brand } } : {},
+      offers: {
+        "@type": "Offer",
+        price: centsToMajor(product.priceCents),
+        priceCurrency: currency,
+        availability: isAvailable ? "https://schema.org/InStock" : "https://schema.org/OutOfStock",
+        url: canonicalUrl
+      }
+    }
+  };
+}
+function injectOgMetaIntoHtml(baseHtml, meta) {
+  const tags = [
+    `<title>${escapeHtml(meta.title)}</title>`,
+    `<meta name="description" content="${escapeAttr(meta.description)}" />`,
+    `<link rel="canonical" href="${escapeAttr(meta.canonicalUrl)}" />`,
+    `<meta property="og:site_name" content="${escapeAttr(meta.siteName)}" />`,
+    `<meta property="og:type" content="${meta.type}" />`,
+    `<meta property="og:url" content="${escapeAttr(meta.canonicalUrl)}" />`,
+    `<meta property="og:title" content="${escapeAttr(meta.title)}" />`,
+    `<meta property="og:description" content="${escapeAttr(meta.description)}" />`,
+    `<meta property="og:image" content="${escapeAttr(meta.imageUrl)}" />`,
+    `<meta property="og:image:secure_url" content="${escapeAttr(meta.imageUrl)}" />`,
+    `<meta property="og:image:alt" content="${escapeAttr(meta.imageAlt)}" />`,
+    `<meta name="twitter:card" content="summary_large_image" />`,
+    `<meta name="twitter:title" content="${escapeAttr(meta.title)}" />`,
+    `<meta name="twitter:description" content="${escapeAttr(meta.description)}" />`,
+    `<meta name="twitter:image" content="${escapeAttr(meta.imageUrl)}" />`,
+    ...meta.priceAmount !== void 0 && meta.priceCurrency ? [
+      `<meta property="product:price:amount" content="${meta.priceAmount}" />`,
+      `<meta property="product:price:currency" content="${escapeAttr(meta.priceCurrency)}" />`
+    ] : [],
+    ...meta.availability ? [
+      `<meta property="product:availability" content="${escapeAttr(meta.availability)}" />`
+    ] : [],
+    `<script type="application/ld+json">${safeJsonLd(meta.jsonLd)}</script>`
+  ].join("\n    ");
+  const cleaned = baseHtml.replace(/<title>[\s\S]*?<\/title>/i, "").replace(/<meta[^>]+name=["']description["'][^>]*>\s*/gi, "").replace(/<meta[^>]+property=["']og:[^"']+["'][^>]*>\s*/gi, "").replace(/<meta[^>]+property=["']product:[^"']+["'][^>]*>\s*/gi, "").replace(/<meta[^>]+name=["']twitter:[^"']+["'][^>]*>\s*/gi, "").replace(/<link[^>]+rel=["']canonical["'][^>]*>\s*/gi, "").replace(/<script[^>]+type=["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>\s*/gi, "");
+  if (cleaned.includes("</head>")) {
+    return cleaned.replace("</head>", `    ${tags}
+  </head>`);
+  }
+  return cleaned;
+}
+function readBaseHtmlTemplate() {
+  const candidates = [
+    import_path2.default.resolve(process.cwd(), "dist/index.html"),
+    import_path2.default.resolve(process.cwd(), "../dist/index.html"),
+    import_path2.default.resolve(process.cwd(), "index.html")
+  ];
+  for (const p of candidates) {
+    try {
+      if (import_fs2.default.existsSync(p)) {
+        return import_fs2.default.readFileSync(p, "utf8");
+      }
+    } catch {
+    }
+  }
+  return null;
+}
+function renderFallbackOgHtml(meta) {
+  return injectOgMetaIntoHtml(
+    `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+  </head>
+  <body>
+    <p><a href="${escapeAttr(meta.canonicalUrl)}">${escapeHtml(meta.title)}</a></p>
+  </body>
+</html>`,
+    meta
+  );
+}
+
+// server/routes/adminRoutes.ts
+var import_crypto3 = __toESM(require("crypto"), 1);
+var import_fs3 = __toESM(require("fs"), 1);
+var import_path3 = __toESM(require("path"), 1);
+var import_express = require("express");
+var import_zod = require("zod");
+var import_firestore2 = require("firebase-admin/firestore");
+
+// server/gemini.ts
+var import_genai = require("@google/genai");
+var VALID_FALLBACK_MODELS = [
+  "gemini-4-hydrogen",
+  "gemini-3.5-flash-lite"
+];
+var DEPRECATED_MODEL_RE = /(gemini-1\.|gemini-2\.|gemini-pro$)/i;
+var BLOCKED_WATERMARK_HOSTS = [
+  "shutterstock.com",
+  "gettyimages.com",
+  "gettyimages.co.uk",
+  "alamy.com",
+  "istockphoto.com",
+  "dreamstime.com",
+  "123rf.com",
+  "depositphotos.com",
+  "vecteezy.com",
+  "canstockphoto.com",
+  "pond5.com",
+  "agefotostock.com",
+  "bigstockphoto.com",
+  "vectorstock.com",
+  "megapixl.com",
+  "colourbox.com",
+  "panthermedia.net"
+];
+var BAD_IMAGE_URL_RE = /(shutterstock|gettyimages|alamy|istockphoto|dreamstime|123rf|depositphotos|vecteezy|placeholder|no[-_]?image|avatar|favicon|sprite|spacer|1x1|blank\.|\.svg(\?|$)|\.gif(\?|$))/i;
+function getModelQueue(preferFast = false) {
+  const envModel = process.env.GEMINI_MODEL?.trim() || "";
+  const safePreferred = envModel && !DEPRECATED_MODEL_RE.test(envModel) ? envModel : preferFast ? "gemini-3.5-flash-lite" : "gemini-4-hydrogen";
+  const ordered = preferFast ? [safePreferred, "gemini-3.5-flash-lite", "gemini-4-hydrogen"] : [safePreferred, ...VALID_FALLBACK_MODELS];
+  return Array.from(new Set(ordered));
+}
+function getThinkingConfig(model) {
+  if (model === "gemini-4-hydrogen") {
+    return { thinkingLevel: import_genai.ThinkingLevel.LOW };
+  }
+  if (model === "gemini-3.5-flash-lite") {
+    return { thinkingLevel: import_genai.ThinkingLevel.MINIMAL };
+  }
+  return void 0;
+}
+function getGeminiClient() {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    throw new Error("GEMINI_API_KEY is not set on the server.");
+  }
+  return new import_genai.GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        "User-Agent": "aistudio-build"
+      }
+    }
+  });
+}
+function getErrorStatus(err) {
+  if (!err || typeof err !== "object") return void 0;
+  const e = err;
+  if (typeof e.status === "number") return e.status;
+  if (typeof e.code === "number") return e.code;
+  return void 0;
+}
+function isRetryableModelError(err) {
+  const status = getErrorStatus(err);
+  if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504 || status === 404) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err || "");
+  return msg.includes("503") || msg.includes("UNAVAILABLE") || msg.includes("high demand") || msg.includes("RESOURCE_EXHAUSTED") || msg.includes("429") || msg.includes("NOT_FOUND") || msg.includes("overloaded") || msg.includes("try again");
+}
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+function toTitleCaseCategory(raw) {
+  const clean = sanitizeCategoryName(raw);
+  if (!clean) return "";
+  return clean.split(/\s+/).map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(" ").slice(0, 40);
+}
+function sanitizeDetectedColors(rawColors, imageCount) {
+  if (!Array.isArray(rawColors)) return [];
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const item of rawColors) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item;
+    const cleanName = String(obj.name || "").replace(/["'<>|]/g, "").replace(/\s+/g, " ").trim().slice(0, 40);
+    if (!cleanName) continue;
+    const key = cleanName.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const rawIdx = typeof obj.imageIndex === "number" && Number.isFinite(obj.imageIndex) ? Math.round(obj.imageIndex) : null;
+    const validIdx = rawIdx !== null && rawIdx >= 0 && rawIdx < imageCount ? rawIdx : null;
+    out.push({
+      name: cleanName,
+      hex: normalizeHexColor(typeof obj.hex === "string" ? obj.hex : ""),
+      imageIndex: validIdx
+    });
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+async function generateStructuredJson(parts, responseSchema, options) {
+  const ai = getGeminiClient();
+  const modelQueue = getModelQueue(Boolean(options?.preferFast));
+  let responseText = "";
+  let lastError = null;
+  for (let i = 0; i < modelQueue.length; i++) {
+    const model = modelQueue[i];
+    const thinkingConfig = getThinkingConfig(model);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const response = await ai.models.generateContent({
+          model,
+          contents: { parts },
+          config: {
+            responseMimeType: "application/json",
+            responseSchema,
+            ...thinkingConfig ? { thinkingConfig } : {}
+          }
+        });
+        const text = response.text?.trim() || "";
+        if (!text) {
+          throw new Error("Empty response from Gemini.");
+        }
+        responseText = text;
+        break;
+      } catch (err) {
+        lastError = err;
+        if (!isRetryableModelError(err)) {
+          throw err;
+        }
+        if (attempt === 0) {
+          await sleep(400);
+        }
+      }
+    }
+    if (responseText) break;
+  }
+  if (!responseText) {
+    throw lastError || new Error("Empty response from Gemini. Please try again.");
+  }
+  return responseText;
+}
+function buildNumberedImageParts(prompt, images) {
+  const parts = [{ text: prompt }];
+  images.forEach((img, idx) => {
+    parts.push({ text: `Image ${idx}:` });
+    parts.push({
+      inlineData: {
+        mimeType: img.mimeType,
+        data: img.imageBase64
+      }
+    });
+  });
+  return parts;
+}
+async function synthesizeProductFromImage(input) {
+  const normalizedImages = Array.isArray(input.images) && input.images.length > 0 ? input.images.slice(0, 8) : input.imageBase64 ? [
+    {
+      imageBase64: input.imageBase64,
+      mimeType: input.mimeType || "image/jpeg"
+    }
+  ] : [];
+  if (normalizedImages.length === 0) {
+    throw new Error("No product images supplied for analysis.");
+  }
+  const cats = input.categories.slice(0, 50).map((c) => sanitizeCategoryName(c)).filter(Boolean);
+  const known = input.brands.slice(0, 100).map(String).filter(Boolean);
+  const prompt = `You are a product copywriter and fashion merchandiser for a clothing and accessories store. You are given ${normalizedImages.length} photo(s) of this product, labeled Image 0 through Image ${normalizedImages.length - 1}. Image 0 is the main cover photo.
+Analyze ALL uploaded photos and fill in the listing:
+Rules:
+- name: a refined, appealing product title (max 8 words). No brand in the title unless it is clearly visible on the item. Do not lock the title to a single color if multiple color variants are shown across the photos.
+- short_name: a crisp short label for product cards, 2 to 4 words and at most 28 characters (no brand unless essential).
+- brand: only if a logo or label is clearly visible; otherwise an empty string. If it matches one of these known brands, use that exact spelling: ${known.join(", ") || "(none)"}.
+- category: pick the best fit from the store's current categories (${cats.join(", ") || "Women, Men, Kids, Accessories"}). If nothing in that list fits the item well, return a new short category name (1 to 2 words, singular, Title Case, like "Hoodie" or "Wrist Watch").
+- description: a crisp promotional blurb of 10 to 20 words, in this tone: ${input.tone || "warm and confident"}. Plain text, no emojis, no hype claims you cannot see in the photos.
+- base_price: your estimate of the raw cost / market value as a number in ${input.currency || "NGN"}. It is only a starting point for the owner to review.
+- size_type: "clothing", "shoes" or "none".
+- sizes: ALWAYS use standard Nigerian retail sizes \u2014 NEVER use "US" or "UK" labels (do not write "US 7" or "UK 8"). For "shoes", use Nigerian/EU numbers like ["38", "39", "40", "41", "42", "43", "44", "45", "46"] (choose the realistic range for that footwear). For "clothing", ALWAYS use sizes from M up to XXXL (or XXXXL at most): e.g. ["M", "L", "XL", "XXL", "XXXL"] (never return "XS", "S", or anything above "XXXXL"), or standard waist numbers like ["30", "32", "34", "36", "38"] for trousers/jeans. For "none", return [].
+- colors: inspect EVERY image (Image 0 to Image ${normalizedImages.length - 1}) and list every distinct available color of the garment/accessory shown (ignore background props/walls/skin tones). For each color return:
+  - name: concise retail color name in Title Case (e.g. "Midnight Black", "Royal Blue", "Cream", "Olive Green").
+  - hex: accurate 6-digit hex color code (e.g. "#1E3A8A").
+  - imageIndex: integer index (0 to ${normalizedImages.length - 1}) of the photo that best showcases that color (multiple colors may point to the same imageIndex if shown side-by-side in one collage photo). Deduplicate identical colors across photos.`;
+  const responseSchema = {
+    type: import_genai.Type.OBJECT,
+    properties: {
+      name: { type: import_genai.Type.STRING },
+      short_name: { type: import_genai.Type.STRING },
+      brand: { type: import_genai.Type.STRING },
+      category: { type: import_genai.Type.STRING },
+      description: { type: import_genai.Type.STRING },
+      base_price: { type: import_genai.Type.NUMBER },
+      size_type: {
+        type: import_genai.Type.STRING,
+        enum: ["clothing", "shoes", "none"]
+      },
+      sizes: {
+        type: import_genai.Type.ARRAY,
+        items: { type: import_genai.Type.STRING }
+      },
+      colors: {
+        type: import_genai.Type.ARRAY,
+        items: {
+          type: import_genai.Type.OBJECT,
+          properties: {
+            name: { type: import_genai.Type.STRING },
+            hex: { type: import_genai.Type.STRING },
+            imageIndex: { type: import_genai.Type.INTEGER }
+          },
+          required: ["name", "hex", "imageIndex"]
+        }
+      }
+    },
+    required: [
+      "name",
+      "short_name",
+      "brand",
+      "category",
+      "description",
+      "base_price",
+      "size_type",
+      "sizes",
+      "colors"
+    ]
+  };
+  const parts = buildNumberedImageParts(prompt, normalizedImages);
+  const responseText = await generateStructuredJson(parts, responseSchema, {
+    preferFast: Boolean(input.fastMode)
+  });
+  const parsed = JSON.parse(responseText);
+  const sizeType = parsed.size_type === "clothing" || parsed.size_type === "shoes" || parsed.size_type === "none" ? parsed.size_type : "none";
+  const rawName = String(parsed.name || "").trim().slice(0, 120);
+  const rawShortName = String(parsed.short_name || "").replace(/[<>|]/g, "").trim().slice(0, 28);
+  const rawCategory = toTitleCaseCategory(String(parsed.category || ""));
+  const matchedExisting = cats.find(
+    (c) => c.toLowerCase() === rawCategory.toLowerCase()
+  );
+  const rawSizes = Array.isArray(parsed.sizes) ? parsed.sizes.map((s) => String(s).trim()).filter(Boolean).slice(0, 20) : [];
+  const normalizedSizesRaw = normalizeNigerianSizes(rawSizes, sizeType).sizes;
+  const normalizedSizes = normalizedSizesRaw.length > 0 ? normalizedSizesRaw : sizeType === "clothing" ? SIZE_TYPE_DEFAULTS.clothing : sizeType === "shoes" ? SIZE_TYPE_DEFAULTS.shoes : [];
+  return {
+    name: rawName,
+    short_name: rawShortName,
+    brand: String(parsed.brand || "").trim().slice(0, 80),
+    category: matchedExisting || rawCategory || cats[0] || "Women",
+    description: String(parsed.description || "").trim().slice(0, 2e3),
+    base_price: typeof parsed.base_price === "number" && Number.isFinite(parsed.base_price) ? Math.max(0, parsed.base_price) : 0,
+    size_type: sizeType,
+    sizes: normalizedSizes,
+    colors: sanitizeDetectedColors(parsed.colors, normalizedImages.length)
+  };
+}
+async function analyzeProductColorsFromImages(images, context) {
+  const limited = images.slice(0, 8);
+  if (limited.length === 0) {
+    throw new Error("No product images supplied for color analysis.");
+  }
+  const label = [context?.name, context?.cat].filter(Boolean).join(" \xB7 ");
+  const prompt = `You are a fashion merchandiser analyzing ${limited.length} product photo(s)${label ? ` for "${label}"` : ""}, labeled Image 0 through Image ${limited.length - 1}.
+Inspect EVERY uploaded image carefully and identify all distinct product colors available for this item (focus ONLY on the garment, footwear, or accessory being sold \u2014 ignore backgrounds, walls, mannequins, or skin tones).
+Rules:
+- Return one entry per distinct color found across the images (deduplicate if multiple photos show the exact same color variant).
+- name: clear, shopper-friendly Title Case color name (max 3 words, e.g. "Midnight Black", "Royal Blue", "Sage Green", "Burgundy", "Off White").
+- hex: accurate 6-digit hex color code representing that fabric/material shade (e.g. "#1F2937").
+- imageIndex: integer (0 to ${limited.length - 1}) of the photo that best displays that color. If multiple colors are shown together in one collage/multi-item photo, map each of those colors to that photo's imageIndex.`;
+  const responseSchema = {
+    type: import_genai.Type.OBJECT,
+    properties: {
+      colors: {
+        type: import_genai.Type.ARRAY,
+        items: {
+          type: import_genai.Type.OBJECT,
+          properties: {
+            name: { type: import_genai.Type.STRING },
+            hex: { type: import_genai.Type.STRING },
+            imageIndex: { type: import_genai.Type.INTEGER }
+          },
+          required: ["name", "hex", "imageIndex"]
+        }
+      }
+    },
+    required: ["colors"]
+  };
+  const parts = buildNumberedImageParts(prompt, limited);
+  const responseText = await generateStructuredJson(parts, responseSchema);
+  const parsed = JSON.parse(responseText);
+  return sanitizeDetectedColors(parsed.colors, limited.length);
+}
+async function groupBulkProductImages(images) {
+  const limited = images.slice(0, 50);
+  if (limited.length === 0) {
+    return [];
+  }
+  if (limited.length === 1) {
+    return [{ imageIndices: [0], hintTitle: "Product 1" }];
+  }
+  const prompt = `You are a visual fashion merchandiser organizing ${limited.length} uploaded product photos (labeled Image 0 through Image ${limited.length - 1}) for bulk store listing.
+Your job is to group photos that belong to the EXACT SAME product into one group:
+Rules:
+1. PAIR INTO THE SAME GROUP whenever two or more photos show:
+   - Different colorways / colors of the EXACT SAME item design (matching silhouette, cut, collar/neckline, pockets, stitching, embroidery/print motif, pattern layout, or shoe paneling/sole \u2014 only the color differs).
+   - Different angles, close-ups, front/back views, or hanger vs model shots of the EXACT SAME item.
+2. KEEP IN SEPARATE GROUPS whenever photos show genuinely different products/designs (even if they are the same category like two different shirts or two different sneakers).
+3. Every image index from 0 to ${limited.length - 1} MUST appear in EXACTLY ONE group (do not omit any index and do not duplicate any index).
+4. For each group, provide:
+   - imageIndices: array of integer indices belonging to that product (ordered with the best cover shot first).
+   - hintTitle: short 2\u20135 word product label (e.g. "Embroidered Camp Collar Shirt").`;
+  const responseSchema = {
+    type: import_genai.Type.OBJECT,
+    properties: {
+      groups: {
+        type: import_genai.Type.ARRAY,
+        items: {
+          type: import_genai.Type.OBJECT,
+          properties: {
+            imageIndices: {
+              type: import_genai.Type.ARRAY,
+              items: { type: import_genai.Type.INTEGER }
+            },
+            hintTitle: { type: import_genai.Type.STRING }
+          },
+          required: ["imageIndices", "hintTitle"]
+        }
+      }
+    },
+    required: ["groups"]
+  };
+  const parts = buildNumberedImageParts(prompt, limited);
+  const responseText = await generateStructuredJson(parts, responseSchema, {
+    preferFast: true
+  });
+  const parsed = JSON.parse(responseText);
+  const assigned = /* @__PURE__ */ new Set();
+  const sanitizedGroups = [];
+  for (const rawGroup of parsed.groups || []) {
+    if (!Array.isArray(rawGroup?.imageIndices)) continue;
+    const validIndices = [];
+    for (const rawIdx of rawGroup.imageIndices) {
+      if (typeof rawIdx !== "number" || !Number.isFinite(rawIdx)) continue;
+      const idx = Math.round(rawIdx);
+      if (idx < 0 || idx >= limited.length || assigned.has(idx)) continue;
+      assigned.add(idx);
+      validIndices.push(idx);
+    }
+    if (validIndices.length === 0) continue;
+    const cleanHint = String(rawGroup.hintTitle || "").replace(/["'<>|]/g, "").replace(/\s+/g, " ").trim().slice(0, 60);
+    for (let offset = 0; offset < validIndices.length; offset += 8) {
+      const slice = validIndices.slice(offset, offset + 8);
+      sanitizedGroups.push({
+        imageIndices: slice,
+        hintTitle: cleanHint || `Product ${sanitizedGroups.length + 1}`
+      });
+    }
+  }
+  for (let idx = 0; idx < limited.length; idx++) {
+    if (!assigned.has(idx)) {
+      sanitizedGroups.push({
+        imageIndices: [idx],
+        hintTitle: `Product ${sanitizedGroups.length + 1}`
+      });
+    }
+  }
+  return sanitizedGroups;
+}
+function isPublicWebHost(hostname) {
+  const h = hostname.toLowerCase();
+  if (!h || h === "localhost" || h === "0.0.0.0" || h === "::1" || h === "[::1]") {
+    return false;
+  }
+  if (h === "metadata.google.internal" || h.endsWith(".local") || h.endsWith(".internal")) {
+    return false;
+  }
+  if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(h)) {
+    return false;
+  }
+  const match172 = h.match(/^172\.(\d+)\./);
+  if (match172) {
+    const oct = Number(match172[1]);
+    if (oct >= 16 && oct <= 31) return false;
+  }
+  if (h.startsWith("[")) {
+    return false;
+  }
+  return true;
+}
+function isWatermarkOrStockUrl(rawUrl) {
+  const lower = rawUrl.toLowerCase();
+  if (BAD_IMAGE_URL_RE.test(lower)) return true;
+  try {
+    const u = new URL(rawUrl);
+    const host = u.hostname.toLowerCase();
+    return BLOCKED_WATERMARK_HOSTS.some(
+      (blocked) => host === blocked || host.endsWith(`.${blocked}`)
+    );
+  } catch {
+    return true;
+  }
+}
+function normalizeCandidateUrl(raw, baseUrl) {
+  const trimmed = raw.trim().replace(/&amp;/g, "&").replace(/\\u002F/g, "/").replace(/\\"/g, "");
+  if (!trimmed || trimmed.startsWith("data:")) return null;
+  try {
+    const resolved = new URL(trimmed, baseUrl);
+    if (resolved.protocol !== "https:") return null;
+    if (!isPublicWebHost(resolved.hostname)) return null;
+    const str = resolved.toString();
+    if (str.length > 1200 || isWatermarkOrStockUrl(str)) return null;
+    return str;
+  } catch {
+    return null;
+  }
+}
+var BROWSER_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+function extractImageUrlsFromHtml(html, pageUrl) {
+  const found = [];
+  const seen = /* @__PURE__ */ new Set();
+  const push = (raw) => {
+    const clean = normalizeCandidateUrl(raw, pageUrl);
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    found.push(clean);
+  };
+  const metaMatches = html.matchAll(
+    /<meta[^>]+(?:property|name)=["'](?:og:image(?::secure_url)?|twitter:image(?::src)?)["'][^>]*content=["']([^"']+)["'][^>]*>/gi
+  );
+  for (const m of metaMatches) {
+    if (m[1]) push(m[1]);
+  }
+  const metaRevMatches = html.matchAll(
+    /<meta[^>]+content=["']([^"']+)["'][^>]*(?:property|name)=["'](?:og:image(?::secure_url)?|twitter:image(?::src)?)["'][^>]*>/gi
+  );
+  for (const m of metaRevMatches) {
+    if (m[1]) push(m[1]);
+  }
+  const ldMatches = html.matchAll(
+    /<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi
+  );
+  for (const m of ldMatches) {
+    const rawJson = m[1]?.trim();
+    if (!rawJson || rawJson.length > 1e5) continue;
+    try {
+      const parsed = JSON.parse(rawJson);
+      const collectLdImages = (node, depth = 0) => {
+        if (!node || depth > 5) return;
+        if (typeof node === "string" && /^https?:\/\//i.test(node)) {
+          push(node);
+          return;
+        }
+        if (Array.isArray(node)) {
+          for (const item of node.slice(0, 10)) collectLdImages(item, depth + 1);
+          return;
+        }
+        if (typeof node === "object") {
+          const rec = node;
+          if (rec.image !== void 0) collectLdImages(rec.image, depth + 1);
+          if (rec.contentUrl !== void 0) collectLdImages(rec.contentUrl, depth + 1);
+          if (rec.hasVariant !== void 0) collectLdImages(rec.hasVariant, depth + 1);
+          if (rec["@graph"] !== void 0) collectLdImages(rec["@graph"], depth + 1);
+        }
+      };
+      collectLdImages(parsed);
+    } catch {
+    }
+  }
+  const embeddedImgMatches = html.matchAll(
+    /https?:\\?\/\\?\/[^"'\s<>\\]+\.(?:jpe?g|png|webp)(?:\?[^"'\s<>\\]*)?/gi
+  );
+  for (const m of embeddedImgMatches) {
+    if (m[0]) push(m[0]);
+    if (found.length >= 16) break;
+  }
+  const srcsetMatches = html.matchAll(
+    /(?:data-srcset|srcset)=["']([^"']+)["']/gi
+  );
+  for (const m of srcsetMatches) {
+    const entries = String(m[1] || "").split(",").map((s) => s.trim().split(/\s+/)[0]).filter(Boolean);
+    if (entries.length > 0) {
+      push(entries[entries.length - 1]);
+    }
+    if (found.length >= 18) break;
+  }
+  const imgMatches = html.matchAll(
+    /<img[^>]+(?:src|data-src|data-original|data-lazy-src)=["']([^"']+\.(?:jpe?g|png|webp)[^"']*)["'][^>]*>/gi
+  );
+  for (const m of imgMatches) {
+    if (m[1]) push(m[1]);
+    if (found.length >= 20) break;
+  }
+  return found.slice(0, 14);
+}
+async function fetchCandidateImage(imageUrl, sourcePageUrl) {
+  if (isWatermarkOrStockUrl(imageUrl)) return null;
+  try {
+    const res = await fetch(imageUrl, {
+      redirect: "follow",
+      signal: AbortSignal.timeout(3200),
+      headers: {
+        "User-Agent": BROWSER_USER_AGENT,
+        Accept: "image/jpeg,image/png,image/webp;q=0.9"
+      }
+    });
+    if (!res.ok) return null;
+    const finalUrl = res.url || imageUrl;
+    const parsedFinal = new URL(finalUrl);
+    if (parsedFinal.protocol !== "https:" || !isPublicWebHost(parsedFinal.hostname) || isWatermarkOrStockUrl(finalUrl)) {
+      return null;
+    }
+    const ct = (res.headers.get("content-type") || "").toLowerCase();
+    let mimeType = null;
+    if (ct.includes("image/jpeg") || ct.includes("image/jpg")) {
+      mimeType = "image/jpeg";
+    } else if (ct.includes("image/png")) {
+      mimeType = "image/png";
+    } else if (ct.includes("image/webp")) {
+      mimeType = "image/webp";
+    }
+    if (!mimeType) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length < 3e3 || buf.length > 2 * 1024 * 1024) {
+      return null;
+    }
+    return {
+      imageBase64: buf.toString("base64"),
+      mimeType,
+      imageUrl: finalUrl,
+      sourcePageUrl
+    };
+  } catch {
+    return null;
+  }
+}
+async function searchBingImages(query) {
+  try {
+    const url = `https://www.bing.com/images/search?q=${encodeURIComponent(query)}&form=HDRSC3&first=1`;
+    const res = await fetch(url, {
+      redirect: "follow",
+      signal: AbortSignal.timeout(4500),
+      headers: {
+        "User-Agent": BROWSER_USER_AGENT,
+        "Accept-Language": "en-US,en;q=0.9",
+        Accept: "text/html,application/xhtml+xml"
+      }
+    });
+    if (!res.ok) return [];
+    const html = (await res.text()).slice(0, 12e5);
+    const out = [];
+    const seen = /* @__PURE__ */ new Set();
+    const metaAttrMatches = html.matchAll(/class=["']iusc["'][^>]*\bm=["']([^"']+)["']/gi);
+    for (const match of metaAttrMatches) {
+      const decoded = match[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;/g, "'");
+      try {
+        const meta = JSON.parse(decoded);
+        const rawImg = typeof meta.murl === "string" ? meta.murl : "";
+        const rawPage = typeof meta.purl === "string" ? meta.purl : "";
+        const cleanImg = normalizeCandidateUrl(rawImg, "https://www.bing.com");
+        if (!cleanImg || seen.has(cleanImg)) continue;
+        const cleanPage = rawPage && /^https:\/\//i.test(rawPage) && !isWatermarkOrStockUrl(rawPage) ? rawPage : cleanImg;
+        seen.add(cleanImg);
+        out.push({ imageUrl: cleanImg, sourcePageUrl: cleanPage });
+        if (out.length >= 12) break;
+      } catch {
+      }
+    }
+    if (out.length === 0) {
+      const murlMatches = html.matchAll(/murl&quot;:&quot;(https?:\/\/[^&]+)&quot;/gi);
+      for (const m of murlMatches) {
+        const cleanImg = normalizeCandidateUrl(m[1], "https://www.bing.com");
+        if (!cleanImg || seen.has(cleanImg)) continue;
+        seen.add(cleanImg);
+        out.push({ imageUrl: cleanImg, sourcePageUrl: cleanImg });
+        if (out.length >= 12) break;
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+async function searchDuckDuckGoImages(query) {
+  try {
+    const pageRes = await fetch(
+      `https://duckduckgo.com/?q=${encodeURIComponent(query)}&iax=images&ia=images`,
+      {
+        redirect: "follow",
+        signal: AbortSignal.timeout(4500),
+        headers: { "User-Agent": BROWSER_USER_AGENT }
+      }
+    );
+    if (!pageRes.ok) return [];
+    const html = await pageRes.text();
+    const vqd = html.match(/vqd=(["']?)([0-9-]+)\1/)?.[2] || html.match(/vqd=([0-9-]+)/)?.[1];
+    if (!vqd) return [];
+    const jsonRes = await fetch(
+      `https://duckduckgo.com/i.js?l=us-en&o=json&q=${encodeURIComponent(query)}&vqd=${encodeURIComponent(vqd)}&f=,,,&p=1`,
+      {
+        redirect: "follow",
+        signal: AbortSignal.timeout(4500),
+        headers: {
+          "User-Agent": BROWSER_USER_AGENT,
+          Referer: "https://duckduckgo.com/",
+          Accept: "application/json"
+        }
+      }
+    );
+    if (!jsonRes.ok) return [];
+    const data = await jsonRes.json();
+    const out = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const item of data.results || []) {
+      const rawImg = typeof item.image === "string" ? item.image : "";
+      const cleanImg = normalizeCandidateUrl(rawImg, "https://duckduckgo.com");
+      if (!cleanImg || seen.has(cleanImg)) continue;
+      const rawPage = typeof item.url === "string" ? item.url : "";
+      const cleanPage = rawPage && /^https:\/\//i.test(rawPage) && !isWatermarkOrStockUrl(rawPage) ? rawPage : cleanImg;
+      seen.add(cleanImg);
+      out.push({ imageUrl: cleanImg, sourcePageUrl: cleanPage });
+      if (out.length >= 12) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+function decodeHtmlEntities(raw) {
+  return String(raw || "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\s+/g, " ").trim();
+}
+function isUsableCoverUrl(rawUrl) {
+  const clean = String(rawUrl || "").trim();
+  if (!clean) return null;
+  try {
+    const u = new URL(clean);
+    if (u.protocol !== "https:") return null;
+    if (!isPublicWebHost(u.hostname)) return null;
+    if (isWatermarkOrStockUrl(clean)) return null;
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+async function searchYandexReverseImages(coverImageUrl) {
+  const empty = {
+    visualLeads: [],
+    exactSitePages: [],
+    recognizedTitles: []
+  };
+  const validCover = isUsableCoverUrl(coverImageUrl);
+  if (!validCover) return empty;
+  try {
+    const url = `https://yandex.com/images/search?rpt=imageview&url=${encodeURIComponent(validCover)}`;
+    const res = await fetch(url, {
+      redirect: "follow",
+      signal: AbortSignal.timeout(5500),
+      headers: {
+        "User-Agent": BROWSER_USER_AGENT,
+        "Accept-Language": "en-US,en;q=0.9",
+        Accept: "text/html,application/xhtml+xml"
+      }
+    });
+    if (!res.ok) return empty;
+    const html = (await res.text()).slice(0, 14e5);
+    const visualLeads = [];
+    const seenImg = /* @__PURE__ */ new Set([validCover]);
+    const exactSitePages = [];
+    const seenPages = /* @__PURE__ */ new Set();
+    const recognizedTitles = [];
+    const seenTitles = /* @__PURE__ */ new Set();
+    const pushTitle = (raw) => {
+      if (!raw) return;
+      const clean = decodeHtmlEntities(raw).slice(0, 120);
+      if (clean.length < 4) return;
+      const key = clean.toLowerCase();
+      if (!seenTitles.has(key)) {
+        seenTitles.add(key);
+        recognizedTitles.push(clean);
+      }
+    };
+    const siteBlocks = html.matchAll(/<li class="CbirSites-Item">([\s\S]*?)<\/li>/gi);
+    for (const m of siteBlocks) {
+      const block = m[1];
+      const rawThumb = block.match(
+        /CbirSites-ItemThumb[\s\S]*?<a[^>]+href="([^"]+)"/i
+      )?.[1];
+      const rawPage = block.match(
+        /CbirSites-ItemTitle[\s\S]*?<a[^>]+href="([^"]+)"/i
+      )?.[1];
+      const rawTitle = block.match(
+        /CbirSites-ItemTitle[\s\S]*?<a[^>]*>([^<]+)<\/a>/i
+      )?.[1];
+      pushTitle(rawTitle);
+      let cleanPage = "";
+      if (rawPage) {
+        const normalizedPage = normalizeCandidateUrl(rawPage, "https://yandex.com");
+        if (normalizedPage && !seenPages.has(normalizedPage)) {
+          seenPages.add(normalizedPage);
+          exactSitePages.push(normalizedPage);
+          cleanPage = normalizedPage;
+        }
+      }
+      if (rawThumb) {
+        const cleanImg = normalizeCandidateUrl(rawThumb, "https://yandex.com");
+        if (cleanImg && !seenImg.has(cleanImg)) {
+          seenImg.add(cleanImg);
+          visualLeads.push({
+            imageUrl: cleanImg,
+            sourcePageUrl: cleanPage || cleanImg
+          });
+        }
+      }
+      if (exactSitePages.length >= 6 && visualLeads.length >= 8) break;
+    }
+    const simItems = html.matchAll(
+      /<a\s+href="([^"]*img_url=[^"]+)"[^>]*class="[^"]*CbirSimilarList-ThumbImage[^"]*"[^>]*>[\s\S]{0,400}?aria-label="([^"]*)"/gi
+    );
+    for (const m of simItems) {
+      const decodedHref = m[1].replace(/&amp;/g, "&");
+      pushTitle(m[2]);
+      try {
+        const linkUrl = new URL(decodedHref, "https://yandex.com");
+        const rawImg = linkUrl.searchParams.get("img_url") || "";
+        const cleanImg = normalizeCandidateUrl(rawImg, "https://yandex.com");
+        if (cleanImg && !seenImg.has(cleanImg)) {
+          seenImg.add(cleanImg);
+          visualLeads.push({
+            imageUrl: cleanImg,
+            sourcePageUrl: cleanImg
+          });
+        }
+      } catch {
+      }
+      if (visualLeads.length >= 24) break;
+    }
+    return {
+      visualLeads,
+      exactSitePages,
+      recognizedTitles: recognizedTitles.slice(0, 8)
+    };
+  } catch {
+    return empty;
+  }
+}
+async function generateColorwaySearchQueries(input) {
+  const fallbackBase = [input.productLabel, input.cat].filter(Boolean).join(" ").trim();
+  const fallbackQueries = fallbackBase ? [
+    `${fallbackBase} product`,
+    `${fallbackBase} black white navy`
+  ] : [];
+  try {
+    const titleHint = input.recognizedTitles && input.recognizedTitles.length > 0 ? `Reverse-image web matches found these possible exact listing titles:
+${input.recognizedTitles.map((t) => `- ${t}`).join("\n")}
+Use any title that genuinely matches the garment/shoe shown in the photo (especially brand & model name).` : "";
+    const prompt = `You are a visual product sourcer (like Google Lens) finding OTHER COLORWAYS of the EXACT SAME item shown in the attached photo.
+Product title/category: "${input.productLabel || input.cat || "fashion item"}"
+Already uploaded color(s): ${input.existingDesc || "none"}
+${titleHint}
+${input.coverImage ? "Inspect the attached photo closely: identify brand/logo if visible, exact silhouette/cut, collar/lapel/neck shape, buttons/zip/placket, pocket placement, exact embroidery/print motifs & positions, trim/stripes, or exact shoe silhouette/paneling/sole." : ""}
+
+Generate 4 precise e-commerce search queries (5 to 10 words each) to locate photos of this EXACT SAME product design in other available colorways (for example: black, white, cream, navy, olive, brown, burgundy \u2014 avoid colors already uploaded).
+Rules:
+- Be specific to THIS exact item's brand, model name, or distinctive visual motif/construction \u2014 never write vague generic category queries.
+- Query 1 should search for the exact product model/design without a color word.
+- Queries 2, 3, and 4 should pair the exact product model/design with contrasting colorway names (e.g. black, white, navy/olive).
+- Do NOT include words like "watermark", "shutterstock", or "stock".
+Return JSON { "queries": string[] }.`;
+    const parts = [{ text: prompt }];
+    if (input.coverImage) {
+      parts.push({
+        inlineData: {
+          mimeType: input.coverImage.mimeType,
+          data: input.coverImage.imageBase64
+        }
+      });
+    }
+    const raw = await generateStructuredJson(
+      parts,
+      {
+        type: import_genai.Type.OBJECT,
+        properties: {
+          queries: {
+            type: import_genai.Type.ARRAY,
+            items: { type: import_genai.Type.STRING }
+          }
+        },
+        required: ["queries"]
+      },
+      { preferFast: true }
+    );
+    const parsed = JSON.parse(raw);
+    const clean = Array.isArray(parsed.queries) ? parsed.queries.map((q) => String(q || "").replace(/["<>]/g, "").trim()).filter((q) => q.length >= 3).slice(0, 4) : [];
+    return clean.length > 0 ? clean : fallbackQueries;
+  } catch {
+    return fallbackQueries;
+  }
+}
+async function fetchProductPageLeads(pageUrl) {
+  const direct = [];
+  const leads = [];
+  try {
+    const res = await fetch(pageUrl, {
+      redirect: "follow",
+      signal: AbortSignal.timeout(4500),
+      headers: {
+        "User-Agent": BROWSER_USER_AGENT,
+        Accept: "text/html,application/xhtml+xml,image/jpeg,image/png,image/webp"
+      }
+    });
+    if (!res.ok) return { direct, leads };
+    const finalPageUrl = res.url || pageUrl;
+    const parsedFinal = new URL(finalPageUrl);
+    if (parsedFinal.protocol !== "https:" || !isPublicWebHost(parsedFinal.hostname) || isWatermarkOrStockUrl(finalPageUrl)) {
+      return { direct, leads };
+    }
+    const ct = (res.headers.get("content-type") || "").toLowerCase();
+    if (ct.startsWith("image/")) {
+      const mimeType = ct.includes("png") ? "image/png" : ct.includes("webp") ? "image/webp" : ct.includes("jpeg") || ct.includes("jpg") ? "image/jpeg" : null;
+      if (mimeType && !isWatermarkOrStockUrl(finalPageUrl)) {
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (buf.length >= 3e3 && buf.length <= 2 * 1024 * 1024) {
+          direct.push({
+            imageBase64: buf.toString("base64"),
+            mimeType,
+            imageUrl: finalPageUrl,
+            sourcePageUrl: finalPageUrl
+          });
+        }
+      }
+      return { direct, leads };
+    }
+    if (!ct.includes("html")) return { direct, leads };
+    const html = (await res.text()).slice(0, 42e4);
+    const extracted = extractImageUrlsFromHtml(html, finalPageUrl);
+    for (const imgUrl of extracted) {
+      leads.push({ imageUrl: imgUrl, sourcePageUrl: finalPageUrl });
+    }
+  } catch {
+  }
+  return { direct, leads };
+}
+async function findWebColorImagesForProduct(input) {
+  const ai = getGeminiClient();
+  const productLabel = [input.brand, input.name, input.cat].map((s) => (s || "").trim()).filter(Boolean).join(" ");
+  if (!productLabel && !input.coverImage && !input.coverImageUrl) {
+    return [];
+  }
+  const existingColorNames = new Set(
+    (input.existingColors || []).map((c) => c.name.trim().toLowerCase()).filter(Boolean)
+  );
+  const existingDesc = (input.existingColors || []).map((c) => c.name.trim()).filter(Boolean).join(", ");
+  const reverseResult = input.coverImageUrl ? await searchYandexReverseImages(input.coverImageUrl) : { visualLeads: [], exactSitePages: [], recognizedTitles: [] };
+  const queries = await generateColorwaySearchQueries({
+    productLabel,
+    cat: input.cat,
+    existingDesc,
+    recognizedTitles: reverseResult.recognizedTitles,
+    coverImage: input.coverImage
+  });
+  const [pageExtractions, queryBatches] = await Promise.all([
+    Promise.all(
+      reverseResult.exactSitePages.slice(0, 3).map((pUrl) => fetchProductPageLeads(pUrl))
+    ),
+    queries.length > 0 ? Promise.all([
+      ...queries.slice(0, 3).map((q) => searchBingImages(q)),
+      searchDuckDuckGoImages(queries[0])
+    ]) : Promise.resolve([])
+  ]);
+  const directCandidates = [];
+  const imageLeads = [];
+  const seenImageUrls = /* @__PURE__ */ new Set();
+  const validCoverUrl = isUsableCoverUrl(input.coverImageUrl);
+  if (validCoverUrl) seenImageUrls.add(validCoverUrl);
+  const pushLead = (lead) => {
+    if (!lead.imageUrl || seenImageUrls.has(lead.imageUrl)) return;
+    seenImageUrls.add(lead.imageUrl);
+    imageLeads.push(lead);
+  };
+  for (const res of pageExtractions) {
+    for (const d of res.direct) directCandidates.push(d);
+    for (const lead of res.leads.slice(0, 6)) pushLead(lead);
+  }
+  for (const vLead of reverseResult.visualLeads.slice(0, 12)) {
+    pushLead(vLead);
+  }
+  const maxLen = Math.max(0, ...queryBatches.map((b) => b.length));
+  for (let idx = 0; idx < maxLen; idx++) {
+    for (const batch of queryBatches) {
+      const lead = batch[idx];
+      if (lead) pushLead(lead);
+      if (imageLeads.length >= 22) break;
+    }
+    if (imageLeads.length >= 22) break;
+  }
+  if (imageLeads.length < 5) {
+    const searchPrompt = `Search the web for retail, brand, fashion store, or catalog product pages showing this EXACT product design and its available colorways:
+Item: "${queries[0] || productLabel || "fashion item shown in attached photo"}"
+Already uploaded color(s): ${existingDesc || "not specified"}
+Include direct product/colorway page URLs.`;
+    const searchParts = [{ text: searchPrompt }];
+    if (input.coverImage) {
+      searchParts.push({
+        inlineData: {
+          mimeType: input.coverImage.mimeType,
+          data: input.coverImage.imageBase64
+        }
+      });
+    }
+    const candidatePageUrls = [];
+    const seenPageUrls = new Set(reverseResult.exactSitePages);
+    const addPageUrl = (raw) => {
+      const clean = raw.trim().replace(/[),.;]+$/, "");
+      if (!clean) return;
+      try {
+        const u = new URL(clean);
+        if (u.protocol !== "https:") return;
+        if (!isPublicWebHost(u.hostname)) return;
+        if (isWatermarkOrStockUrl(clean)) return;
+        if (seenPageUrls.has(clean)) return;
+        seenPageUrls.add(clean);
+        candidatePageUrls.push(clean);
+      } catch {
+      }
+    };
+    for (const model of getModelQueue()) {
+      try {
+        const thinkingConfig = getThinkingConfig(model);
+        const searchRes = await ai.models.generateContent({
+          model,
+          contents: { parts: searchParts },
+          config: {
+            tools: [{ googleSearch: {} }],
+            ...thinkingConfig ? { thinkingConfig } : {}
+          }
+        });
+        const chunks = searchRes.candidates?.[0]?.groundingMetadata?.groundingChunks;
+        if (Array.isArray(chunks)) {
+          for (const chunk of chunks) {
+            if (typeof chunk?.web?.uri === "string") addPageUrl(chunk.web.uri);
+          }
+        }
+        const inlineUrls = (searchRes.text || "").match(/https:\/\/[^\s"'<>]+/g) || [];
+        for (const u of inlineUrls) addPageUrl(u);
+        break;
+      } catch (err) {
+        if (!isRetryableModelError(err)) break;
+      }
+    }
+    if (candidatePageUrls.length > 0) {
+      const extraPages = await Promise.all(
+        candidatePageUrls.slice(0, 5).map((pageUrl) => fetchProductPageLeads(pageUrl))
+      );
+      for (const res of extraPages) {
+        for (const d of res.direct) directCandidates.push(d);
+        for (const lead of res.leads.slice(0, 6)) pushLead(lead);
+      }
+    }
+  }
+  if (imageLeads.length === 0 && directCandidates.length === 0) {
+    return [];
+  }
+  const fetchedLeads = await Promise.all(
+    imageLeads.slice(0, 15).map((lead) => fetchCandidateImage(lead.imageUrl, lead.sourcePageUrl))
+  );
+  const coverBase64Prefix = input.coverImage?.imageBase64.slice(0, 180) || "";
+  const candidates = [];
+  const usedFinalUrls = /* @__PURE__ */ new Set();
+  for (const item of [...directCandidates, ...fetchedLeads]) {
+    if (!item || usedFinalUrls.has(item.imageUrl)) continue;
+    if (coverBase64Prefix && item.imageBase64.slice(0, 180) === coverBase64Prefix && item.imageBase64 === input.coverImage?.imageBase64) {
+      continue;
+    }
+    usedFinalUrls.add(item.imageUrl);
+    candidates.push(item);
+    if (candidates.length >= 10) break;
+  }
+  if (candidates.length === 0) {
+    return [];
+  }
+  const auditPrompt = `You are a strict fashion product authenticator & visual matcher (like Google Lens exact-product search).
+${input.coverImage ? "Reference Product photo is shown first. " : ""}Product title: "${productLabel || "fashion item"}"${input.cat ? ` (category: ${input.cat})` : ""}.
+Already uploaded color(s): ${existingDesc || "none"}.
+Below are ${candidates.length} candidate web photo(s) labeled Candidate 0 through Candidate ${candidates.length - 1}.
+
+For EACH candidate (0 to ${candidates.length - 1}), inspect closely against the Reference Product photo and judge:
+1. matchesProduct:
+   - Return TRUE ONLY if this candidate shows the EXACT SAME product design/model (matching silhouette/cut, collar/neckline, button/zip placket, pockets, exact embroidery/print/pattern motifs & positions, trim, logos, or exact footwear paneling & sole geometry) \u2014 in a different colorway OR a clean studio/hanger view of that exact same item.
+   - Return FALSE for generic lookalikes, different designs/brands, different prints/graphics/embroidery, different collar or pocket construction, multi-item banners/collages, website screenshots, blank icons, or size charts \u2014 even if they belong to the same garment category.
+2. isNewColorway: true if the item in this candidate is a noticeably DIFFERENT colorway than the Reference Product and the already uploaded color(s); false if it is the exact same colorway.
+3. watermarkSeverity:
+   - "clean": No visible watermark or stamp anywhere.
+   - "minor": Acceptable light corner store/brand watermark, small price badge, or faint mark leaving the product clearly visible for admin review.
+   - "heavy": Dense tiled/diagonal stock-agency watermarks across the product itself.
+4. colorName: Title Case colorway name shown on the item (1-3 words, e.g. "Midnight Black", "Royal Blue", "Burgundy", "Cream White").
+5. hex: accurate 6-digit hex color code for the item's main colorway in that candidate photo.`;
+  const auditParts = [{ text: auditPrompt }];
+  if (input.coverImage) {
+    auditParts.push({ text: "Reference Product:" });
+    auditParts.push({
+      inlineData: {
+        mimeType: input.coverImage.mimeType,
+        data: input.coverImage.imageBase64
+      }
+    });
+  }
+  candidates.forEach((cand, idx) => {
+    auditParts.push({ text: `Candidate ${idx}:` });
+    auditParts.push({
+      inlineData: {
+        mimeType: cand.mimeType,
+        data: cand.imageBase64
+      }
+    });
+  });
+  const auditSchema = {
+    type: import_genai.Type.OBJECT,
+    properties: {
+      candidates: {
+        type: import_genai.Type.ARRAY,
+        items: {
+          type: import_genai.Type.OBJECT,
+          properties: {
+            candidateIndex: { type: import_genai.Type.INTEGER },
+            matchesProduct: { type: import_genai.Type.BOOLEAN },
+            isNewColorway: { type: import_genai.Type.BOOLEAN },
+            watermarkSeverity: {
+              type: import_genai.Type.STRING,
+              enum: ["clean", "minor", "heavy"]
+            },
+            colorName: { type: import_genai.Type.STRING },
+            hex: { type: import_genai.Type.STRING }
+          },
+          required: [
+            "candidateIndex",
+            "matchesProduct",
+            "isNewColorway",
+            "watermarkSeverity",
+            "colorName",
+            "hex"
+          ]
+        }
+      }
+    },
+    required: ["candidates"]
+  };
+  const auditText = await generateStructuredJson(auditParts, auditSchema, {
+    preferFast: true
+  });
+  const parsedAudit = JSON.parse(auditText);
+  const scored = [];
+  for (const verdict of parsedAudit.candidates || []) {
+    if (!verdict.matchesProduct || verdict.watermarkSeverity === "heavy") continue;
+    const idx = typeof verdict.candidateIndex === "number" ? Math.round(verdict.candidateIndex) : -1;
+    if (idx < 0 || idx >= candidates.length) continue;
+    const cleanName = String(verdict.colorName || "").replace(/["'<>|]/g, "").replace(/\s+/g, " ").trim().slice(0, 40);
+    if (!cleanName) continue;
+    const cand = candidates[idx];
+    const isNew = Boolean(verdict.isNewColorway) && !existingColorNames.has(cleanName.toLowerCase());
+    const cleanScore = verdict.watermarkSeverity === "clean" ? 2 : 0;
+    const newScore = isNew ? 1 : 0;
+    scored.push({
+      name: cleanName,
+      hex: normalizeHexColor(verdict.hex),
+      imageUrl: cand.imageUrl,
+      sourcePageUrl: cand.sourcePageUrl,
+      watermarkStatus: verdict.watermarkSeverity === "minor" ? "minor" : "clean",
+      priority: cleanScore + newScore
+    });
+  }
+  scored.sort((a, b) => b.priority - a.priority);
+  const out = [];
+  const seenColorNames = /* @__PURE__ */ new Set();
+  for (const item of scored) {
+    const key = item.name.toLowerCase();
+    if (seenColorNames.has(key)) continue;
+    seenColorNames.add(key);
+    out.push({
+      name: item.name,
+      hex: item.hex,
+      imageUrl: item.imageUrl,
+      sourcePageUrl: item.sourcePageUrl,
+      watermarkStatus: item.watermarkStatus
+    });
+    if (out.length >= 6) break;
+  }
+  return out;
+}
+async function removeWatermarkWithAi(image) {
+  const ai = getGeminiClient();
+  const prompt = "Remove any watermarks, corner logos, text stamps, and promotional badges from this product photo while preserving the exact product design, colors, textures, background, and lighting naturally.";
+  try {
+    const response = await ai.models.generateContent({
+      model: "gemini-3.1-flash-lite-image",
+      contents: {
+        parts: [
+          {
+            inlineData: {
+              mimeType: image.mimeType,
+              data: image.imageBase64
+            }
+          },
+          { text: prompt }
+        ]
+      }
+    });
+    for (const part of response.candidates?.[0]?.content?.parts ?? []) {
+      if (part.thought) continue;
+      if (part.inlineData?.data) {
+        const mimeRaw = (part.inlineData.mimeType || "image/png").toLowerCase();
+        const mimeType = mimeRaw.includes("webp") ? "image/webp" : mimeRaw.includes("jpeg") || mimeRaw.includes("jpg") ? "image/jpeg" : "image/png";
+        return {
+          imageBase64: part.inlineData.data,
+          mimeType
+        };
+      }
+    }
+    throw new Error("AI image editor did not return a cleaned image.");
+  } catch (err) {
+    const status = getErrorStatus(err);
+    const msg = err instanceof Error ? err.message : String(err || "");
+    if (status === 400 || status === 403 || status === 404 || status === 429 || msg.includes("PERMISSION_DENIED") || msg.includes("RESOURCE_EXHAUSTED") || msg.includes("API_KEY_INVALID") || msg.includes("NOT_FOUND")) {
+      throw new Error(
+        "AI watermark removal requires a paid GEMINI_API_KEY in Settings -> Secrets. You can still approve this photo as-is or upload another."
+      );
+    }
+    throw err;
+  }
 }
 
 // server/routes/adminRoutes.ts
@@ -2532,6 +3127,108 @@ adminRouter.post("/products", async (req, res) => {
     res.status(201).json({ product });
   } catch (err) {
     handleServerError(res, err, "Could not create product.");
+  }
+});
+var bulkCreateProductsSchema = import_zod.z.object({
+  products: import_zod.z.array(productSchema).min(1, "Select at least one product to save.").max(50, "Up to 50 products can be created per batch.")
+});
+adminRouter.post("/products/bulk", async (req, res) => {
+  const parsed = bulkCreateProductsSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message || "Invalid bulk product payload."
+    });
+    return;
+  }
+  try {
+    const now = Date.now();
+    const [existing, settings] = await Promise.all([
+      listProducts(),
+      getPublicSettings()
+    ]);
+    let nextSort = existing.reduce((m, p) => Math.min(m, p.sortOrder ?? 0), 0);
+    const catalogForSlug = [...existing];
+    const nextCategories = [...settings.categories];
+    const addedCategories = [];
+    const createdProducts = [];
+    const batch = adminDb.batch();
+    for (const item of parsed.data.products) {
+      const id = `sw-${import_crypto3.default.randomBytes(5).toString("hex")}`;
+      const normalizedSizes = normalizeNigerianSizes(
+        item.sizes,
+        item.sizeType
+      ).sizes;
+      const cleanSizes = normalizedSizes.length > 0 ? normalizedSizes : void 0;
+      const slug = buildUniqueSlug(item.slug, item.name, catalogForSlug, id);
+      const cleanCat = sanitizeCategoryName(item.cat);
+      const matchedCat = nextCategories.find(
+        (c) => c.toLowerCase() === cleanCat.toLowerCase()
+      );
+      const finalCat = matchedCat || cleanCat || nextCategories[0] || "Women";
+      if (!matchedCat && finalCat) {
+        nextCategories.push(finalCat);
+        addedCategories.push(finalCat);
+      }
+      const cleanColors = sanitizeProductColors(item.colors);
+      nextSort -= 1;
+      const product = {
+        id,
+        name: item.name,
+        ...item.shortName ? { shortName: item.shortName } : {},
+        ...item.brand ? { brand: item.brand } : {},
+        slug,
+        status: item.status,
+        cat: finalCat,
+        priceCents: item.priceCents,
+        costCents: item.costCents ?? null,
+        ...item.markupPercent !== void 0 ? { markupPercent: item.markupPercent } : {},
+        stockQty: item.stockQty ?? null,
+        outOfStock: item.outOfStock,
+        images: item.images,
+        description: item.description,
+        ...item.sizeType ? { sizeType: item.sizeType } : {},
+        ...cleanSizes ? { sizes: cleanSizes } : {},
+        ...cleanColors.length > 0 ? { colors: cleanColors } : {},
+        sortOrder: nextSort,
+        createdAt: now,
+        updatedAt: now
+      };
+      batch.set(adminDb.collection("products").doc(id), product);
+      createdProducts.push(product);
+      catalogForSlug.push(product);
+    }
+    const { catImages: nextCatImages, changed: catImagesChanged } = fillMissingCategoryImages(
+      [...existing, ...createdProducts],
+      nextCategories,
+      settings.catImages
+    );
+    if (addedCategories.length > 0 || catImagesChanged) {
+      batch.set(
+        adminDb.collection("settings").doc("public"),
+        {
+          ...addedCategories.length > 0 ? { categories: nextCategories } : {},
+          ...catImagesChanged ? { catImages: nextCatImages } : {},
+          updatedAt: now
+        },
+        { merge: true }
+      );
+    }
+    await batch.commit();
+    const publishedCount = createdProducts.filter(
+      (p) => p.status !== "draft"
+    ).length;
+    const draftCount = createdProducts.length - publishedCount;
+    await recordActivity(
+      req.adminEmail,
+      "product.bulk_created",
+      `Bulk uploaded ${createdProducts.length} product(s) (${publishedCount} published, ${draftCount} draft)${addedCategories.length > 0 ? `; added categories: ${addedCategories.join(", ")}` : ""}`
+    );
+    res.status(201).json({
+      products: createdProducts,
+      addedCategories
+    });
+  } catch (err) {
+    handleServerError(res, err, "Could not save bulk products.");
   }
 });
 adminRouter.put("/products/:id", async (req, res) => {
@@ -3305,6 +4002,69 @@ adminRouter.post("/orders/release-expired", async (req, res) => {
     handleServerError(res, err, "Could not run reservation cleanup.");
   }
 });
+adminRouter.post("/orders/:id/verify-korapay", async (req, res) => {
+  const orderId = String(req.params.id || "").trim();
+  if (!/^[a-zA-Z0-9_\-]{1,64}$/.test(orderId)) {
+    res.status(400).json({ error: "Invalid order ID." });
+    return;
+  }
+  try {
+    const orderRef = adminDb.collection("orders").doc(orderId);
+    const snap = await orderRef.get();
+    if (!snap.exists) {
+      res.status(404).json({ error: "Order not found." });
+      return;
+    }
+    const order = { ...snap.data(), id: snap.id };
+    const refToVerify = order.korapayReference || order.reference;
+    if (!refToVerify) {
+      res.status(400).json({ error: "This order does not have a Korapay reference." });
+      return;
+    }
+    const secretKey = await getDecryptedKorapaySecret();
+    if (!secretKey) {
+      res.status(400).json({ error: "Korapay secret key is not configured." });
+      return;
+    }
+    const verified = await verifyKorapayCharge(secretKey, refToVerify);
+    if (!verified.ok) {
+      res.json({
+        ok: false,
+        verified: false,
+        status: verified.status,
+        order,
+        message: verified.rawMessage || "Korapay could not verify this reference yet."
+      });
+      return;
+    }
+    if (verified.status === "success") {
+      const outcome = await markOrderVerifiedPaid(orderRef, verified, "admin_verify");
+      if (!outcome.ok || !outcome.order) {
+        res.status(409).json({
+          error: outcome.mismatchReason || "Korapay amount or currency did not match this order."
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        verified: true,
+        status: outcome.order.status,
+        order: outcome.order,
+        message: `${outcome.order.orderNo} confirmed PAID with Korapay.`
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      verified: false,
+      status: verified.status,
+      order,
+      message: `Korapay reports transaction status: ${verified.status}.`
+    });
+  } catch (err) {
+    handleServerError(res, err, "Could not verify Korapay transaction.");
+  }
+});
 var expenseSchema = import_zod.z.object({
   cat: import_zod.z.enum(EXPENSE_CATEGORIES),
   amountCents: import_zod.z.number().int().min(1, "Amount must be greater than zero").max(1e9),
@@ -3611,7 +4371,7 @@ function isDisallowedImageHost(hostname) {
   }
   return false;
 }
-function toFastVisionUrl(rawUrl) {
+function toFastVisionUrl(rawUrl, maxWidth = 768) {
   if (!rawUrl.startsWith("https://res.cloudinary.com/")) {
     return rawUrl;
   }
@@ -3620,11 +4380,11 @@ function toFastVisionUrl(rawUrl) {
   if (idx === -1) return rawUrl;
   const after = rawUrl.slice(idx + marker.length);
   if (/^(?:v\d+\/|silvwears\/)/.test(after)) {
-    return `${rawUrl.slice(0, idx + marker.length)}w_768,c_limit,q_auto:good,f_jpg/${after}`;
+    return `${rawUrl.slice(0, idx + marker.length)}w_${maxWidth},c_limit,q_auto:good,f_jpg/${after}`;
   }
   return rawUrl;
 }
-async function resolveImageForGemini(input) {
+async function resolveImageForGemini(input, visionWidth = 768) {
   let mimeType = input.mime || "image/jpeg";
   if (input.image && input.image.trim().length > 20) {
     const raw = input.image.trim();
@@ -3648,15 +4408,15 @@ async function resolveImageForGemini(input) {
   );
   if (localAssetMatch) {
     const fileName = localAssetMatch[1];
-    const candidates = [
-      import_path2.default.resolve(process.cwd(), "src/assets/images", fileName),
-      import_path2.default.resolve(process.cwd(), "dist/src/assets/images", fileName)
+    const candidates2 = [
+      import_path3.default.resolve(process.cwd(), "src/assets/images", fileName),
+      import_path3.default.resolve(process.cwd(), "dist/src/assets/images", fileName)
     ];
-    const found = candidates.find((p) => import_fs2.default.existsSync(p));
+    const found = candidates2.find((p) => import_fs3.default.existsSync(p));
     if (!found) {
       throw new Error("Could not locate product image on server.");
     }
-    const buf2 = import_fs2.default.readFileSync(found);
+    const buf2 = import_fs3.default.readFileSync(found);
     mimeType = fileName.endsWith(".png") ? "image/png" : fileName.endsWith(".webp") ? "image/webp" : "image/jpeg";
     return {
       imageBase64: buf2.toString("base64"),
@@ -3673,12 +4433,27 @@ async function resolveImageForGemini(input) {
   if (parsedUrl.protocol !== "https:" || isDisallowedImageHost(parsedUrl.hostname)) {
     throw new Error("Product image URL must be a public https:// image.");
   }
-  const fetchTarget = toFastVisionUrl(parsedUrl.toString());
-  const imgRes = await fetch(fetchTarget, {
-    signal: AbortSignal.timeout(5e3),
-    headers: { Accept: "image/jpeg,image/png,image/webp,image/*;q=0.8" }
-  });
-  if (!imgRes.ok) {
+  const originalTarget = parsedUrl.toString();
+  const fastTarget = toFastVisionUrl(originalTarget, visionWidth);
+  const candidates = fastTarget !== originalTarget ? [fastTarget, originalTarget] : [originalTarget];
+  let imgRes = null;
+  for (const target of candidates) {
+    try {
+      const attempt = await fetch(target, {
+        signal: AbortSignal.timeout(7e3),
+        headers: {
+          Accept: "image/jpeg,image/png,image/webp,image/*;q=0.8",
+          "User-Agent": "silvwears-store/1.0"
+        }
+      });
+      if (attempt.ok) {
+        imgRes = attempt;
+        break;
+      }
+    } catch {
+    }
+  }
+  if (!imgRes || !imgRes.ok) {
     throw new Error("Could not load stored product photo for analysis.");
   }
   const ct = (imgRes.headers.get("content-type") || "").toLowerCase();
@@ -3852,6 +4627,144 @@ adminRouter.post(
     }
   }
 );
+var bulkGroupSchema = import_zod.z.object({
+  images: import_zod.z.array(imageSourceSchema).min(1, "Upload at least 1 image.").max(50, "Bulk scan supports up to 50 images per batch.")
+});
+adminRouter.post(
+  "/bulk-group",
+  synthesizeRateLimit,
+  async (req, res) => {
+    const parsed = bulkGroupSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || "Invalid bulk image batch."
+      });
+      return;
+    }
+    try {
+      const inputs = parsed.data.images;
+      const settled = new Array(inputs.length).fill(null);
+      for (let i = 0; i < inputs.length; i += 10) {
+        const slice = inputs.slice(i, i + 10);
+        const batchOutcomes = await Promise.allSettled(
+          slice.map((item) => resolveImageForGemini(item, 384))
+        );
+        batchOutcomes.forEach((outcome, offset) => {
+          settled[i + offset] = outcome.status === "fulfilled" ? outcome.value : null;
+        });
+      }
+      const resolvedWithOrigIdx = [];
+      const failedIndices = [];
+      settled.forEach((part, idx) => {
+        if (part) {
+          resolvedWithOrigIdx.push({ origIdx: idx, part });
+        } else {
+          failedIndices.push(idx);
+        }
+      });
+      if (resolvedWithOrigIdx.length === 0) {
+        res.status(400).json({
+          error: "Could not read any of the uploaded product photos."
+        });
+        return;
+      }
+      const rawGroups = await groupBulkProductImages(
+        resolvedWithOrigIdx.map(({ part }) => ({
+          imageBase64: part.imageBase64,
+          mimeType: part.mimeType
+        }))
+      );
+      const groups = rawGroups.map((g) => ({
+        imageIndices: g.imageIndices.map((compactIdx) => resolvedWithOrigIdx[compactIdx]?.origIdx).filter((idx) => typeof idx === "number"),
+        hintTitle: g.hintTitle
+      })).filter((g) => g.imageIndices.length > 0);
+      for (const fIdx of failedIndices) {
+        groups.push({ imageIndices: [fIdx], hintTitle: "Product" });
+      }
+      res.json({ groups });
+    } catch (err) {
+      sendGeminiError(res, err, "Could not group bulk product photos. Try again.");
+    }
+  }
+);
+var bulkSynthesizeSchema = import_zod.z.object({
+  groups: import_zod.z.array(
+    import_zod.z.object({
+      images: import_zod.z.array(imageSourceSchema).min(1).max(8),
+      hintTitle: import_zod.z.string().trim().max(100).optional()
+    })
+  ).min(1).max(5),
+  brands: import_zod.z.array(import_zod.z.string().trim().max(80)).max(100).optional(),
+  categories: import_zod.z.array(import_zod.z.string().trim().max(60)).max(60).optional(),
+  tone: import_zod.z.string().trim().max(400).optional(),
+  currency: import_zod.z.string().trim().max(12).optional()
+});
+adminRouter.post(
+  "/bulk-synthesize",
+  synthesizeRateLimit,
+  async (req, res) => {
+    const parsed = bulkSynthesizeSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || "Invalid bulk synthesis request."
+      });
+      return;
+    }
+    try {
+      const settings = await getPublicSettings();
+      const brands = parsed.data.brands ?? settings.knownBrands ?? [];
+      const categories = parsed.data.categories && parsed.data.categories.length > 0 ? parsed.data.categories : settings.categories;
+      const tone = parsed.data.tone || settings.aiTone || DEFAULT_AI_TONE;
+      const currency = parsed.data.currency || settings.currency || "NGN";
+      const items = await Promise.all(
+        parsed.data.groups.map(async (group, index) => {
+          try {
+            const resolved = (await Promise.all(
+              group.images.slice(0, 8).map((img) => resolveImageForGemini(img, 768))
+            )).filter(
+              (x) => x !== null
+            );
+            if (resolved.length === 0) {
+              return { index, error: "Could not read group images." };
+            }
+            const result = await synthesizeProductFromImage({
+              images: resolved.map(({ imageBase64, mimeType }) => ({
+                imageBase64,
+                mimeType
+              })),
+              brands,
+              categories,
+              tone,
+              currency,
+              fastMode: true
+            });
+            const mappedColors = mapDetectedColorsToUrls(result.colors, resolved);
+            return {
+              index,
+              result: {
+                ...result,
+                colors: mappedColors
+              }
+            };
+          } catch (err) {
+            if (isFatalAiError(err)) throw err;
+            return {
+              index,
+              error: err instanceof Error ? err.message : "Could not analyze product."
+            };
+          }
+        })
+      );
+      res.json({ items });
+    } catch (err) {
+      sendGeminiError(
+        res,
+        err,
+        "Could not analyze bulk product details. Try again."
+      );
+    }
+  }
+);
 adminRouter.post(
   "/analyze-colors",
   synthesizeRateLimit,
@@ -3881,6 +4794,7 @@ adminRouter.post(
           imageBase64: resolved[0].imageBase64,
           mimeType: resolved[0].mimeType
         },
+        coverImageUrl: resolved[0].sourceUrl,
         existingColors: parsed.data.existingColors || []
       }) : Promise.resolve([]);
       const [uploadedColors, webColors] = await Promise.all([
@@ -3959,6 +4873,7 @@ adminRouter.post(
             imageBase64: resolved[0].imageBase64,
             mimeType: resolved[0].mimeType
           },
+          coverImageUrl: resolved[0].sourceUrl,
           existingColors: Array.isArray(prod.colors) ? prod.colors : []
         }).catch((err) => {
           if (isFatalAiError(err)) throw err;
@@ -4839,47 +5754,11 @@ publicRouter.post("/orders", orderRateLimit, async (req, res) => {
     handleServerError(res, err, "Could not place your order. Please try again.");
   }
 });
-async function markOrderVerifiedPaid(orderRef, verified, source) {
-  const result = await adminDb.runTransaction(async (tx) => {
-    const snap = await tx.get(orderRef);
-    if (!snap.exists) {
-      return { ok: false, mismatchReason: "Order not found." };
-    }
-    const order = { ...snap.data(), id: snap.id };
-    if (order.paymentVerified && order.status !== "Cancelled") {
-      return { ok: true, order };
-    }
-    const paidCents = Math.round(verified.amountMajor * 100);
-    if (verified.reference !== order.reference) {
-      return { ok: false, mismatchReason: "Payment reference mismatch." };
-    }
-    if (paidCents !== order.totalCents) {
-      return { ok: false, mismatchReason: "Payment amount mismatch." };
-    }
-    if (verified.currency.toUpperCase() !== order.currency.toUpperCase()) {
-      return { ok: false, mismatchReason: "Payment currency mismatch." };
-    }
-    const now = Date.now();
-    const updated = {
-      status: order.status === "New" ? "Paid" : order.status,
-      paymentVerified: true,
-      paymentMethod: verified.paymentMethod ? `Korapay (${verified.paymentMethod})` : "Korapay",
-      korapayReference: verified.reference,
-      korapayChannel: verified.paymentMethod || "korapay",
-      expiresAt: null,
-      updatedAt: now
-    };
-    tx.update(orderRef, updated);
-    return { ok: true, order: { ...order, ...updated }, newlyPaid: true };
-  });
-  if (result.ok && result.newlyPaid && result.order) {
-    await recordActivity(
-      "korapay",
-      `payment.verified.${source}`,
-      `${result.order.orderNo} verified PAID via Korapay (${formatMoney(result.order.totalCents, result.order.currency)}, ref: ${verified.reference})`
-    );
-  }
-  return result;
+async function findOrderDocByReference(reference) {
+  const byRef = await adminDb.collection("orders").where("reference", "==", reference).limit(1).get();
+  if (!byRef.empty) return byRef.docs[0];
+  const byKoraRef = await adminDb.collection("orders").where("korapayReference", "==", reference).limit(1).get();
+  return byKoraRef.empty ? null : byKoraRef.docs[0];
 }
 async function cancelOrderFromFailedPayment(orderRef, reason) {
   const cancelledOrder = await adminDb.runTransaction(async (tx) => {
@@ -4983,12 +5862,11 @@ publicRouter.post("/webhooks/korapay", async (req, res) => {
       res.status(200).json({ received: true, duplicate: true });
       return;
     }
-    const orderQuery = await adminDb.collection("orders").where("reference", "==", reference).limit(1).get();
-    if (orderQuery.empty) {
+    const orderDoc = await findOrderDocByReference(reference);
+    if (!orderDoc) {
       res.status(200).json({ received: true, ignored: "order_not_found" });
       return;
     }
-    const orderDoc = orderQuery.docs[0];
     if (eventType === "charge.success") {
       const verified = await verifyKorapayCharge(secretKey, reference);
       if (!verified.ok || verified.status !== "success") {
@@ -5040,17 +5918,21 @@ publicRouter.get("/checkout/verify", verifyRateLimit, async (req, res) => {
     return;
   }
   try {
-    const orderQuery = await adminDb.collection("orders").where("reference", "==", reference).limit(1).get();
-    if (orderQuery.empty) {
+    const orderDoc = await findOrderDocByReference(reference);
+    if (!orderDoc) {
       res.status(404).json({ error: "Order not found for this reference." });
       return;
     }
-    const orderDoc = orderQuery.docs[0];
     let order = { ...orderDoc.data(), id: orderDoc.id };
-    if (!order.paymentVerified && order.status !== "Cancelled") {
+    const isKorapayOrder = Boolean(
+      order.korapayReference || order.paymentMethod?.startsWith("Korapay")
+    );
+    const hasRefunds = Array.isArray(order.refunds) && order.refunds.length > 0;
+    if (!order.paymentVerified && !hasRefunds && (order.status !== "Cancelled" || isKorapayOrder)) {
       const secretKey = await getDecryptedKorapaySecret();
       if (secretKey) {
-        const verified = await verifyKorapayCharge(secretKey, reference);
+        const refToVerify = order.korapayReference || order.reference || reference;
+        const verified = await verifyKorapayCharge(secretKey, refToVerify);
         if (verified.ok && verified.status === "success") {
           const outcome = await markOrderVerifiedPaid(
             orderDoc.ref,
@@ -5059,8 +5941,14 @@ publicRouter.get("/checkout/verify", verifyRateLimit, async (req, res) => {
           );
           if (outcome.ok && outcome.order) {
             order = outcome.order;
+          } else if (!outcome.ok && outcome.mismatchReason) {
+            await recordActivity(
+              "security",
+              "redirect.amount_mismatch",
+              `Korapay redirect verification mismatch for ${reference}: ${outcome.mismatchReason}`
+            );
           }
-        } else if (verified.ok && (verified.status === "failed" || verified.status === "expired")) {
+        } else if (verified.ok && (verified.status === "failed" || verified.status === "expired") && order.status !== "Cancelled") {
           await cancelOrderFromFailedPayment(
             orderDoc.ref,
             `Korapay payment ${verified.status}`
@@ -5351,6 +6239,35 @@ function createApiApp() {
   );
   app.use("/api/admin/synthesize", import_express3.default.json({ limit: "8mb" }));
   app.use(import_express3.default.json({ limit: "1mb" }));
+  app.get(
+    ["/product/:slug", "/api/index", "/api/product-og"],
+    async (req, res, next) => {
+      const isVercelOrProd = Boolean(process.env.VERCEL) || process.env.NODE_ENV === "production";
+      const slug = String(
+        req.params.slug || req.query.ogProduct || req.query.slug || ""
+      ).trim();
+      if (!slug) {
+        next();
+        return;
+      }
+      if (!isVercelOrProd && req.path.startsWith("/product/")) {
+        next();
+        return;
+      }
+      try {
+        const origin = getPublicOrigin(req);
+        const meta = await buildProductOgMeta(slug, origin);
+        const template = readBaseHtmlTemplate();
+        const html = template ? injectOgMetaIntoHtml(template, meta) : renderFallbackOgHtml(meta);
+        res.status(200).setHeader("Content-Type", "text/html; charset=utf-8").setHeader(
+          "Cache-Control",
+          "public, max-age=60, s-maxage=300, stale-while-revalidate=600"
+        ).send(html);
+      } catch {
+        next();
+      }
+    }
+  );
   app.get("/api/health", (_req, res) => {
     const firebaseError = getFirebaseInitError();
     res.json({

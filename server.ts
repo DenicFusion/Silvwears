@@ -3,6 +3,11 @@ import express, { type Request, type Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { createApiApp } from './server/app.js';
+import {
+  buildProductOgMeta,
+  getPublicOrigin,
+  injectOgMetaIntoHtml,
+} from './server/ogMeta.js';
 import { releaseExpiredOrders } from './server/storeService.js';
 
 const PORT = Number(process.env.PORT || 3000);
@@ -17,6 +22,31 @@ async function startServer() {
       server: { middlewareMode: true },
       appType: 'spa',
     });
+
+    app.get('/product/:slug', async (req: Request, res: Response, next) => {
+      const slug = String(req.params.slug || '').trim();
+      const indexPath = path.resolve(process.cwd(), 'index.html');
+      if (!slug || !fs.existsSync(indexPath)) {
+        next();
+        return;
+      }
+      try {
+        const rawHtml = fs.readFileSync(indexPath, 'utf8');
+        const meta = await buildProductOgMeta(slug, getPublicOrigin(req));
+        const withOg = injectOgMetaIntoHtml(rawHtml, meta);
+        const transformed = await vite.transformIndexHtml(
+          req.originalUrl,
+          withOg
+        );
+        res
+          .status(200)
+          .setHeader('Content-Type', 'text/html; charset=utf-8')
+          .send(transformed);
+      } catch (err) {
+        next(err);
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');

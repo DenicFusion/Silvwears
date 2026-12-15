@@ -11,6 +11,7 @@ import {
   DEFAULT_MAP_URL,
   DEFAULT_STORE_ADDRESS,
   EXPENSE_CATEGORIES,
+  fillMissingCategoryImages,
   normalizeNigerianSizes,
   ORDER_STATUSES,
   slugifyProductName,
@@ -39,6 +40,7 @@ import { adminDb } from '../firebaseAdmin.js';
 import {
   analyzeProductColorsFromImages,
   findWebColorImagesForProduct,
+  groupBulkProductImages,
   removeWatermarkWithAi,
   synthesizeProductFromImage,
   type GeminiImagePart,
@@ -348,6 +350,128 @@ adminRouter.post('/products', async (req: AdminRequest, res: Response) => {
     res.status(201).json({ product });
   } catch (err) {
     handleServerError(res, err, 'Could not create product.');
+  }
+});
+
+const bulkCreateProductsSchema = z.object({
+  products: z
+    .array(productSchema)
+    .min(1, 'Select at least one product to save.')
+    .max(50, 'Up to 50 products can be created per batch.'),
+});
+
+adminRouter.post('/products/bulk', async (req: AdminRequest, res: Response) => {
+  const parsed = bulkCreateProductsSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message || 'Invalid bulk product payload.',
+    });
+    return;
+  }
+
+  try {
+    const now = Date.now();
+    const [existing, settings] = await Promise.all([
+      listProducts(),
+      getPublicSettings(),
+    ]);
+    let nextSort = existing.reduce((m, p) => Math.min(m, p.sortOrder ?? 0), 0);
+    const catalogForSlug: Product[] = [...existing];
+    const nextCategories = [...settings.categories];
+    const addedCategories: string[] = [];
+    const createdProducts: Product[] = [];
+
+    const batch = adminDb.batch();
+
+    for (const item of parsed.data.products) {
+      const id = `sw-${crypto.randomBytes(5).toString('hex')}`;
+      const normalizedSizes = normalizeNigerianSizes(
+        item.sizes,
+        item.sizeType
+      ).sizes;
+      const cleanSizes = normalizedSizes.length > 0 ? normalizedSizes : undefined;
+      const slug = buildUniqueSlug(item.slug, item.name, catalogForSlug, id);
+      const cleanCat = sanitizeCategoryName(item.cat);
+
+      const matchedCat = nextCategories.find(
+        (c) => c.toLowerCase() === cleanCat.toLowerCase()
+      );
+      const finalCat = matchedCat || cleanCat || nextCategories[0] || 'Women';
+      if (!matchedCat && finalCat) {
+        nextCategories.push(finalCat);
+        addedCategories.push(finalCat);
+      }
+
+      const cleanColors = sanitizeProductColors(item.colors);
+      nextSort -= 1;
+
+      const product: Product = {
+        id,
+        name: item.name,
+        ...(item.shortName ? { shortName: item.shortName } : {}),
+        ...(item.brand ? { brand: item.brand } : {}),
+        slug,
+        status: item.status,
+        cat: finalCat,
+        priceCents: item.priceCents,
+        costCents: item.costCents ?? null,
+        ...(item.markupPercent !== undefined
+          ? { markupPercent: item.markupPercent }
+          : {}),
+        stockQty: item.stockQty ?? null,
+        outOfStock: item.outOfStock,
+        images: item.images,
+        description: item.description,
+        ...(item.sizeType ? { sizeType: item.sizeType } : {}),
+        ...(cleanSizes ? { sizes: cleanSizes } : {}),
+        ...(cleanColors.length > 0 ? { colors: cleanColors } : {}),
+        sortOrder: nextSort,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      batch.set(adminDb.collection('products').doc(id), product);
+      createdProducts.push(product);
+      catalogForSlug.push(product);
+    }
+
+    const { catImages: nextCatImages, changed: catImagesChanged } =
+      fillMissingCategoryImages(
+        [...existing, ...createdProducts],
+        nextCategories,
+        settings.catImages
+      );
+
+    if (addedCategories.length > 0 || catImagesChanged) {
+      batch.set(
+        adminDb.collection('settings').doc('public'),
+        {
+          ...(addedCategories.length > 0 ? { categories: nextCategories } : {}),
+          ...(catImagesChanged ? { catImages: nextCatImages } : {}),
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+    }
+
+    await batch.commit();
+
+    const publishedCount = createdProducts.filter(
+      (p) => p.status !== 'draft'
+    ).length;
+    const draftCount = createdProducts.length - publishedCount;
+    await recordActivity(
+      req.adminEmail!,
+      'product.bulk_created',
+      `Bulk uploaded ${createdProducts.length} product(s) (${publishedCount} published, ${draftCount} draft)${addedCategories.length > 0 ? `; added categories: ${addedCategories.join(', ')}` : ''}`
+    );
+
+    res.status(201).json({
+      products: createdProducts,
+      addedCategories,
+    });
+  } catch (err) {
+    handleServerError(res, err, 'Could not save bulk products.');
   }
 });
 
@@ -1716,7 +1840,7 @@ function isDisallowedImageHost(hostname: string): boolean {
   return false;
 }
 
-function toFastVisionUrl(rawUrl: string): string {
+function toFastVisionUrl(rawUrl: string, maxWidth = 768): string {
   if (!rawUrl.startsWith('https://res.cloudinary.com/')) {
     return rawUrl;
   }
@@ -1726,16 +1850,19 @@ function toFastVisionUrl(rawUrl: string): string {
   const after = rawUrl.slice(idx + marker.length);
   // Insert lightweight resize/compression only when not already transformed
   if (/^(?:v\d+\/|silvwears\/)/.test(after)) {
-    return `${rawUrl.slice(0, idx + marker.length)}w_768,c_limit,q_auto:good,f_jpg/${after}`;
+    return `${rawUrl.slice(0, idx + marker.length)}w_${maxWidth},c_limit,q_auto:good,f_jpg/${after}`;
   }
   return rawUrl;
 }
 
-async function resolveImageForGemini(input: {
-  image?: string;
-  imageUrl?: string;
-  mime?: 'image/jpeg' | 'image/png' | 'image/webp';
-}): Promise<(GeminiImagePart & { sourceUrl: string }) | null> {
+async function resolveImageForGemini(
+  input: {
+    image?: string;
+    imageUrl?: string;
+    mime?: 'image/jpeg' | 'image/png' | 'image/webp';
+  },
+  visionWidth = 768
+): Promise<(GeminiImagePart & { sourceUrl: string }) | null> {
   let mimeType: 'image/jpeg' | 'image/png' | 'image/webp' = input.mime || 'image/jpeg';
 
   if (input.image && input.image.trim().length > 20) {
@@ -1796,7 +1923,7 @@ async function resolveImageForGemini(input: {
     throw new Error('Product image URL must be a public https:// image.');
   }
 
-  const fetchTarget = toFastVisionUrl(parsedUrl.toString());
+  const fetchTarget = toFastVisionUrl(parsedUrl.toString(), visionWidth);
   const imgRes = await fetch(fetchTarget, {
     signal: AbortSignal.timeout(5000),
     headers: { Accept: 'image/jpeg,image/png,image/webp,image/*;q=0.8' },
@@ -2026,6 +2153,185 @@ adminRouter.post(
       });
     } catch (err) {
       sendGeminiError(res, err, 'Could not analyze the product image. Try again.');
+    }
+  }
+);
+
+const bulkGroupSchema = z.object({
+  images: z
+    .array(imageSourceSchema)
+    .min(1, 'Upload at least 1 image.')
+    .max(50, 'Bulk scan supports up to 50 images per batch.'),
+});
+
+adminRouter.post(
+  '/bulk-group',
+  synthesizeRateLimit,
+  async (req: AdminRequest, res: Response) => {
+    const parsed = bulkGroupSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Invalid bulk image batch.',
+      });
+      return;
+    }
+
+    try {
+      const inputs = parsed.data.images;
+      const settled: Array<(GeminiImagePart & { sourceUrl: string }) | null> =
+        new Array(inputs.length).fill(null);
+
+      // Fetch compact 384px thumbnails in batches of 10 so all 50 images resolve quickly
+      for (let i = 0; i < inputs.length; i += 10) {
+        const slice = inputs.slice(i, i + 10);
+        const batchOutcomes = await Promise.allSettled(
+          slice.map((item) => resolveImageForGemini(item, 384))
+        );
+        batchOutcomes.forEach((outcome, offset) => {
+          settled[i + offset] =
+            outcome.status === 'fulfilled' ? outcome.value : null;
+        });
+      }
+
+      const resolvedWithOrigIdx: Array<{
+        origIdx: number;
+        part: GeminiImagePart & { sourceUrl: string };
+      }> = [];
+      const failedIndices: number[] = [];
+
+      settled.forEach((part, idx) => {
+        if (part) {
+          resolvedWithOrigIdx.push({ origIdx: idx, part });
+        } else {
+          failedIndices.push(idx);
+        }
+      });
+
+      if (resolvedWithOrigIdx.length === 0) {
+        res.status(400).json({
+          error: 'Could not read any of the uploaded product photos.',
+        });
+        return;
+      }
+
+      const rawGroups = await groupBulkProductImages(
+        resolvedWithOrigIdx.map(({ part }) => ({
+          imageBase64: part.imageBase64,
+          mimeType: part.mimeType,
+        }))
+      );
+
+      const groups = rawGroups
+        .map((g) => ({
+          imageIndices: g.imageIndices
+            .map((compactIdx) => resolvedWithOrigIdx[compactIdx]?.origIdx)
+            .filter((idx): idx is number => typeof idx === 'number'),
+          hintTitle: g.hintTitle,
+        }))
+        .filter((g) => g.imageIndices.length > 0);
+
+      for (const fIdx of failedIndices) {
+        groups.push({ imageIndices: [fIdx], hintTitle: 'Product' });
+      }
+
+      res.json({ groups });
+    } catch (err) {
+      sendGeminiError(res, err, 'Could not group bulk product photos. Try again.');
+    }
+  }
+);
+
+const bulkSynthesizeSchema = z.object({
+  groups: z
+    .array(
+      z.object({
+        images: z.array(imageSourceSchema).min(1).max(8),
+        hintTitle: z.string().trim().max(100).optional(),
+      })
+    )
+    .min(1)
+    .max(5),
+  brands: z.array(z.string().trim().max(80)).max(100).optional(),
+  categories: z.array(z.string().trim().max(60)).max(60).optional(),
+  tone: z.string().trim().max(400).optional(),
+  currency: z.string().trim().max(12).optional(),
+});
+
+adminRouter.post(
+  '/bulk-synthesize',
+  synthesizeRateLimit,
+  async (req: AdminRequest, res: Response) => {
+    const parsed = bulkSynthesizeSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error:
+          parsed.error.issues[0]?.message || 'Invalid bulk synthesis request.',
+      });
+      return;
+    }
+
+    try {
+      const settings = await getPublicSettings();
+      const brands = parsed.data.brands ?? settings.knownBrands ?? [];
+      const categories =
+        parsed.data.categories && parsed.data.categories.length > 0
+          ? parsed.data.categories
+          : settings.categories;
+      const tone = parsed.data.tone || settings.aiTone || DEFAULT_AI_TONE;
+      const currency = parsed.data.currency || settings.currency || 'NGN';
+
+      const items = await Promise.all(
+        parsed.data.groups.map(async (group, index) => {
+          try {
+            const resolved = (
+              await Promise.all(
+                group.images.slice(0, 8).map((img) => resolveImageForGemini(img, 768))
+              )
+            ).filter(
+              (x): x is GeminiImagePart & { sourceUrl: string } => x !== null
+            );
+
+            if (resolved.length === 0) {
+              return { index, error: 'Could not read group images.' };
+            }
+
+            const result = await synthesizeProductFromImage({
+              images: resolved.map(({ imageBase64, mimeType }) => ({
+                imageBase64,
+                mimeType,
+              })),
+              brands,
+              categories,
+              tone,
+              currency,
+            });
+
+            const mappedColors = mapDetectedColorsToUrls(result.colors, resolved);
+            return {
+              index,
+              result: {
+                ...result,
+                colors: mappedColors,
+              },
+            };
+          } catch (err) {
+            if (isFatalAiError(err)) throw err;
+            return {
+              index,
+              error:
+                err instanceof Error ? err.message : 'Could not analyze product.',
+            };
+          }
+        })
+      );
+
+      res.json({ items });
+    } catch (err) {
+      sendGeminiError(
+        res,
+        err,
+        'Could not analyze bulk product details. Try again.'
+      );
     }
   }
 );

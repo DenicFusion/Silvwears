@@ -276,6 +276,24 @@ export async function adminCreateProduct(
   });
 }
 
+export type BulkCreateProductPayload = Omit<
+  Product,
+  'id' | 'sortOrder' | 'createdAt' | 'updatedAt' | 'sizes' | 'colors' | 'pendingColors'
+> & {
+  sizes?: string[] | null;
+  colors?: ProductColor[] | null;
+  pendingColors?: ProductColor[] | null;
+};
+
+export async function adminBulkCreateProducts(
+  products: BulkCreateProductPayload[]
+): Promise<{ products: Product[]; addedCategories: string[] }> {
+  return adminFetch('/api/admin/products/bulk', {
+    method: 'POST',
+    body: JSON.stringify({ products }),
+  });
+}
+
 export async function adminUpdateProduct(
   id: string,
   body: Omit<Partial<Product>, 'sizes' | 'colors' | 'pendingColors'> & {
@@ -500,6 +518,34 @@ export async function adminSynthesizeProduct(payload: {
   currency?: string;
 }): Promise<SynthesizeProductResult> {
   return adminFetch<SynthesizeProductResult>('/api/admin/synthesize', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function adminBulkGroupImages(
+  images: GeminiImageInput[]
+): Promise<{ groups: Array<{ imageIndices: number[]; hintTitle: string }> }> {
+  return adminFetch('/api/admin/bulk-group', {
+    method: 'POST',
+    body: JSON.stringify({ images }),
+  });
+}
+
+export async function adminBulkSynthesizeGroups(payload: {
+  groups: Array<{ images: GeminiImageInput[]; hintTitle?: string }>;
+  brands?: string[];
+  categories?: string[];
+  tone?: string;
+  currency?: string;
+}): Promise<{
+  items: Array<{
+    index: number;
+    result?: SynthesizeProductResult;
+    error?: string;
+  }>;
+}> {
+  return adminFetch('/api/admin/bulk-synthesize', {
     method: 'POST',
     body: JSON.stringify(payload),
   });

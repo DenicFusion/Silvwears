@@ -5,6 +5,7 @@ import {
   ExternalLink,
   Globe,
   ImagePlus,
+  Images,
   Loader2,
   Palette,
   Plus,
@@ -27,6 +28,7 @@ import {
   adminSynthesizeProduct,
   adminUpdateProduct,
 } from '../../lib/api';
+import { AdminBulkUploadPanel } from './AdminBulkUploadPanel';
 import {
   isCloudinaryConfigured,
   uploadRemoteDataUrlToCloudinary,
@@ -233,6 +235,10 @@ export function AdminProductsTab({
   const [searchingWebColors, setSearchingWebColors] = useState(false);
   const [cleaningKey, setCleaningKey] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+
+  // Bulk product upload & staging queue state
+  const [bulkPanelOpen, setBulkPanelOpen] = useState(false);
+  const [bulkQueueCount, setBulkQueueCount] = useState(0);
 
   // Store-wide AI color scan & admin review state
   const [scanPanelOpen, setScanPanelOpen] = useState(false);
@@ -1971,8 +1977,22 @@ export function AdminProductsTab({
 
         <button
           type="button"
+          onClick={() => setBulkPanelOpen((prev) => !prev)}
+          className="sw-admx whitespace-nowrap"
+        >
+          <Images size={14} />
+          <span>Bulk Upload</span>
+          {bulkQueueCount > 0 && (
+            <span className="ml-1 inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[var(--accent)] px-1.5 text-[11px] font-bold text-[var(--aink)]">
+              {bulkQueueCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
           onClick={() => setScanPanelOpen((prev) => !prev)}
-          className="sw-admx"
+          className="sw-admx whitespace-nowrap"
         >
           <Palette size={14} />
           <span>AI Color Scan</span>
@@ -1992,6 +2012,16 @@ export function AdminProductsTab({
           className="sw-si min-w-[160px] flex-1"
         />
       </div>
+
+      <AdminBulkUploadPanel
+        open={bulkPanelOpen}
+        onToggleOpen={setBulkPanelOpen}
+        settings={settings}
+        knownBrands={knownBrands}
+        onRefresh={onRefresh}
+        notify={notify}
+        onQueueCountChange={setBulkQueueCount}
+      />
 
       {(scanPanelOpen || pendingQueue.length > 0) && (
         <div className="sw-arow mt-3">

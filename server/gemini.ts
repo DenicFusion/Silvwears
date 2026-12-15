@@ -456,6 +456,105 @@ Rules:
   return sanitizeDetectedColors(parsed.colors, limited.length);
 }
 
+export interface BulkImageGroup {
+  imageIndices: number[];
+  hintTitle: string;
+}
+
+export async function groupBulkProductImages(
+  images: GeminiImagePart[]
+): Promise<BulkImageGroup[]> {
+  const limited = images.slice(0, 50);
+  if (limited.length === 0) {
+    return [];
+  }
+  if (limited.length === 1) {
+    return [{ imageIndices: [0], hintTitle: 'Product 1' }];
+  }
+
+  const prompt = `You are a visual fashion merchandiser organizing ${limited.length} uploaded product photos (labeled Image 0 through Image ${limited.length - 1}) for bulk store listing.
+Your job is to group photos that belong to the EXACT SAME product into one group:
+Rules:
+1. PAIR INTO THE SAME GROUP whenever two or more photos show:
+   - Different colorways / colors of the EXACT SAME item design (matching silhouette, cut, collar/neckline, pockets, stitching, embroidery/print motif, pattern layout, or shoe paneling/sole — only the color differs).
+   - Different angles, close-ups, front/back views, or hanger vs model shots of the EXACT SAME item.
+2. KEEP IN SEPARATE GROUPS whenever photos show genuinely different products/designs (even if they are the same category like two different shirts or two different sneakers).
+3. Every image index from 0 to ${limited.length - 1} MUST appear in EXACTLY ONE group (do not omit any index and do not duplicate any index).
+4. For each group, provide:
+   - imageIndices: array of integer indices belonging to that product (ordered with the best cover shot first).
+   - hintTitle: short 2–5 word product label (e.g. "Embroidered Camp Collar Shirt").`;
+
+  const responseSchema = {
+    type: Type.OBJECT,
+    properties: {
+      groups: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            imageIndices: {
+              type: Type.ARRAY,
+              items: { type: Type.INTEGER },
+            },
+            hintTitle: { type: Type.STRING },
+          },
+          required: ['imageIndices', 'hintTitle'],
+        },
+      },
+    },
+    required: ['groups'],
+  };
+
+  const parts = buildNumberedImageParts(prompt, limited);
+  const responseText = await generateStructuredJson(parts, responseSchema);
+  const parsed = JSON.parse(responseText) as {
+    groups?: Array<{ imageIndices?: unknown; hintTitle?: unknown }>;
+  };
+
+  const assigned = new Set<number>();
+  const sanitizedGroups: BulkImageGroup[] = [];
+
+  for (const rawGroup of parsed.groups || []) {
+    if (!Array.isArray(rawGroup?.imageIndices)) continue;
+    const validIndices: number[] = [];
+    for (const rawIdx of rawGroup.imageIndices) {
+      if (typeof rawIdx !== 'number' || !Number.isFinite(rawIdx)) continue;
+      const idx = Math.round(rawIdx);
+      if (idx < 0 || idx >= limited.length || assigned.has(idx)) continue;
+      assigned.add(idx);
+      validIndices.push(idx);
+    }
+    if (validIndices.length === 0) continue;
+
+    const cleanHint = String(rawGroup.hintTitle || '')
+      .replace(/["'<>|]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 60);
+
+    // Respect max 8 photos per product by splitting overflow deterministically if needed
+    for (let offset = 0; offset < validIndices.length; offset += 8) {
+      const slice = validIndices.slice(offset, offset + 8);
+      sanitizedGroups.push({
+        imageIndices: slice,
+        hintTitle: cleanHint || `Product ${sanitizedGroups.length + 1}`,
+      });
+    }
+  }
+
+  // Ensure no uploaded image is ever dropped if omitted by the model
+  for (let idx = 0; idx < limited.length; idx++) {
+    if (!assigned.has(idx)) {
+      sanitizedGroups.push({
+        imageIndices: [idx],
+        hintTitle: `Product ${sanitizedGroups.length + 1}`,
+      });
+    }
+  }
+
+  return sanitizedGroups;
+}
+
 // ---------------- WEB SEARCH FOR UNWATERMARKED PRODUCT COLORWAY IMAGES ----------------
 
 function isPublicWebHost(hostname: string): boolean {

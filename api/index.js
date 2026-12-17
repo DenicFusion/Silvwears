@@ -8,6 +8,9 @@ let loadError = null;
 try {
   const mod = require('./_app.cjs');
   cachedHandler = mod && typeof mod.default === 'function' ? mod.default : mod;
+  if (mod && typeof mod.registerWebPushLoader === 'function') {
+    mod.registerWebPushLoader(() => import('web-push'));
+  }
 } catch (err) {
   loadError = err;
 }

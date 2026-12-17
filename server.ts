@@ -3,6 +3,7 @@ import express, { type Request, type Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { createApiApp } from './server/app.js';
+import { registerWebPushLoader } from './server/mail/pushService.js';
 import {
   buildProductOgMeta,
   getPublicOrigin,
@@ -18,6 +19,7 @@ const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
 async function startServer() {
+  registerWebPushLoader(() => import('web-push'));
   const app = createApiApp();
 
   if (!isProduction) {

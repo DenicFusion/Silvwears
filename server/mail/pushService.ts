@@ -1,15 +1,35 @@
 import crypto from 'crypto';
-import * as webpushPkg from 'web-push';
+import type * as WebPushNS from 'web-push';
 import { SUPPORT_EMAIL, WEBMAIL_ORIGIN } from '../../src/shared/domains.js';
 import type { PushSubscriptionRecord } from '../../src/shared/mailTypes.js';
 import { adminDb } from '../firebaseAdmin.js';
 
-const webpush = ((webpushPkg as unknown as { default?: typeof webpushPkg })
-  .default && typeof (webpushPkg as unknown as { default?: { setVapidDetails?: unknown } }).default?.setVapidDetails === 'function'
-  ? (webpushPkg as unknown as { default: typeof webpushPkg }).default
-  : webpushPkg) as typeof import('web-push');
+type WebPushModule = typeof WebPushNS;
 
+let webPushLoader: (() => Promise<WebPushModule>) | null = null;
+let cachedWebPush: WebPushModule | null = null;
 let vapidConfigured = false;
+
+export function registerWebPushLoader(loader: () => Promise<WebPushModule>): void {
+  webPushLoader = loader;
+}
+
+async function getWebPush(): Promise<WebPushModule> {
+  if (cachedWebPush) return cachedWebPush;
+  // Fallback uses runtime Function wrapper so esbuild --format=cjs never converts import() into require()
+  const rawMod = webPushLoader
+    ? await webPushLoader()
+    : await (new Function('return import("web-push")')() as Promise<WebPushModule>);
+  const maybeDefault = (rawMod as unknown as { default?: WebPushModule }).default;
+  const resolved =
+    maybeDefault &&
+    typeof (maybeDefault as unknown as { setVapidDetails?: unknown }).setVapidDetails ===
+      'function'
+      ? maybeDefault
+      : rawMod;
+  cachedWebPush = resolved;
+  return resolved;
+}
 
 export function getVapidConfig(): {
   publicKey: string;
@@ -26,11 +46,6 @@ export function getVapidConfig(): {
 
   if (!publicKey || !privateKey) {
     return null;
-  }
-
-  if (!vapidConfigured) {
-    webpush.setVapidDetails(subject, publicKey, privateKey);
-    vapidConfigured = true;
   }
 
   return { publicKey, privateKey, subject };
@@ -111,6 +126,12 @@ export async function sendPushNotificationToEmails(
 
   if (matching.length === 0) {
     return { sent: 0, failed: 0 };
+  }
+
+  const webpush = await getWebPush();
+  if (!vapidConfigured) {
+    webpush.setVapidDetails(cfg.subject, cfg.publicKey, cfg.privateKey);
+    vapidConfigured = true;
   }
 
   const messageJson = JSON.stringify({

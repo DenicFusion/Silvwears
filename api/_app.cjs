@@ -29,7 +29,8 @@ var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: tru
 // server/vercelEntry.ts
 var vercelEntry_exports = {};
 __export(vercelEntry_exports, {
-  default: () => handler
+  default: () => handler,
+  registerWebPushLoader: () => registerWebPushLoader
 });
 module.exports = __toCommonJS(vercelEntry_exports);
 
@@ -1421,19 +1422,26 @@ function normalizeThreadSubject(raw) {
 
 // server/mail/pushService.ts
 var import_crypto2 = __toESM(require("crypto"), 1);
-var webpushPkg = __toESM(require("web-push"), 1);
-var webpush = webpushPkg.default && typeof webpushPkg.default?.setVapidDetails === "function" ? webpushPkg.default : webpushPkg;
+var webPushLoader = null;
+var cachedWebPush = null;
 var vapidConfigured = false;
+function registerWebPushLoader(loader) {
+  webPushLoader = loader;
+}
+async function getWebPush() {
+  if (cachedWebPush) return cachedWebPush;
+  const rawMod = webPushLoader ? await webPushLoader() : await new Function('return import("web-push")')();
+  const maybeDefault = rawMod.default;
+  const resolved = maybeDefault && typeof maybeDefault.setVapidDetails === "function" ? maybeDefault : rawMod;
+  cachedWebPush = resolved;
+  return resolved;
+}
 function getVapidConfig() {
   const publicKey = process.env.VAPID_PUBLIC_KEY?.trim() || process.env.VITE_VAPID_PUBLIC_KEY?.trim() || "";
   const privateKey = process.env.VAPID_PRIVATE_KEY?.trim() || "";
   const subject = process.env.VAPID_SUBJECT?.trim() || `mailto:${SUPPORT_EMAIL}`;
   if (!publicKey || !privateKey) {
     return null;
-  }
-  if (!vapidConfigured) {
-    webpush.setVapidDetails(subject, publicKey, privateKey);
-    vapidConfigured = true;
   }
   return { publicKey, privateKey, subject };
 }
@@ -1477,6 +1485,11 @@ async function sendPushNotificationToEmails(targetEmails, payload) {
   const matching = snap.docs.map((d) => d.data()).filter((sub) => normalizedTargets.has(sub.email?.toLowerCase()));
   if (matching.length === 0) {
     return { sent: 0, failed: 0 };
+  }
+  const webpush = await getWebPush();
+  if (!vapidConfigured) {
+    webpush.setVapidDetails(cfg.subject, cfg.publicKey, cfg.privateKey);
+    vapidConfigured = true;
   }
   const messageJson = JSON.stringify({
     title: payload.title,
@@ -9592,3 +9605,7 @@ function handler(req, res) {
   }
   return cachedApp2(req, res);
 }
+// Annotate the CommonJS export names for ESM import in node:
+0 && (module.exports = {
+  registerWebPushLoader
+});

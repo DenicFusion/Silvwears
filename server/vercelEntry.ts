@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import { createApiApp } from './app.js';
+export { registerWebPushLoader } from './mail/pushService.js';
 
 let cachedApp: ((req: IncomingMessage, res: ServerResponse) => unknown) | null =
   null;

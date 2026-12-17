@@ -13,13 +13,28 @@ export interface CloudinaryUploadOptions {
 
 const IMAGE_EXTENSION_RE = /\.(jpe?g|png|webp|gif|avif|bmp|heic|heif)$/i;
 
+let runtimeCloudName = '';
+let runtimeUploadPreset = '';
+
+export function setRuntimeCloudinaryConfig(
+  cloudName?: string,
+  uploadPreset?: string
+): void {
+  runtimeCloudName = typeof cloudName === 'string' ? cloudName.trim() : '';
+  runtimeUploadPreset = typeof uploadPreset === 'string' ? uploadPreset.trim() : '';
+}
+
+function resolveRawCloudinaryValues(): { cloudName: string; uploadPreset: string } {
+  const cloudName =
+    runtimeCloudName || String(import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || '').trim();
+  const uploadPreset =
+    runtimeUploadPreset ||
+    String(import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET || '').trim();
+  return { cloudName, uploadPreset };
+}
+
 export function isCloudinaryConfigured(): boolean {
-  const cloudName = String(
-    import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || ''
-  ).trim();
-  const uploadPreset = String(
-    import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET || ''
-  ).trim();
+  const { cloudName, uploadPreset } = resolveRawCloudinaryValues();
   return Boolean(
     cloudName &&
       cloudName !== 'YOUR_CLOUD_NAME' &&
@@ -29,16 +44,11 @@ export function isCloudinaryConfigured(): boolean {
 }
 
 function getCloudinaryConfig(): { cloudName: string; uploadPreset: string } {
-  const cloudName = String(
-    import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || ''
-  ).trim();
-  const uploadPreset = String(
-    import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET || ''
-  ).trim();
+  const { cloudName, uploadPreset } = resolveRawCloudinaryValues();
 
   if (!isCloudinaryConfigured()) {
     throw new Error(
-      'Cloudinary is not configured yet. Set VITE_CLOUDINARY_CLOUD_NAME and VITE_CLOUDINARY_UPLOAD_PRESET in your environment variables.'
+      'Cloudinary is not configured yet. Add your Cloud Name and Unsigned Upload Preset in Admin → API Keys.'
     );
   }
 

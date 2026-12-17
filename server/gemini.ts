@@ -4,6 +4,7 @@ import {
   SIZE_TYPE_DEFAULTS,
 } from '../src/shared/defaults.js';
 import { normalizeHexColor, sanitizeCategoryName } from '../src/shared/types.js';
+import { getResolvedSecret, getVaultConfigValue } from './secretsVault.js';
 
 export interface GeminiImagePart {
   imageBase64: string;
@@ -77,11 +78,16 @@ const BLOCKED_WATERMARK_HOSTS = [
 const BAD_IMAGE_URL_RE =
   /(shutterstock|gettyimages|alamy|istockphoto|dreamstime|123rf|depositphotos|vecteezy|placeholder|no[-_]?image|avatar|favicon|sprite|spacer|1x1|blank\.|\.svg(\?|$)|\.gif(\?|$))/i;
 
-function getModelQueue(preferFast = false): string[] {
-  const envModel = process.env.GEMINI_MODEL?.trim() || '';
+async function getModelQueue(
+  preferFast = false,
+  overrideModel?: string
+): Promise<string[]> {
+  const configuredModel =
+    (overrideModel || '').trim() ||
+    (await getVaultConfigValue('geminiModel', ['GEMINI_MODEL']));
   const safePreferred =
-    envModel && !DEPRECATED_MODEL_RE.test(envModel)
-      ? envModel
+    configuredModel && !DEPRECATED_MODEL_RE.test(configuredModel)
+      ? configuredModel
       : preferFast
         ? 'gemini-3.5-flash-lite'
         : 'gemini-4-hydrogen';
@@ -101,10 +107,12 @@ function getThinkingConfig(model: string): { thinkingLevel: ThinkingLevel } | un
   return undefined;
 }
 
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+async function getGeminiClient(overrideApiKey?: string): Promise<GoogleGenAI> {
+  const apiKey =
+    (overrideApiKey || '').trim() ||
+    (await getResolvedSecret('geminiApiKey', ['GEMINI_API_KEY']));
   if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is not set on the server.');
+    throw new Error('GEMINI_API_KEY is not set. Add your Gemini API key in Admin → API Keys.');
   }
   return new GoogleGenAI({
     apiKey,
@@ -114,6 +122,65 @@ function getGeminiClient(): GoogleGenAI {
       },
     },
   });
+}
+
+export async function testGeminiConnection(options?: {
+  apiKey?: string;
+  model?: string;
+}): Promise<{ ok: boolean; message: string; details?: string }> {
+  try {
+    const ai = await getGeminiClient(options?.apiKey);
+    const queue = await getModelQueue(true, options?.model);
+    let lastErr: unknown = null;
+
+    for (const model of queue) {
+      try {
+        const thinkingConfig = getThinkingConfig(model);
+        const res = await ai.models.generateContent({
+          model,
+          contents: 'Reply with OK',
+          config: {
+            maxOutputTokens: 8,
+            ...(thinkingConfig ? { thinkingConfig } : {}),
+          },
+        });
+        const text = res.text?.trim() || 'OK';
+        return {
+          ok: true,
+          message: `Gemini API connected cleanly (${model}).`,
+          details: `Model responded: "${text.slice(0, 40)}"`,
+        };
+      } catch (err) {
+        lastErr = err;
+        if (!isRetryableModelError(err)) {
+          throw err;
+        }
+      }
+    }
+
+    throw lastErr || new Error('No Gemini model succeeded.');
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err || '');
+    if (msg.includes('GEMINI_API_KEY is not set')) {
+      return { ok: false, message: 'No Gemini API key saved yet. Enter an AIza... key first.' };
+    }
+    if (msg.includes('API_KEY_INVALID') || msg.includes('API key not valid') || msg.includes('401')) {
+      return {
+        ok: false,
+        message: 'Gemini rejected this API key. Check your key from Google AI Studio.',
+      };
+    }
+    if (msg.includes('PERMISSION_DENIED') || msg.includes('403')) {
+      return {
+        ok: false,
+        message: 'Gemini API access denied (403). Check API restrictions on this key.',
+      };
+    }
+    return {
+      ok: false,
+      message: msg.slice(0, 180) || 'Gemini connection test failed.',
+    };
+  }
 }
 
 function getErrorStatus(err: unknown): number | undefined {
@@ -211,8 +278,8 @@ async function generateStructuredJson(
   responseSchema: Record<string, unknown>,
   options?: { preferFast?: boolean }
 ): Promise<string> {
-  const ai = getGeminiClient();
-  const modelQueue = getModelQueue(Boolean(options?.preferFast));
+  const ai = await getGeminiClient();
+  const modelQueue = await getModelQueue(Boolean(options?.preferFast));
 
   let responseText = '';
   let lastError: unknown = null;
@@ -1190,7 +1257,7 @@ export async function findWebColorImagesForProduct(input: {
   coverImageUrl?: string;
   existingColors?: Array<{ name: string; hex: string }>;
 }): Promise<WebFoundColorImage[]> {
-  const ai = getGeminiClient();
+  const ai = await getGeminiClient();
   const productLabel = [input.brand, input.name, input.cat]
     .map((s) => (s || '').trim())
     .filter(Boolean)
@@ -1304,7 +1371,8 @@ Include direct product/colorway page URLs.`;
       }
     };
 
-    for (const model of getModelQueue()) {
+    const fallbackModels = await getModelQueue();
+    for (const model of fallbackModels) {
       try {
         const thinkingConfig = getThinkingConfig(model);
         const searchRes = await ai.models.generateContent({
@@ -1522,7 +1590,7 @@ export async function removeWatermarkWithAi(
   imageBase64: string;
   mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
 }> {
-  const ai = getGeminiClient();
+  const ai = await getGeminiClient();
   const prompt =
     'Remove any watermarks, corner logos, text stamps, and promotional badges from this product photo while preserving the exact product design, colors, textures, background, and lighting naturally.';
 

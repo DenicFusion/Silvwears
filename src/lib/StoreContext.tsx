@@ -13,6 +13,7 @@ import { FloatingActions } from '../components/FloatingActions';
 import { WishlistDrawer } from '../components/WishlistDrawer';
 import { SeasonalStage } from '../components/seasonal/SeasonalStage';
 import { fetchStorefront, type PublicProduct } from './api';
+import { setRuntimeCloudinaryConfig } from './cloudinary';
 import { DEFAULT_CATEGORIES, DEFAULT_SETTINGS } from '../shared/defaults';
 import {
   ACTIVE_SEASONAL_THEMES,
@@ -141,6 +142,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     try {
       const data = await fetchStorefront();
       if (data && data.settings) {
+        setRuntimeCloudinaryConfig(
+          data.settings.cloudinaryCloudName,
+          data.settings.cloudinaryUploadPreset
+        );
         setSettings({
           ...DEFAULT_SETTINGS,
           ...data.settings,

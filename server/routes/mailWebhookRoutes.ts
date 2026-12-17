@@ -28,8 +28,8 @@ import {
 import {
   fetchResendReceivedAttachments,
   fetchResendReceivedEmail,
-  verifySvixWebhookSignature,
-  verifyUnsubscribeToken,
+  verifySvixWebhookSignatureAsync,
+  verifyUnsubscribeTokenAsync,
 } from '../mail/resendClient.js';
 import { createRateLimiter, handleServerError } from '../middleware.js';
 import { recordActivity } from '../storeService.js';
@@ -436,12 +436,12 @@ async function handleUnifiedResendWebhook(req: Request, res: Response): Promise<
     const svixSignature = req.headers['svix-signature'] as string | undefined;
 
     if (
-      !verifySvixWebhookSignature({
+      !(await verifySvixWebhookSignatureAsync({
         rawBody,
         svixId,
         svixTimestamp,
         svixSignature,
-      })
+      }))
     ) {
       res.status(401).json({ error: 'Invalid Resend webhook signature.' });
       return;
@@ -499,7 +499,7 @@ function renderUnsubscribeHtml(title: string, message: string, ok: boolean): str
 // GET & POST /api/unsubscribe — signed one-click broadcast unsubscribe
 mailWebhookRouter.get('/unsubscribe', unsubscribeLimiter, async (req: Request, res: Response) => {
   const token = String(req.query.token || '').trim();
-  const email = verifyUnsubscribeToken(token);
+  const email = await verifyUnsubscribeTokenAsync(token);
   if (!email) {
     res
       .status(400)
@@ -554,7 +554,7 @@ mailWebhookRouter.get('/unsubscribe', unsubscribeLimiter, async (req: Request, r
 
 mailWebhookRouter.post('/unsubscribe', unsubscribeLimiter, async (req: Request, res: Response) => {
   const token = String(req.query.token || req.body?.token || '').trim();
-  const email = verifyUnsubscribeToken(token);
+  const email = await verifyUnsubscribeTokenAsync(token);
   if (!email) {
     res.status(400).json({ error: 'Invalid unsubscribe token.' });
     return;

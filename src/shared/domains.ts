@@ -42,7 +42,7 @@ function normalizeOrigin(raw: string, fallbackHost: string): string {
 
 export const SITE_DOMAIN =
   readEnv('SITE_DOMAIN').replace(/^https?:\/\//i, '').replace(/\/+$/, '') ||
-  'silvwear.emzt.cc';
+  'silvwears.emzt.cc';
 
 export const PUBLIC_ORIGIN = normalizeOrigin(
   readEnv('PUBLIC_ORIGIN') || readEnv('SITE_URL'),
@@ -61,7 +61,7 @@ export const WEBMAIL_ORIGIN = normalizeOrigin(
 
 export const MAIL_DOMAIN =
   readEnv('MAIL_DOMAIN').replace(/^https?:\/\//i, '').replace(/\/+$/, '') ||
-  SITE_DOMAIN;
+  'silvwear.emzt.cc';
 
 export const SUPPORT_EMAIL =
   readEnv('SUPPORT_EMAIL') || `support@${MAIL_DOMAIN}`;

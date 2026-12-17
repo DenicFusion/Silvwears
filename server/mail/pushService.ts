@@ -3,15 +3,20 @@ import type * as WebPushNS from 'web-push';
 import { SUPPORT_EMAIL, WEBMAIL_ORIGIN } from '../../src/shared/domains.js';
 import type { PushSubscriptionRecord } from '../../src/shared/mailTypes.js';
 import { adminDb } from '../firebaseAdmin.js';
+import { getResolvedSecret, getVaultConfigValue } from '../secretsVault.js';
 
 type WebPushModule = typeof WebPushNS;
 
 let webPushLoader: (() => Promise<WebPushModule>) | null = null;
 let cachedWebPush: WebPushModule | null = null;
-let vapidConfigured = false;
+let configuredSignature = '';
 
 export function registerWebPushLoader(loader: () => Promise<WebPushModule>): void {
   webPushLoader = loader;
+}
+
+export function resetVapidConfigured(): void {
+  configuredSignature = '';
 }
 
 async function getWebPush(): Promise<WebPushModule> {
@@ -31,32 +36,83 @@ async function getWebPush(): Promise<WebPushModule> {
   return resolved;
 }
 
-export function getVapidConfig(): {
+export async function getVapidConfigAsync(): Promise<{
   publicKey: string;
   privateKey: string;
   subject: string;
-} | null {
-  const publicKey =
-    process.env.VAPID_PUBLIC_KEY?.trim() ||
-    process.env.VITE_VAPID_PUBLIC_KEY?.trim() ||
-    '';
-  const privateKey = process.env.VAPID_PRIVATE_KEY?.trim() || '';
-  const subject =
-    process.env.VAPID_SUBJECT?.trim() || `mailto:${SUPPORT_EMAIL}`;
+} | null> {
+  const [publicKey, privateKey, rawSubject] = await Promise.all([
+    getVaultConfigValue('vapidPublicKey', ['VAPID_PUBLIC_KEY', 'VITE_VAPID_PUBLIC_KEY']),
+    getResolvedSecret('vapidPrivateKey', ['VAPID_PRIVATE_KEY']),
+    getVaultConfigValue('vapidSubject', ['VAPID_SUBJECT']),
+  ]);
 
   if (!publicKey || !privateKey) {
     return null;
   }
 
+  const subject = rawSubject || `mailto:${SUPPORT_EMAIL}`;
   return { publicKey, privateKey, subject };
 }
 
-export function getPublicVapidKey(): string | null {
-  const key =
-    process.env.VAPID_PUBLIC_KEY?.trim() ||
-    process.env.VITE_VAPID_PUBLIC_KEY?.trim() ||
-    '';
+export async function getPublicVapidKeyAsync(): Promise<string | null> {
+  const key = await getVaultConfigValue('vapidPublicKey', [
+    'VAPID_PUBLIC_KEY',
+    'VITE_VAPID_PUBLIC_KEY',
+  ]);
   return key || null;
+}
+
+export async function generateVapidKeyPair(): Promise<{
+  publicKey: string;
+  privateKey: string;
+}> {
+  const webpush = await getWebPush();
+  return webpush.generateVAPIDKeys();
+}
+
+export async function testVapidConnection(override?: {
+  publicKey?: string;
+  privateKey?: string;
+  subject?: string;
+}): Promise<{ ok: boolean; message: string; details?: string }> {
+  try {
+    const saved = await getVapidConfigAsync();
+    const publicKey = (override?.publicKey || '').trim() || saved?.publicKey || '';
+    const privateKey = (override?.privateKey || '').trim() || saved?.privateKey || '';
+    const subject =
+      (override?.subject || '').trim() ||
+      saved?.subject ||
+      `mailto:${SUPPORT_EMAIL}`;
+
+    if (!publicKey || !privateKey) {
+      return {
+        ok: false,
+        message: 'VAPID public and private keys are required. Click Generate VAPID Keys or paste yours.',
+      };
+    }
+
+    const webpush = await getWebPush();
+    webpush.setVapidDetails(subject, publicKey, privateKey);
+    configuredSignature = `${subject}|${publicKey}|${privateKey}`;
+
+    const subsSnap = await adminDb.collection('push_subscriptions').get().catch(() => null);
+    const deviceCount = subsSnap ? subsSnap.size : 0;
+
+    return {
+      ok: true,
+      message: 'Web Push VAPID key pair verified.',
+      details: `${deviceCount} subscribed admin/team browser device(s) registered.`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      message:
+        err instanceof Error
+          ? err.message
+          : 'Invalid VAPID key pair or subject format.',
+    };
+  }
 }
 
 export async function savePushSubscription(params: {
@@ -107,7 +163,7 @@ export async function sendPushNotificationToEmails(
     tag?: string;
   }
 ): Promise<{ sent: number; failed: number }> {
-  const cfg = getVapidConfig();
+  const cfg = await getVapidConfigAsync();
   if (!cfg || targetEmails.length === 0) {
     return { sent: 0, failed: 0 };
   }
@@ -129,9 +185,10 @@ export async function sendPushNotificationToEmails(
   }
 
   const webpush = await getWebPush();
-  if (!vapidConfigured) {
+  const nextSig = `${cfg.subject}|${cfg.publicKey}|${cfg.privateKey}`;
+  if (configuredSignature !== nextSig) {
     webpush.setVapidDetails(cfg.subject, cfg.publicKey, cfg.privateKey);
-    vapidConfigured = true;
+    configuredSignature = nextSig;
   }
 
   const messageJson = JSON.stringify({

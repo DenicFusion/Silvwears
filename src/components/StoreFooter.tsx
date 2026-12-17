@@ -1,4 +1,4 @@
-import { CheckCircle2, Mail } from 'lucide-react';
+import { CheckCircle2, Download, Mail, UserPlus } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { subscribeEmailNotifications } from '../lib/api';
@@ -207,13 +207,17 @@ export function StoreFooter({
             <Mail size={14} className="shrink-0 text-[var(--accent)]" />
             <span>{SUPPORT_EMAIL}</span>
           </a>
-          <a
-            href="/api/contact.vcf"
-            download="silv-wears-support.vcf"
-            className="text-xs text-[var(--ink-soft)] underline-offset-4 hover:text-[var(--ink)] hover:underline"
-          >
-            Save support contact card (.vcf)
-          </a>
+          <div className="pt-2">
+            <a
+              href="/api/contact.vcf"
+              download="silv-wears-support.vcf"
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2,rgba(255,255,255,0.05))] px-3.5 py-2 text-xs font-semibold text-[var(--ink)] no-underline transition hover:border-[var(--accent)]"
+            >
+              <UserPlus size={14} className="shrink-0 text-[var(--accent)]" />
+              <span className="whitespace-nowrap">Save support contact (.vcf)</span>
+              <Download size={13} className="shrink-0 text-[var(--ink-soft)]" />
+            </a>
+          </div>
         </div>
 
         <div className="sw-fcol min-w-0">

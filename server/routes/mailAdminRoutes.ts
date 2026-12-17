@@ -32,13 +32,13 @@ import {
   resolveSafeAttachmentFilename,
 } from '../mail/mimeMagic.js';
 import {
-  getPublicVapidKey,
+  getPublicVapidKeyAsync,
   removePushSubscription,
   savePushSubscription,
   sendPushNotificationToEmails,
 } from '../mail/pushService.js';
 import {
-  buildUnsubscribeUrl,
+  buildUnsubscribeUrlAsync,
   fetchResendReceivedAttachments,
   sendResendEmail,
   type ResendAttachmentInput,
@@ -130,9 +130,10 @@ function sleep(ms: number): Promise<void> {
 // GET /api/admin/mail/me
 mailAdminRouter.get('/me', async (req: AdminRequest, res: Response) => {
   try {
-    const [teamSnap, settings] = await Promise.all([
+    const [teamSnap, settings, vapidPublicKey] = await Promise.all([
       adminDb.collection('mail_team_members').get(),
       getPublicSettings().catch(() => null),
+      getPublicVapidKeyAsync(),
     ]);
     const teamMembers = teamSnap.docs
       .map((d) => ({ ...(d.data() as MailTeamMember), id: d.id }))
@@ -149,7 +150,7 @@ mailAdminRouter.get('/me', async (req: AdminRequest, res: Response) => {
       mailDomain: MAIL_DOMAIN,
       supportEmail: SUPPORT_EMAIL,
       fromPrefixes: [...ALLOWED_FROM_PREFIXES],
-      vapidPublicKey: getPublicVapidKey(),
+      vapidPublicKey,
       teamMembers,
     });
   } catch (err) {
@@ -1163,7 +1164,7 @@ mailAdminRouter.post(
       const { resendAttachments } = parseOutboundAttachments(parsed.data.attachments);
       const firstName = req.adminName?.split(/\s+/)[0] || 'there';
       const personalized = personalizeBody(parsed.data.bodyText, firstName);
-      const unsubUrl = buildUnsubscribeUrl(targetEmail);
+      const unsubUrl = await buildUnsubscribeUrlAsync(targetEmail);
       const textWithFooter = `${personalized}\n\n---\nUnsubscribe: ${unsubUrl}`;
 
       const html = buildBrandedEmailHtml({
@@ -1238,7 +1239,7 @@ mailAdminRouter.post(
                 parsed.data.bodyText,
                 recipient.firstName
               );
-              const unsubUrl = buildUnsubscribeUrl(recipient.email);
+              const unsubUrl = await buildUnsubscribeUrlAsync(recipient.email);
               const html = buildBrandedEmailHtml({
                 storeName: settings.storeName,
                 heading: parsed.data.subject,

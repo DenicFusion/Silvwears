@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { MAIL_DOMAIN, PUBLIC_ORIGIN, SUPPORT_EMAIL } from '../../src/shared/domains.js';
+import { getResolvedSecret } from '../secretsVault.js';
 
 export interface ResendAttachmentInput {
   filename: string;
@@ -53,13 +54,16 @@ export interface ReceivedAttachmentInfo {
   expires_at?: string;
 }
 
-function getResendApiKey(): string | null {
-  const key = process.env.RESEND_API_KEY?.trim();
-  return key || null;
+async function getResendApiKeyAsync(): Promise<string | null> {
+  return getResolvedSecret('resendApiKey', ['RESEND_API_KEY']);
 }
 
 export function isResendConfigured(): boolean {
-  return Boolean(getResendApiKey());
+  return Boolean(process.env.RESEND_API_KEY?.trim());
+}
+
+export async function isResendConfiguredAsync(): Promise<boolean> {
+  return Boolean(await getResendApiKeyAsync());
 }
 
 /**
@@ -125,13 +129,159 @@ export function verifySvixWebhookSignature(params: {
   return false;
 }
 
+export async function verifySvixWebhookSignatureAsync(params: {
+  rawBody: string | Buffer;
+  svixId?: string;
+  svixTimestamp?: string;
+  svixSignature?: string;
+  secret?: string;
+}): Promise<boolean> {
+  const resolved =
+    (params.secret || '').trim() ||
+    (await getResolvedSecret('resendWebhookSecret', ['RESEND_WEBHOOK_SECRET'])) ||
+    '';
+  return verifySvixWebhookSignature({
+    ...params,
+    secret: resolved,
+  });
+}
+
+export async function testResendConnection(
+  overrideApiKey?: string
+): Promise<{ ok: boolean; message: string; details?: string }> {
+  const apiKey = (overrideApiKey || '').trim() || (await getResendApiKeyAsync());
+  if (!apiKey) {
+    return {
+      ok: false,
+      message: 'No Resend API key saved yet. Enter your re_... key first.',
+    };
+  }
+
+  try {
+    const res = await fetch('https://api.resend.com/domains', {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(10000),
+    });
+
+    const json = (await res.json().catch(() => null)) as {
+      data?: Array<{ name?: string; status?: string; region?: string }>;
+      message?: string;
+    } | null;
+
+    if (res.status === 401 || res.status === 403) {
+      return {
+        ok: false,
+        message:
+          json?.message ||
+          `Resend rejected this API key (HTTP ${res.status}). Check your key in Resend → API Keys.`,
+      };
+    }
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        message: json?.message || `Resend returned HTTP ${res.status}.`,
+      };
+    }
+
+    const domains = Array.isArray(json?.data) ? json.data : [];
+    const mailDomainEntry = domains.find(
+      (d) => (d.name || '').toLowerCase() === MAIL_DOMAIN.toLowerCase()
+    );
+    if (mailDomainEntry) {
+      const status = String(mailDomainEntry.status || 'unknown');
+      return {
+        ok: true,
+        message: `Resend API connected (${MAIL_DOMAIN}: ${status}).`,
+        details: `${domains.length} domain(s) found on account.`,
+      };
+    }
+
+    return {
+      ok: true,
+      message: 'Resend API key verified.',
+      details:
+        domains.length > 0
+          ? `Domains found: ${domains.map((d) => d.name).filter(Boolean).join(', ')} (add ${MAIL_DOMAIN} in Resend → Domains if not added yet).`
+          : `No domains added yet — add ${MAIL_DOMAIN} in Resend → Domains.`,
+    };
+  } catch {
+    return {
+      ok: false,
+      message: 'Could not reach Resend API. Check network connectivity.',
+    };
+  }
+}
+
+export async function testResendWebhookConfig(
+  overrideSecret?: string
+): Promise<{ ok: boolean; message: string; details?: string }> {
+  const secretRaw =
+    (overrideSecret || '').trim() ||
+    (await getResolvedSecret('resendWebhookSecret', ['RESEND_WEBHOOK_SECRET'])) ||
+    '';
+  if (!secretRaw) {
+    return {
+      ok: false,
+      message: 'No Resend Webhook Signing Secret saved yet (whsec_...).',
+    };
+  }
+
+  const keyBase64 = secretRaw.startsWith('whsec_') ? secretRaw.slice(6) : secretRaw;
+  let bytes: Buffer;
+  try {
+    bytes = Buffer.from(keyBase64, 'base64');
+  } catch {
+    return {
+      ok: false,
+      message: 'Invalid signing secret format (expected whsec_ followed by base64).',
+    };
+  }
+
+  if (bytes.length < 16) {
+    return {
+      ok: false,
+      message:
+        'Signing secret looks too short. Copy the full whsec_... secret from your Resend Webhook settings.',
+    };
+  }
+
+  // Self-verify a synthetic SVIX payload to confirm crypto verification works cleanly
+  const ts = String(Math.floor(Date.now() / 1000));
+  const id = 'msg_test_verify';
+  const body = JSON.stringify({ type: 'email.sent', data: { email_id: 'test' } });
+  const sig = crypto
+    .createHmac('sha256', bytes)
+    .update(`${id}.${ts}.${body}`)
+    .digest('base64');
+
+  const ok = verifySvixWebhookSignature({
+    rawBody: body,
+    svixId: id,
+    svixTimestamp: ts,
+    svixSignature: `v1,${sig}`,
+    secret: secretRaw,
+  });
+
+  return ok
+    ? {
+        ok: true,
+        message: 'Resend webhook signing secret verified (HMAC-SHA256 SVIX ready).',
+        details: `Decoded ${bytes.length}-byte secret key cleanly.`,
+      }
+    : {
+        ok: false,
+        message: 'Could not verify webhook signature with this secret.',
+      };
+}
+
 export async function sendResendEmail(
   options: SendResendEmailOptions
 ): Promise<{ id: string }> {
-  const apiKey = getResendApiKey();
+  const apiKey = await getResendApiKeyAsync();
   if (!apiKey) {
     throw new Error(
-      'RESEND_API_KEY is not configured in environment variables.'
+      'Resend API key is not configured yet. Add it in Admin → API Keys.'
     );
   }
 
@@ -187,7 +337,7 @@ export async function sendResendEmail(
 export async function fetchResendReceivedEmail(
   emailId: string
 ): Promise<ReceivedEmailPayload | null> {
-  const apiKey = getResendApiKey();
+  const apiKey = await getResendApiKeyAsync();
   if (!apiKey) return null;
 
   const res = await fetch(
@@ -204,7 +354,7 @@ export async function fetchResendReceivedEmail(
 export async function fetchResendReceivedAttachments(
   emailId: string
 ): Promise<ReceivedAttachmentInfo[]> {
-  const apiKey = getResendApiKey();
+  const apiKey = await getResendApiKeyAsync();
   if (!apiKey) return [];
 
   const res = await fetch(
@@ -220,27 +370,44 @@ export async function fetchResendReceivedAttachments(
   return Array.isArray(data?.data) ? data.data : [];
 }
 
-function getUnsubscribeHmacSecret(): string {
+function getUnsubscribeHmacSecretSync(): string {
   const explicit =
     process.env.UNSUBSCRIBE_SECRET?.trim() ||
     process.env.ENCRYPTION_KEY?.trim() ||
     process.env.RESEND_WEBHOOK_SECRET?.trim();
   if (explicit && explicit.length >= 16) return explicit;
-  // Deterministic fallback scoped to mail domain (recommend setting ENCRYPTION_KEY / UNSUBSCRIBE_SECRET in prod)
   return `sw-unsub-${MAIL_DOMAIN}-${process.env.FIREBASE_PROJECT_ID || 'local'}`;
 }
 
-export function signUnsubscribeToken(email: string): string {
+async function getUnsubscribeHmacSecretAsync(): Promise<string> {
+  const vaultUnsub = await getResolvedSecret('unsubscribeSecret', ['UNSUBSCRIBE_SECRET']);
+  if (vaultUnsub && vaultUnsub.length >= 16) return vaultUnsub;
+
+  const envEnc = process.env.ENCRYPTION_KEY?.trim();
+  if (envEnc && envEnc.length >= 16) return envEnc;
+
+  const vaultWebhook = await getResolvedSecret('resendWebhookSecret', [
+    'RESEND_WEBHOOK_SECRET',
+  ]);
+  if (vaultWebhook && vaultWebhook.length >= 16) return vaultWebhook;
+
+  return getUnsubscribeHmacSecretSync();
+}
+
+export function signUnsubscribeToken(email: string, secretOverride?: string): string {
   const cleanEmail = email.trim().toLowerCase();
   const payloadB64 = Buffer.from(cleanEmail, 'utf8').toString('base64url');
   const sig = crypto
-    .createHmac('sha256', getUnsubscribeHmacSecret())
+    .createHmac('sha256', secretOverride || getUnsubscribeHmacSecretSync())
     .update(payloadB64)
     .digest('base64url');
   return `${payloadB64}.${sig}`;
 }
 
-export function verifyUnsubscribeToken(token: string): string | null {
+export function verifyUnsubscribeToken(
+  token: string,
+  secretOverride?: string
+): string | null {
   const trimmed = String(token || '').trim();
   const dotIdx = trimmed.indexOf('.');
   if (dotIdx <= 0) return null;
@@ -249,7 +416,7 @@ export function verifyUnsubscribeToken(token: string): string | null {
   if (!payloadB64 || !sig) return null;
 
   const expected = crypto
-    .createHmac('sha256', getUnsubscribeHmacSecret())
+    .createHmac('sha256', secretOverride || getUnsubscribeHmacSecretSync())
     .update(payloadB64)
     .digest('base64url');
 
@@ -271,9 +438,21 @@ export function verifyUnsubscribeToken(token: string): string | null {
   }
 }
 
-export function buildUnsubscribeUrl(email: string): string {
-  const token = signUnsubscribeToken(email);
+export async function verifyUnsubscribeTokenAsync(token: string): Promise<string | null> {
+  const secret = await getUnsubscribeHmacSecretAsync();
+  const primary = verifyUnsubscribeToken(token, secret);
+  if (primary) return primary;
+  return verifyUnsubscribeToken(token);
+}
+
+export function buildUnsubscribeUrl(email: string, secretOverride?: string): string {
+  const token = signUnsubscribeToken(email, secretOverride);
   return `${PUBLIC_ORIGIN}/api/unsubscribe?token=${encodeURIComponent(token)}`;
+}
+
+export async function buildUnsubscribeUrlAsync(email: string): Promise<string> {
+  const secret = await getUnsubscribeHmacSecretAsync();
+  return buildUnsubscribeUrl(email, secret);
 }
 
 export interface OrderReviewTokenPayload {
@@ -282,7 +461,10 @@ export interface OrderReviewTokenPayload {
   email: string;
 }
 
-export function signOrderReviewToken(payload: OrderReviewTokenPayload): string {
+export function signOrderReviewToken(
+  payload: OrderReviewTokenPayload,
+  secretOverride?: string
+): string {
   const clean: OrderReviewTokenPayload = {
     orderId: String(payload.orderId || '').trim(),
     orderNo: String(payload.orderNo || '').trim(),
@@ -290,14 +472,15 @@ export function signOrderReviewToken(payload: OrderReviewTokenPayload): string {
   };
   const payloadB64 = Buffer.from(JSON.stringify(clean), 'utf8').toString('base64url');
   const sig = crypto
-    .createHmac('sha256', getUnsubscribeHmacSecret())
+    .createHmac('sha256', secretOverride || getUnsubscribeHmacSecretSync())
     .update(`rev.${payloadB64}`)
     .digest('base64url');
   return `${payloadB64}.${sig}`;
 }
 
 export function verifyOrderReviewToken(
-  token: string
+  token: string,
+  secretOverride?: string
 ): OrderReviewTokenPayload | null {
   const trimmed = String(token || '').trim();
   const dotIdx = trimmed.indexOf('.');
@@ -307,7 +490,7 @@ export function verifyOrderReviewToken(
   if (!payloadB64 || !sig) return null;
 
   const expected = crypto
-    .createHmac('sha256', getUnsubscribeHmacSecret())
+    .createHmac('sha256', secretOverride || getUnsubscribeHmacSecretSync())
     .update(`rev.${payloadB64}`)
     .digest('base64url');
 
@@ -336,20 +519,45 @@ export function verifyOrderReviewToken(
   }
 }
 
-export function buildOrderReviewUrl(params: {
-  orderId: string;
-  orderNo: string;
-  email: string;
-  stars?: number;
-}): string {
-  const token = signOrderReviewToken({
-    orderId: params.orderId,
-    orderNo: params.orderNo,
-    email: params.email,
-  });
+export async function verifyOrderReviewTokenAsync(
+  token: string
+): Promise<OrderReviewTokenPayload | null> {
+  const secret = await getUnsubscribeHmacSecretAsync();
+  const primary = verifyOrderReviewToken(token, secret);
+  if (primary) return primary;
+  return verifyOrderReviewToken(token);
+}
+
+export function buildOrderReviewUrl(
+  params: {
+    orderId: string;
+    orderNo: string;
+    email: string;
+    stars?: number;
+  },
+  secretOverride?: string
+): string {
+  const token = signOrderReviewToken(
+    {
+      orderId: params.orderId,
+      orderNo: params.orderNo,
+      email: params.email,
+    },
+    secretOverride
+  );
   const starsSuffix =
     params.stars && params.stars >= 1 && params.stars <= 5
       ? `&stars=${Math.round(params.stars)}`
       : '';
   return `${PUBLIC_ORIGIN}/review?token=${encodeURIComponent(token)}${starsSuffix}`;
+}
+
+export async function buildOrderReviewUrlAsync(params: {
+  orderId: string;
+  orderNo: string;
+  email: string;
+  stars?: number;
+}): Promise<string> {
+  const secret = await getUnsubscribeHmacSecretAsync();
+  return buildOrderReviewUrl(params, secret);
 }

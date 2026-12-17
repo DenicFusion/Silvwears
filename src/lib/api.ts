@@ -1,10 +1,13 @@
 import type {
   ActivityLog,
+  AdminIntegrationsSummary,
   AdminPaymentSecretSummary,
   BannerSlide,
   Category,
   DeliveryAddress,
   Expense,
+  IntegrationProviderId,
+  IntegrationTestResult,
   ItemRequest,
   ItemRequestStatus,
   Order,
@@ -560,6 +563,74 @@ export async function adminTestKorapayConnection(): Promise<{
 }> {
   return adminFetch('/api/admin/settings/test-korapay', {
     method: 'POST',
+  });
+}
+
+export type IntegrationSecretKeyName = keyof AdminIntegrationsSummary['secrets'];
+
+export interface SaveIntegrationsPayload {
+  secrets?: Partial<Record<IntegrationSecretKeyName, string>>;
+  clearSecrets?: IntegrationSecretKeyName[];
+  config?: {
+    korapayEnabled?: boolean;
+    korapayMode?: 'test' | 'live';
+    korapayPublicKey?: string;
+    cloudinaryCloudName?: string;
+    cloudinaryUploadPreset?: string;
+    geminiModel?: string;
+    vapidPublicKey?: string;
+    vapidSubject?: string;
+  };
+}
+
+export async function fetchAdminIntegrations(): Promise<{
+  integrations: AdminIntegrationsSummary;
+}> {
+  return adminFetch('/api/admin/integrations');
+}
+
+export async function adminSaveIntegrations(
+  payload: SaveIntegrationsPayload
+): Promise<{
+  ok: boolean;
+  integrations: AdminIntegrationsSummary;
+  settings: StorePublicSettings;
+}> {
+  return adminFetch('/api/admin/integrations', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function adminGenerateVapidKeys(): Promise<{
+  ok: boolean;
+  vapidPublicKey: string;
+  integrations: AdminIntegrationsSummary;
+}> {
+  return adminFetch('/api/admin/integrations/generate-vapid', {
+    method: 'POST',
+  });
+}
+
+export async function adminGenerateSecuritySecret(
+  target: 'unsubscribeSecret' | 'cronSecret'
+): Promise<{
+  ok: boolean;
+  integrations: AdminIntegrationsSummary;
+}> {
+  return adminFetch('/api/admin/integrations/generate-secret', {
+    method: 'POST',
+    body: JSON.stringify({ target }),
+  });
+}
+
+export async function adminTestIntegration(
+  provider: IntegrationProviderId,
+  overrides?: Record<string, string | undefined>
+): Promise<IntegrationTestResult> {
+  return adminFetch(`/api/admin/integrations/test/${encodeURIComponent(provider)}`, {
+    method: 'POST',
+    body: JSON.stringify(overrides || {}),
   });
 }
 

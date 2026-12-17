@@ -72,7 +72,7 @@ export function maskSecretKey(secretKey: string): string {
   const trimmed = secretKey.trim();
   if (trimmed.length <= 8) return '••••••••';
   const last4 = trimmed.slice(-4);
-  const prefixMatch = trimmed.match(/^(sk_(?:live|test)_)/i);
+  const prefixMatch = trimmed.match(/^(sk_(?:live|test)_|pk_(?:live|test)_|whsec_|re_|AIza)/i);
   const prefix = prefixMatch ? prefixMatch[1] : `${trimmed.slice(0, 4)}_`;
   return `${prefix}••••${last4}`;
 }

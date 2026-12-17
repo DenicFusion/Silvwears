@@ -28,7 +28,8 @@ import {
 } from '../firebaseAdmin.js';
 import { initializeKorapayCharge, verifyKorapayCharge } from '../korapay.js';
 import { sendSubscriberWelcomeEmail } from '../mail/mailService.js';
-import { verifyOrderReviewToken } from '../mail/resendClient.js';
+import { verifyOrderReviewTokenAsync } from '../mail/resendClient.js';
+import { getResolvedSecret } from '../secretsVault.js';
 import {
   createRateLimiter,
   getAdminAllowlist,
@@ -913,7 +914,7 @@ publicRouter.get('/checkout/verify', verifyRateLimit, async (req: Request, res: 
 });
 
 publicRouter.post('/cron/cleanup', async (req: Request, res: Response) => {
-  const cronSecret = process.env.CRON_SECRET?.trim();
+  const cronSecret = await getResolvedSecret('cronSecret', ['CRON_SECRET']);
   if (cronSecret) {
     const auth = req.headers.authorization;
     if (auth !== `Bearer ${cronSecret}`) {
@@ -1269,7 +1270,7 @@ publicRouter.get(
   reviewRateLimit,
   async (req: Request, res: Response) => {
     const token = String(req.query.token || '').trim();
-    const verified = verifyOrderReviewToken(token);
+    const verified = await verifyOrderReviewTokenAsync(token);
     if (!verified) {
       res.status(400).json({ error: 'This review link is invalid or expired.' });
       return;
@@ -1324,7 +1325,7 @@ publicRouter.post(
       return;
     }
 
-    const verified = verifyOrderReviewToken(parsed.data.token);
+    const verified = await verifyOrderReviewTokenAsync(parsed.data.token);
     if (!verified) {
       res.status(400).json({ error: 'This review link is invalid or expired.' });
       return;

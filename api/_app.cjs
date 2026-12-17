@@ -242,7 +242,7 @@ function normalizeOrigin(raw, fallbackHost) {
   }
   return `https://${clean}`;
 }
-var SITE_DOMAIN = readEnv("SITE_DOMAIN").replace(/^https?:\/\//i, "").replace(/\/+$/, "") || "silvwear.emzt.cc";
+var SITE_DOMAIN = readEnv("SITE_DOMAIN").replace(/^https?:\/\//i, "").replace(/\/+$/, "") || "silvwears.emzt.cc";
 var PUBLIC_ORIGIN = normalizeOrigin(
   readEnv("PUBLIC_ORIGIN") || readEnv("SITE_URL"),
   SITE_DOMAIN
@@ -255,7 +255,7 @@ var WEBMAIL_ORIGIN = normalizeOrigin(
   readEnv("WEBMAIL_ORIGIN"),
   `webmail.${SITE_DOMAIN}`
 );
-var MAIL_DOMAIN = readEnv("MAIL_DOMAIN").replace(/^https?:\/\//i, "").replace(/\/+$/, "") || SITE_DOMAIN;
+var MAIL_DOMAIN = readEnv("MAIL_DOMAIN").replace(/^https?:\/\//i, "").replace(/\/+$/, "") || "silvwear.emzt.cc";
 var SUPPORT_EMAIL = readEnv("SUPPORT_EMAIL") || `support@${MAIL_DOMAIN}`;
 var ALLOWED_FROM_PREFIXES = [
   "support",
@@ -1115,7 +1115,7 @@ function maskSecretKey(secretKey) {
   const trimmed = secretKey.trim();
   if (trimmed.length <= 8) return "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022";
   const last4 = trimmed.slice(-4);
-  const prefixMatch = trimmed.match(/^(sk_(?:live|test)_)/i);
+  const prefixMatch = trimmed.match(/^(sk_(?:live|test)_|pk_(?:live|test)_|whsec_|re_|AIza)/i);
   const prefix = prefixMatch ? prefixMatch[1] : `${trimmed.slice(0, 4)}_`;
   return `${prefix}\u2022\u2022\u2022\u2022${last4}`;
 }
@@ -1130,6 +1130,229 @@ function verifyKorapayWebhookSignature(payloadData, receivedSignature, secretKey
     return false;
   }
   return import_crypto.default.timingSafeEqual(expectedBuf, actualBuf);
+}
+
+// server/secretsVault.ts
+var CACHE_TTL_MS = 3e4;
+var cachedDoc = null;
+function invalidateSecretsCache() {
+  cachedDoc = null;
+}
+async function readSecretsDoc() {
+  const now = Date.now();
+  if (cachedDoc && now - cachedDoc.loadedAt < CACHE_TTL_MS) {
+    return cachedDoc.data;
+  }
+  try {
+    const snap = await adminDb.collection("settings").doc("secrets").get();
+    const data = snap.exists ? snap.data() || {} : {};
+    cachedDoc = { data, loadedAt: now };
+    return data;
+  } catch {
+    return {};
+  }
+}
+function decryptVaultEntry(entry) {
+  if (!entry || !entry.ciphertext || !entry.iv || !entry.authTag) return null;
+  try {
+    const val = decryptSecret({
+      ciphertext: entry.ciphertext,
+      iv: entry.iv,
+      authTag: entry.authTag
+    }).trim();
+    return val || null;
+  } catch {
+    return null;
+  }
+}
+async function getVaultSecretOnly(field) {
+  const doc = await readSecretsDoc();
+  const entry = doc.vault?.[field];
+  const fromVault = decryptVaultEntry(entry);
+  if (fromVault) return fromVault;
+  if (field === "korapaySecret" && doc.korapaySecretCiphertext && doc.korapaySecretIv && doc.korapaySecretAuthTag) {
+    try {
+      const legacy = decryptSecret({
+        ciphertext: doc.korapaySecretCiphertext,
+        iv: doc.korapaySecretIv,
+        authTag: doc.korapaySecretAuthTag
+      }).trim();
+      return legacy || null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+async function getResolvedSecret(field, envNames) {
+  const vaultVal = await getVaultSecretOnly(field);
+  if (vaultVal) return vaultVal;
+  for (const name of envNames) {
+    const envVal = process.env[name]?.trim();
+    if (envVal) return envVal;
+  }
+  return null;
+}
+async function getVaultConfigValue(key, envNames) {
+  const doc = await readSecretsDoc();
+  const raw = doc[key];
+  if (typeof raw === "string" && raw.trim()) {
+    return raw.trim();
+  }
+  for (const name of envNames) {
+    const envVal = process.env[name]?.trim();
+    if (envVal) return envVal;
+  }
+  return "";
+}
+function buildFieldState(doc, field, envNames) {
+  const entry = doc.vault?.[field];
+  if (entry?.ciphertext && entry?.iv && entry?.authTag) {
+    return {
+      configured: true,
+      source: "vault",
+      masked: entry.masked || "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022",
+      updatedAt: typeof entry.updatedAt === "number" ? entry.updatedAt : doc.updatedAt || null
+    };
+  }
+  if (field === "korapaySecret" && doc.korapaySecretCiphertext && doc.korapaySecretIv && doc.korapaySecretAuthTag) {
+    return {
+      configured: true,
+      source: "vault",
+      masked: doc.korapaySecretMasked || "sk_\u2022\u2022\u2022\u2022",
+      updatedAt: typeof doc.updatedAt === "number" ? doc.updatedAt : null
+    };
+  }
+  for (const name of envNames) {
+    const envVal = process.env[name]?.trim();
+    if (envVal) {
+      return {
+        configured: true,
+        source: "env",
+        masked: maskSecretKey(envVal),
+        updatedAt: null
+      };
+    }
+  }
+  return {
+    configured: false,
+    source: "none",
+    masked: null,
+    updatedAt: null
+  };
+}
+async function saveIntegrationsVault(params) {
+  const now = Date.now();
+  const existing = await readSecretsDoc();
+  const nextVault = {
+    ...existing.vault || {}
+  };
+  const maskedUpdated = {};
+  const topLevelUpdates = {
+    updatedAt: now,
+    updatedBy: params.adminEmail
+  };
+  for (const fieldToClear of params.clearSecrets || []) {
+    delete nextVault[fieldToClear];
+    if (fieldToClear === "korapaySecret") {
+      topLevelUpdates.korapaySecretCiphertext = "";
+      topLevelUpdates.korapaySecretIv = "";
+      topLevelUpdates.korapaySecretAuthTag = "";
+      topLevelUpdates.korapaySecretMasked = "";
+    }
+  }
+  for (const [rawKey, rawVal] of Object.entries(params.secrets || {})) {
+    const field = rawKey;
+    const trimmed = typeof rawVal === "string" ? rawVal.trim() : "";
+    if (!trimmed) continue;
+    const encrypted = encryptSecret(trimmed);
+    const masked = maskSecretKey(trimmed);
+    maskedUpdated[field] = masked;
+    nextVault[field] = {
+      ciphertext: encrypted.ciphertext,
+      iv: encrypted.iv,
+      authTag: encrypted.authTag,
+      masked,
+      updatedAt: now
+    };
+    if (field === "korapaySecret") {
+      topLevelUpdates.korapaySecretCiphertext = encrypted.ciphertext;
+      topLevelUpdates.korapaySecretIv = encrypted.iv;
+      topLevelUpdates.korapaySecretAuthTag = encrypted.authTag;
+      topLevelUpdates.korapaySecretMasked = masked;
+    }
+  }
+  if (params.config) {
+    if (params.config.geminiModel !== void 0) {
+      topLevelUpdates.geminiModel = params.config.geminiModel.trim();
+    }
+    if (params.config.vapidPublicKey !== void 0) {
+      topLevelUpdates.vapidPublicKey = params.config.vapidPublicKey.trim();
+    }
+    if (params.config.vapidSubject !== void 0) {
+      topLevelUpdates.vapidSubject = params.config.vapidSubject.trim();
+    }
+  }
+  await adminDb.collection("settings").doc("secrets").set(
+    {
+      ...topLevelUpdates,
+      vault: nextVault
+    },
+    { merge: true }
+  );
+  invalidateSecretsCache();
+  return { maskedUpdated };
+}
+async function getFullIntegrationsSummary(params) {
+  const doc = await readSecretsDoc();
+  const s = params.publicSettings;
+  const geminiModel = typeof doc.geminiModel === "string" && doc.geminiModel.trim() || process.env.GEMINI_MODEL?.trim() || "gemini-4-hydrogen";
+  const vapidPublicKey = typeof doc.vapidPublicKey === "string" && doc.vapidPublicKey.trim() || process.env.VAPID_PUBLIC_KEY?.trim() || process.env.VITE_VAPID_PUBLIC_KEY?.trim() || "";
+  const vapidSubject = typeof doc.vapidSubject === "string" && doc.vapidSubject.trim() || process.env.VAPID_SUBJECT?.trim() || `mailto:${SUPPORT_EMAIL}`;
+  const cloudinaryCloudName = (s.cloudinaryCloudName || "").trim() || (process.env.VITE_CLOUDINARY_CLOUD_NAME || "").trim();
+  const cloudinaryUploadPreset = (s.cloudinaryUploadPreset || "").trim() || (process.env.VITE_CLOUDINARY_UPLOAD_PRESET || "").trim();
+  const firebaseErr = getFirebaseInitError();
+  const firebaseAuthMode = firebaseErr ? "unconfigured" : process.env.FIREBASE_SERVICE_ACCOUNT?.trim() ? "service_account" : "adc";
+  return {
+    usingEphemeralEncryptionKey: isUsingEphemeralEncryptionKey(),
+    updatedAt: typeof doc.updatedAt === "number" ? doc.updatedAt : null,
+    webhookUrls: {
+      korapay: params.korapayWebhookUrl,
+      resendAllEvents: params.resendWebhookUrl,
+      cronCleanup: params.cronCleanupUrl
+    },
+    secrets: {
+      korapaySecret: buildFieldState(doc, "korapaySecret", ["KORAPAY_SECRET_KEY"]),
+      resendApiKey: buildFieldState(doc, "resendApiKey", ["RESEND_API_KEY"]),
+      resendWebhookSecret: buildFieldState(doc, "resendWebhookSecret", [
+        "RESEND_WEBHOOK_SECRET"
+      ]),
+      geminiApiKey: buildFieldState(doc, "geminiApiKey", ["GEMINI_API_KEY"]),
+      vapidPrivateKey: buildFieldState(doc, "vapidPrivateKey", ["VAPID_PRIVATE_KEY"]),
+      unsubscribeSecret: buildFieldState(doc, "unsubscribeSecret", [
+        "UNSUBSCRIBE_SECRET"
+      ]),
+      cronSecret: buildFieldState(doc, "cronSecret", ["CRON_SECRET"])
+    },
+    config: {
+      korapayEnabled: Boolean(s.korapayEnabled),
+      korapayMode: s.korapayMode || "live",
+      korapayPublicKey: s.korapayPublicKey || "",
+      geminiModel,
+      cloudinaryCloudName,
+      cloudinaryUploadPreset,
+      vapidPublicKey,
+      vapidSubject,
+      mailDomain: MAIL_DOMAIN,
+      supportEmail: SUPPORT_EMAIL,
+      siteOrigin: PUBLIC_ORIGIN,
+      adminOrigin: ADMIN_ORIGIN,
+      webmailOrigin: WEBMAIL_ORIGIN,
+      firebaseProjectId: firebaseProjectId || "",
+      firebaseDatabaseId: process.env.FIRESTORE_DATABASE_ID?.trim() || "(default)",
+      firebaseAuthMode
+    }
+  };
 }
 
 // server/korapay.ts
@@ -1283,7 +1506,7 @@ async function testKorapayConnection(secretKey) {
 }
 
 // server/mail/mailService.ts
-var import_crypto4 = __toESM(require("crypto"), 1);
+var import_crypto5 = __toESM(require("crypto"), 1);
 
 // src/shared/emailText.ts
 var NAMED_ENTITIES = {
@@ -1421,12 +1644,15 @@ function normalizeThreadSubject(raw) {
 }
 
 // server/mail/pushService.ts
-var import_crypto2 = __toESM(require("crypto"), 1);
+var import_crypto3 = __toESM(require("crypto"), 1);
 var webPushLoader = null;
 var cachedWebPush = null;
-var vapidConfigured = false;
+var configuredSignature = "";
 function registerWebPushLoader(loader) {
   webPushLoader = loader;
+}
+function resetVapidConfigured() {
+  configuredSignature = "";
 }
 async function getWebPush() {
   if (cachedWebPush) return cachedWebPush;
@@ -1436,22 +1662,61 @@ async function getWebPush() {
   cachedWebPush = resolved;
   return resolved;
 }
-function getVapidConfig() {
-  const publicKey = process.env.VAPID_PUBLIC_KEY?.trim() || process.env.VITE_VAPID_PUBLIC_KEY?.trim() || "";
-  const privateKey = process.env.VAPID_PRIVATE_KEY?.trim() || "";
-  const subject = process.env.VAPID_SUBJECT?.trim() || `mailto:${SUPPORT_EMAIL}`;
+async function getVapidConfigAsync() {
+  const [publicKey, privateKey, rawSubject] = await Promise.all([
+    getVaultConfigValue("vapidPublicKey", ["VAPID_PUBLIC_KEY", "VITE_VAPID_PUBLIC_KEY"]),
+    getResolvedSecret("vapidPrivateKey", ["VAPID_PRIVATE_KEY"]),
+    getVaultConfigValue("vapidSubject", ["VAPID_SUBJECT"])
+  ]);
   if (!publicKey || !privateKey) {
     return null;
   }
+  const subject = rawSubject || `mailto:${SUPPORT_EMAIL}`;
   return { publicKey, privateKey, subject };
 }
-function getPublicVapidKey() {
-  const key = process.env.VAPID_PUBLIC_KEY?.trim() || process.env.VITE_VAPID_PUBLIC_KEY?.trim() || "";
+async function getPublicVapidKeyAsync() {
+  const key = await getVaultConfigValue("vapidPublicKey", [
+    "VAPID_PUBLIC_KEY",
+    "VITE_VAPID_PUBLIC_KEY"
+  ]);
   return key || null;
+}
+async function generateVapidKeyPair() {
+  const webpush = await getWebPush();
+  return webpush.generateVAPIDKeys();
+}
+async function testVapidConnection(override) {
+  try {
+    const saved = await getVapidConfigAsync();
+    const publicKey = (override?.publicKey || "").trim() || saved?.publicKey || "";
+    const privateKey = (override?.privateKey || "").trim() || saved?.privateKey || "";
+    const subject = (override?.subject || "").trim() || saved?.subject || `mailto:${SUPPORT_EMAIL}`;
+    if (!publicKey || !privateKey) {
+      return {
+        ok: false,
+        message: "VAPID public and private keys are required. Click Generate VAPID Keys or paste yours."
+      };
+    }
+    const webpush = await getWebPush();
+    webpush.setVapidDetails(subject, publicKey, privateKey);
+    configuredSignature = `${subject}|${publicKey}|${privateKey}`;
+    const subsSnap = await adminDb.collection("push_subscriptions").get().catch(() => null);
+    const deviceCount = subsSnap ? subsSnap.size : 0;
+    return {
+      ok: true,
+      message: "Web Push VAPID key pair verified.",
+      details: `${deviceCount} subscribed admin/team browser device(s) registered.`
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : "Invalid VAPID key pair or subject format."
+    };
+  }
 }
 async function savePushSubscription(params) {
   const now = Date.now();
-  const id = import_crypto2.default.createHash("sha256").update(params.endpoint).digest("hex").slice(0, 32);
+  const id = import_crypto3.default.createHash("sha256").update(params.endpoint).digest("hex").slice(0, 32);
   const record = {
     id,
     email: params.email.trim().toLowerCase(),
@@ -1466,12 +1731,12 @@ async function savePushSubscription(params) {
   return record;
 }
 async function removePushSubscription(endpoint) {
-  const id = import_crypto2.default.createHash("sha256").update(endpoint).digest("hex").slice(0, 32);
+  const id = import_crypto3.default.createHash("sha256").update(endpoint).digest("hex").slice(0, 32);
   await adminDb.collection("push_subscriptions").doc(id).delete().catch(() => {
   });
 }
 async function sendPushNotificationToEmails(targetEmails, payload) {
-  const cfg = getVapidConfig();
+  const cfg = await getVapidConfigAsync();
   if (!cfg || targetEmails.length === 0) {
     return { sent: 0, failed: 0 };
   }
@@ -1487,9 +1752,10 @@ async function sendPushNotificationToEmails(targetEmails, payload) {
     return { sent: 0, failed: 0 };
   }
   const webpush = await getWebPush();
-  if (!vapidConfigured) {
+  const nextSig = `${cfg.subject}|${cfg.publicKey}|${cfg.privateKey}`;
+  if (configuredSignature !== nextSig) {
     webpush.setVapidDetails(cfg.subject, cfg.publicKey, cfg.privateKey);
-    vapidConfigured = true;
+    configuredSignature = nextSig;
   }
   const messageJson = JSON.stringify({
     title: payload.title,
@@ -1526,13 +1792,12 @@ async function sendPushNotificationToEmails(targetEmails, payload) {
 }
 
 // server/mail/resendClient.ts
-var import_crypto3 = __toESM(require("crypto"), 1);
-function getResendApiKey() {
-  const key = process.env.RESEND_API_KEY?.trim();
-  return key || null;
+var import_crypto4 = __toESM(require("crypto"), 1);
+async function getResendApiKeyAsync() {
+  return getResolvedSecret("resendApiKey", ["RESEND_API_KEY"]);
 }
-function isResendConfigured() {
-  return Boolean(getResendApiKey());
+async function isResendConfiguredAsync() {
+  return Boolean(await getResendApiKeyAsync());
 }
 function verifySvixWebhookSignature(params) {
   const secretRaw = (params.secret || process.env.RESEND_WEBHOOK_SECRET || "").trim();
@@ -1557,7 +1822,7 @@ function verifySvixWebhookSignature(params) {
   if (secretBytes.length === 0) return false;
   const bodyStr = Buffer.isBuffer(params.rawBody) ? params.rawBody.toString("utf8") : params.rawBody;
   const signedContent = `${params.svixId}.${params.svixTimestamp}.${bodyStr}`;
-  const expectedSig = import_crypto3.default.createHmac("sha256", secretBytes).update(signedContent).digest("base64");
+  const expectedSig = import_crypto4.default.createHmac("sha256", secretBytes).update(signedContent).digest("base64");
   const expectedBuf = Buffer.from(expectedSig, "utf8");
   const candidates = params.svixSignature.trim().split(/\s+/);
   for (const entry of candidates) {
@@ -1567,17 +1832,118 @@ function verifySvixWebhookSignature(params) {
     const sigValue = entry.slice(commaIdx + 1);
     if (version !== "v1" || !sigValue) continue;
     const actualBuf = Buffer.from(sigValue, "utf8");
-    if (actualBuf.length === expectedBuf.length && import_crypto3.default.timingSafeEqual(actualBuf, expectedBuf)) {
+    if (actualBuf.length === expectedBuf.length && import_crypto4.default.timingSafeEqual(actualBuf, expectedBuf)) {
       return true;
     }
   }
   return false;
 }
+async function verifySvixWebhookSignatureAsync(params) {
+  const resolved = (params.secret || "").trim() || await getResolvedSecret("resendWebhookSecret", ["RESEND_WEBHOOK_SECRET"]) || "";
+  return verifySvixWebhookSignature({
+    ...params,
+    secret: resolved
+  });
+}
+async function testResendConnection(overrideApiKey) {
+  const apiKey = (overrideApiKey || "").trim() || await getResendApiKeyAsync();
+  if (!apiKey) {
+    return {
+      ok: false,
+      message: "No Resend API key saved yet. Enter your re_... key first."
+    };
+  }
+  try {
+    const res = await fetch("https://api.resend.com/domains", {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(1e4)
+    });
+    const json = await res.json().catch(() => null);
+    if (res.status === 401 || res.status === 403) {
+      return {
+        ok: false,
+        message: json?.message || `Resend rejected this API key (HTTP ${res.status}). Check your key in Resend \u2192 API Keys.`
+      };
+    }
+    if (!res.ok) {
+      return {
+        ok: false,
+        message: json?.message || `Resend returned HTTP ${res.status}.`
+      };
+    }
+    const domains = Array.isArray(json?.data) ? json.data : [];
+    const mailDomainEntry = domains.find(
+      (d) => (d.name || "").toLowerCase() === MAIL_DOMAIN.toLowerCase()
+    );
+    if (mailDomainEntry) {
+      const status = String(mailDomainEntry.status || "unknown");
+      return {
+        ok: true,
+        message: `Resend API connected (${MAIL_DOMAIN}: ${status}).`,
+        details: `${domains.length} domain(s) found on account.`
+      };
+    }
+    return {
+      ok: true,
+      message: "Resend API key verified.",
+      details: domains.length > 0 ? `Domains found: ${domains.map((d) => d.name).filter(Boolean).join(", ")} (add ${MAIL_DOMAIN} in Resend \u2192 Domains if not added yet).` : `No domains added yet \u2014 add ${MAIL_DOMAIN} in Resend \u2192 Domains.`
+    };
+  } catch {
+    return {
+      ok: false,
+      message: "Could not reach Resend API. Check network connectivity."
+    };
+  }
+}
+async function testResendWebhookConfig(overrideSecret) {
+  const secretRaw = (overrideSecret || "").trim() || await getResolvedSecret("resendWebhookSecret", ["RESEND_WEBHOOK_SECRET"]) || "";
+  if (!secretRaw) {
+    return {
+      ok: false,
+      message: "No Resend Webhook Signing Secret saved yet (whsec_...)."
+    };
+  }
+  const keyBase64 = secretRaw.startsWith("whsec_") ? secretRaw.slice(6) : secretRaw;
+  let bytes;
+  try {
+    bytes = Buffer.from(keyBase64, "base64");
+  } catch {
+    return {
+      ok: false,
+      message: "Invalid signing secret format (expected whsec_ followed by base64)."
+    };
+  }
+  if (bytes.length < 16) {
+    return {
+      ok: false,
+      message: "Signing secret looks too short. Copy the full whsec_... secret from your Resend Webhook settings."
+    };
+  }
+  const ts = String(Math.floor(Date.now() / 1e3));
+  const id = "msg_test_verify";
+  const body = JSON.stringify({ type: "email.sent", data: { email_id: "test" } });
+  const sig = import_crypto4.default.createHmac("sha256", bytes).update(`${id}.${ts}.${body}`).digest("base64");
+  const ok = verifySvixWebhookSignature({
+    rawBody: body,
+    svixId: id,
+    svixTimestamp: ts,
+    svixSignature: `v1,${sig}`,
+    secret: secretRaw
+  });
+  return ok ? {
+    ok: true,
+    message: "Resend webhook signing secret verified (HMAC-SHA256 SVIX ready).",
+    details: `Decoded ${bytes.length}-byte secret key cleanly.`
+  } : {
+    ok: false,
+    message: "Could not verify webhook signature with this secret."
+  };
+}
 async function sendResendEmail(options) {
-  const apiKey = getResendApiKey();
+  const apiKey = await getResendApiKeyAsync();
   if (!apiKey) {
     throw new Error(
-      "RESEND_API_KEY is not configured in environment variables."
+      "Resend API key is not configured yet. Add it in Admin \u2192 API Keys."
     );
   }
   const fromAddress = options.from?.trim() || `Silv Wears <${SUPPORT_EMAIL}>`;
@@ -1619,7 +1985,7 @@ async function sendResendEmail(options) {
   return { id: data.id };
 }
 async function fetchResendReceivedEmail(emailId) {
-  const apiKey = getResendApiKey();
+  const apiKey = await getResendApiKeyAsync();
   if (!apiKey) return null;
   const res = await fetch(
     `https://api.resend.com/emails/receiving/${encodeURIComponent(emailId)}`,
@@ -1632,7 +1998,7 @@ async function fetchResendReceivedEmail(emailId) {
   return data;
 }
 async function fetchResendReceivedAttachments(emailId) {
-  const apiKey = getResendApiKey();
+  const apiKey = await getResendApiKeyAsync();
   if (!apiKey) return [];
   const res = await fetch(
     `https://api.resend.com/emails/receiving/${encodeURIComponent(emailId)}/attachments`,
@@ -1644,28 +2010,39 @@ async function fetchResendReceivedAttachments(emailId) {
   const data = await res.json().catch(() => null);
   return Array.isArray(data?.data) ? data.data : [];
 }
-function getUnsubscribeHmacSecret() {
+function getUnsubscribeHmacSecretSync() {
   const explicit = process.env.UNSUBSCRIBE_SECRET?.trim() || process.env.ENCRYPTION_KEY?.trim() || process.env.RESEND_WEBHOOK_SECRET?.trim();
   if (explicit && explicit.length >= 16) return explicit;
   return `sw-unsub-${MAIL_DOMAIN}-${process.env.FIREBASE_PROJECT_ID || "local"}`;
 }
-function signUnsubscribeToken(email) {
+async function getUnsubscribeHmacSecretAsync() {
+  const vaultUnsub = await getResolvedSecret("unsubscribeSecret", ["UNSUBSCRIBE_SECRET"]);
+  if (vaultUnsub && vaultUnsub.length >= 16) return vaultUnsub;
+  const envEnc = process.env.ENCRYPTION_KEY?.trim();
+  if (envEnc && envEnc.length >= 16) return envEnc;
+  const vaultWebhook = await getResolvedSecret("resendWebhookSecret", [
+    "RESEND_WEBHOOK_SECRET"
+  ]);
+  if (vaultWebhook && vaultWebhook.length >= 16) return vaultWebhook;
+  return getUnsubscribeHmacSecretSync();
+}
+function signUnsubscribeToken(email, secretOverride) {
   const cleanEmail = email.trim().toLowerCase();
   const payloadB64 = Buffer.from(cleanEmail, "utf8").toString("base64url");
-  const sig = import_crypto3.default.createHmac("sha256", getUnsubscribeHmacSecret()).update(payloadB64).digest("base64url");
+  const sig = import_crypto4.default.createHmac("sha256", secretOverride || getUnsubscribeHmacSecretSync()).update(payloadB64).digest("base64url");
   return `${payloadB64}.${sig}`;
 }
-function verifyUnsubscribeToken(token) {
+function verifyUnsubscribeToken(token, secretOverride) {
   const trimmed = String(token || "").trim();
   const dotIdx = trimmed.indexOf(".");
   if (dotIdx <= 0) return null;
   const payloadB64 = trimmed.slice(0, dotIdx);
   const sig = trimmed.slice(dotIdx + 1);
   if (!payloadB64 || !sig) return null;
-  const expected = import_crypto3.default.createHmac("sha256", getUnsubscribeHmacSecret()).update(payloadB64).digest("base64url");
+  const expected = import_crypto4.default.createHmac("sha256", secretOverride || getUnsubscribeHmacSecretSync()).update(payloadB64).digest("base64url");
   const sigBuf = Buffer.from(sig, "utf8");
   const expBuf = Buffer.from(expected, "utf8");
-  if (sigBuf.length !== expBuf.length || !import_crypto3.default.timingSafeEqual(sigBuf, expBuf)) {
+  if (sigBuf.length !== expBuf.length || !import_crypto4.default.timingSafeEqual(sigBuf, expBuf)) {
     return null;
   }
   try {
@@ -1676,31 +2053,41 @@ function verifyUnsubscribeToken(token) {
     return null;
   }
 }
-function buildUnsubscribeUrl(email) {
-  const token = signUnsubscribeToken(email);
+async function verifyUnsubscribeTokenAsync(token) {
+  const secret = await getUnsubscribeHmacSecretAsync();
+  const primary = verifyUnsubscribeToken(token, secret);
+  if (primary) return primary;
+  return verifyUnsubscribeToken(token);
+}
+function buildUnsubscribeUrl(email, secretOverride) {
+  const token = signUnsubscribeToken(email, secretOverride);
   return `${PUBLIC_ORIGIN}/api/unsubscribe?token=${encodeURIComponent(token)}`;
 }
-function signOrderReviewToken(payload) {
+async function buildUnsubscribeUrlAsync(email) {
+  const secret = await getUnsubscribeHmacSecretAsync();
+  return buildUnsubscribeUrl(email, secret);
+}
+function signOrderReviewToken(payload, secretOverride) {
   const clean = {
     orderId: String(payload.orderId || "").trim(),
     orderNo: String(payload.orderNo || "").trim(),
     email: String(payload.email || "").trim().toLowerCase()
   };
   const payloadB64 = Buffer.from(JSON.stringify(clean), "utf8").toString("base64url");
-  const sig = import_crypto3.default.createHmac("sha256", getUnsubscribeHmacSecret()).update(`rev.${payloadB64}`).digest("base64url");
+  const sig = import_crypto4.default.createHmac("sha256", secretOverride || getUnsubscribeHmacSecretSync()).update(`rev.${payloadB64}`).digest("base64url");
   return `${payloadB64}.${sig}`;
 }
-function verifyOrderReviewToken(token) {
+function verifyOrderReviewToken(token, secretOverride) {
   const trimmed = String(token || "").trim();
   const dotIdx = trimmed.indexOf(".");
   if (dotIdx <= 0) return null;
   const payloadB64 = trimmed.slice(0, dotIdx);
   const sig = trimmed.slice(dotIdx + 1);
   if (!payloadB64 || !sig) return null;
-  const expected = import_crypto3.default.createHmac("sha256", getUnsubscribeHmacSecret()).update(`rev.${payloadB64}`).digest("base64url");
+  const expected = import_crypto4.default.createHmac("sha256", secretOverride || getUnsubscribeHmacSecretSync()).update(`rev.${payloadB64}`).digest("base64url");
   const sigBuf = Buffer.from(sig, "utf8");
   const expBuf = Buffer.from(expected, "utf8");
-  if (sigBuf.length !== expBuf.length || !import_crypto3.default.timingSafeEqual(sigBuf, expBuf)) {
+  if (sigBuf.length !== expBuf.length || !import_crypto4.default.timingSafeEqual(sigBuf, expBuf)) {
     return null;
   }
   try {
@@ -1718,14 +2105,27 @@ function verifyOrderReviewToken(token) {
     return null;
   }
 }
-function buildOrderReviewUrl(params) {
-  const token = signOrderReviewToken({
-    orderId: params.orderId,
-    orderNo: params.orderNo,
-    email: params.email
-  });
+async function verifyOrderReviewTokenAsync(token) {
+  const secret = await getUnsubscribeHmacSecretAsync();
+  const primary = verifyOrderReviewToken(token, secret);
+  if (primary) return primary;
+  return verifyOrderReviewToken(token);
+}
+function buildOrderReviewUrl(params, secretOverride) {
+  const token = signOrderReviewToken(
+    {
+      orderId: params.orderId,
+      orderNo: params.orderNo,
+      email: params.email
+    },
+    secretOverride
+  );
   const starsSuffix = params.stars && params.stars >= 1 && params.stars <= 5 ? `&stars=${Math.round(params.stars)}` : "";
   return `${PUBLIC_ORIGIN}/review?token=${encodeURIComponent(token)}${starsSuffix}`;
+}
+async function buildOrderReviewUrlAsync(params) {
+  const secret = await getUnsubscribeHmacSecretAsync();
+  return buildOrderReviewUrl(params, secret);
 }
 
 // server/mail/mailService.ts
@@ -1826,7 +2226,7 @@ async function findOrCreateInboundThread(params) {
   if (matchingDoc) {
     return { threadId: matchingDoc.id, existingThread: matchingDoc };
   }
-  const newId = `thr-${import_crypto4.default.randomBytes(6).toString("hex")}`;
+  const newId = `thr-${import_crypto5.default.randomBytes(6).toString("hex")}`;
   return { threadId: newId, existingThread: null };
 }
 function escapeHtmlForEmail(raw) {
@@ -1836,15 +2236,15 @@ function buildBrandEmailLogoLockup(storeName) {
   const escapedBrand = escapeHtmlForEmail(storeName || "Silv Wears");
   const logoSrc = escapeHtmlForEmail(`${PUBLIC_ORIGIN}/favicon-192x192.png`);
   const storeHref = escapeHtmlForEmail(PUBLIC_ORIGIN);
-  return `<table role="presentation" style="border-collapse:collapse;">
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;">
     <tr>
-      <td style="padding-right:10px;vertical-align:middle;">
-        <a href="${storeHref}" style="text-decoration:none;">
-          <img src="${logoSrc}" alt="${escapedBrand}" width="28" height="28" style="display:block;width:28px;height:28px;border-radius:7px;border:0;" />
+      <td width="42" style="width:42px;padding-right:10px;vertical-align:middle;">
+        <a href="${storeHref}" style="display:block;text-decoration:none;">
+          <img src="${logoSrc}" alt="${escapedBrand}" width="32" height="32" style="display:block;width:32px;height:32px;max-width:32px;border-radius:8px;border:0;outline:none;text-decoration:none;" />
         </a>
       </td>
       <td style="vertical-align:middle;">
-        <a href="${storeHref}" style="color:#FFFFFF;text-decoration:none;font-size:18px;font-weight:800;letter-spacing:-0.02em;">
+        <a href="${storeHref}" style="color:#FFFFFF;text-decoration:none;font-size:18px;font-weight:800;letter-spacing:-0.02em;white-space:nowrap;">
           ${escapedBrand}
         </a>
       </td>
@@ -2031,27 +2431,32 @@ function buildOrderConfirmationEmailHtml(order, storeName) {
   </body>
 </html>`;
 }
-function buildOrderReviewFollowUpHtml(order, storeName) {
+async function buildOrderReviewFollowUpHtmlAsync(order, storeName) {
   const brand = escapeHtmlForEmail(storeName || "Silv Wears");
   const firstName = escapeHtmlForEmail(
     order.customerName?.trim().split(/\s+/)[0] || "there"
   );
   const orderNo = escapeHtmlForEmail(order.orderNo);
   const email = (order.customerEmail || "").trim().toLowerCase();
-  const starButtons = [1, 2, 3, 4, 5].map((stars) => {
-    const url = buildOrderReviewUrl({
-      orderId: order.id,
-      orderNo: order.orderNo,
-      email,
-      stars
-    });
+  const starUrls = await Promise.all(
+    [1, 2, 3, 4, 5].map(async (stars) => ({
+      stars,
+      url: await buildOrderReviewUrlAsync({
+        orderId: order.id,
+        orderNo: order.orderNo,
+        email,
+        stars
+      })
+    }))
+  );
+  const starButtons = starUrls.map(({ stars, url }) => {
     return `<td style="padding:0 4px;">
         <a href="${escapeHtmlForEmail(url)}" style="display:inline-block;min-width:44px;padding:10px 8px;border-radius:10px;background:#111522;border:1px solid #353E5C;color:#FBBF24;text-decoration:none;font-size:14px;font-weight:700;text-align:center;">
           ${stars} &#9733;
         </a>
       </td>`;
   }).join("");
-  const mainReviewUrl = buildOrderReviewUrl({
+  const mainReviewUrl = await buildOrderReviewUrlAsync({
     orderId: order.id,
     orderNo: order.orderNo,
     email
@@ -2182,7 +2587,7 @@ async function resolveBroadcastRecipients(params) {
   return { recipients, excludedUnsubscribed };
 }
 async function sendOrderConfirmationEmail(order) {
-  if (!isResendConfigured()) return;
+  if (!await isResendConfiguredAsync()) return;
   const email = (order.customerEmail || "").trim().toLowerCase();
   if (!email || !email.includes("@")) return;
   try {
@@ -2251,15 +2656,15 @@ async function sendOrderReviewFollowUpEmail(order, sentByEmail) {
   if (!email || !email.includes("@")) {
     throw new Error("This order does not have a customer email address.");
   }
-  if (!isResendConfigured()) {
+  if (!await isResendConfiguredAsync()) {
     throw new Error(
-      "RESEND_API_KEY is not configured in environment variables."
+      "Resend API key is not configured yet. Add it in Admin \u2192 API Keys."
     );
   }
   const settings = await getPublicSettings();
   const storeName = settings.storeName || "Silv Wears";
   const firstName = order.customerName.trim().split(/\s+/)[0] || "there";
-  const reviewUrl = buildOrderReviewUrl({
+  const reviewUrl = await buildOrderReviewUrlAsync({
     orderId: order.id,
     orderNo: order.orderNo,
     email
@@ -2276,7 +2681,7 @@ async function sendOrderReviewFollowUpEmail(order, sentByEmail) {
   ].join("\n");
   const subject = `How was your ${storeName} order ${order.orderNo}? \u2605`;
   const fromHeader = `${storeName} <${SUPPORT_EMAIL}>`;
-  const html = buildOrderReviewFollowUpHtml(order, storeName);
+  const html = await buildOrderReviewFollowUpHtmlAsync(order, storeName);
   const sent = await sendResendEmail({
     from: fromHeader,
     to: [email],
@@ -2307,7 +2712,7 @@ async function sendOrderReviewFollowUpEmail(order, sentByEmail) {
   return { sentId: sent.id, to: email };
 }
 async function sendSubscriberWelcomeEmail(email, name) {
-  if (!isResendConfigured()) return;
+  if (!await isResendConfiguredAsync()) return;
   const cleanEmail = email.trim().toLowerCase();
   if (!cleanEmail || !cleanEmail.includes("@")) return;
   try {
@@ -2315,7 +2720,7 @@ async function sendSubscriberWelcomeEmail(email, name) {
     const storeName = settings.storeName || "Silv Wears";
     const firstName = name?.trim().split(/\s+/)[0] || "there";
     const helloSender = buildMailAddress("hello");
-    const unsubUrl = buildUnsubscribeUrl(cleanEmail);
+    const unsubUrl = await buildUnsubscribeUrlAsync(cleanEmail);
     const bodyText = [
       `Hi ${firstName},`,
       "",
@@ -2526,6 +2931,8 @@ async function getPublicSettings() {
     showMapLink: typeof data.showMapLink === "boolean" ? data.showMapLink : DEFAULT_SETTINGS.showMapLink,
     categories: normalizeCategoryList(data.categories),
     aboutBgImage: typeof data.aboutBgImage === "string" ? data.aboutBgImage : "",
+    cloudinaryCloudName: typeof data.cloudinaryCloudName === "string" ? data.cloudinaryCloudName : "",
+    cloudinaryUploadPreset: typeof data.cloudinaryUploadPreset === "string" ? data.cloudinaryUploadPreset : "",
     welcomeModal: {
       ...DEFAULT_WELCOME_MODAL,
       ...data.welcomeModal && typeof data.welcomeModal === "object" ? data.welcomeModal : {}
@@ -2546,28 +2953,25 @@ async function getPublicSettings() {
 async function getSecretSummary(webhookUrl) {
   const snap = await adminDb.collection("settings").doc("secrets").get();
   const data = snap.exists ? snap.data() : null;
+  const vault = data?.vault || void 0;
+  const hasVaultKey = Boolean(
+    data?.korapaySecretCiphertext || vault?.korapaySecret?.masked
+  );
+  const masked = typeof vault?.korapaySecret?.masked === "string" && vault.korapaySecret.masked ? vault.korapaySecret.masked : typeof data?.korapaySecretMasked === "string" && data.korapaySecretMasked ? data.korapaySecretMasked : null;
   return {
-    hasSecretKey: Boolean(data?.korapaySecretCiphertext),
-    secretKeyMasked: typeof data?.korapaySecretMasked === "string" ? data.korapaySecretMasked : null,
+    hasSecretKey: hasVaultKey,
+    secretKeyMasked: masked,
     updatedAt: typeof data?.updatedAt === "number" ? data.updatedAt : null,
     usingEphemeralEncryptionKey: isUsingEphemeralEncryptionKey(),
     webhookUrl
   };
 }
 async function saveKorapaySecretKey(rawSecretKey, adminEmail) {
-  const encrypted = encryptSecret(rawSecretKey.trim());
-  const masked = maskSecretKey(rawSecretKey.trim());
-  await adminDb.collection("settings").doc("secrets").set(
-    {
-      korapaySecretCiphertext: encrypted.ciphertext,
-      korapaySecretIv: encrypted.iv,
-      korapaySecretAuthTag: encrypted.authTag,
-      korapaySecretMasked: masked,
-      updatedAt: Date.now(),
-      updatedBy: adminEmail
-    },
-    { merge: true }
-  );
+  const { maskedUpdated } = await saveIntegrationsVault({
+    adminEmail,
+    secrets: { korapaySecret: rawSecretKey.trim() }
+  });
+  const masked = maskedUpdated.korapaySecret || "sk_\u2022\u2022\u2022\u2022";
   await recordActivity(
     adminEmail,
     "settings.korapay_key",
@@ -2576,21 +2980,7 @@ async function saveKorapaySecretKey(rawSecretKey, adminEmail) {
   return masked;
 }
 async function getDecryptedKorapaySecret() {
-  const snap = await adminDb.collection("settings").doc("secrets").get();
-  if (!snap.exists) return null;
-  const data = snap.data();
-  if (!data.korapaySecretCiphertext || !data.korapaySecretIv || !data.korapaySecretAuthTag) {
-    return null;
-  }
-  try {
-    return decryptSecret({
-      ciphertext: data.korapaySecretCiphertext,
-      iv: data.korapaySecretIv,
-      authTag: data.korapaySecretAuthTag
-    });
-  } catch {
-    return null;
-  }
+  return getResolvedSecret("korapaySecret", ["KORAPAY_SECRET_KEY"]);
 }
 async function recordActivity(who, action, text) {
   try {
@@ -3131,7 +3521,7 @@ function injectHostPwaTagsIntoHtml(html, host) {
 }
 
 // server/routes/adminRoutes.ts
-var import_crypto6 = __toESM(require("crypto"), 1);
+var import_crypto7 = __toESM(require("crypto"), 1);
 var import_fs3 = __toESM(require("fs"), 1);
 var import_path3 = __toESM(require("path"), 1);
 var import_express = require("express");
@@ -3165,9 +3555,9 @@ var BLOCKED_WATERMARK_HOSTS = [
   "panthermedia.net"
 ];
 var BAD_IMAGE_URL_RE = /(shutterstock|gettyimages|alamy|istockphoto|dreamstime|123rf|depositphotos|vecteezy|placeholder|no[-_]?image|avatar|favicon|sprite|spacer|1x1|blank\.|\.svg(\?|$)|\.gif(\?|$))/i;
-function getModelQueue(preferFast = false) {
-  const envModel = process.env.GEMINI_MODEL?.trim() || "";
-  const safePreferred = envModel && !DEPRECATED_MODEL_RE.test(envModel) ? envModel : preferFast ? "gemini-3.5-flash-lite" : "gemini-4-hydrogen";
+async function getModelQueue(preferFast = false, overrideModel) {
+  const configuredModel = (overrideModel || "").trim() || await getVaultConfigValue("geminiModel", ["GEMINI_MODEL"]);
+  const safePreferred = configuredModel && !DEPRECATED_MODEL_RE.test(configuredModel) ? configuredModel : preferFast ? "gemini-3.5-flash-lite" : "gemini-4-hydrogen";
   const ordered = preferFast ? [safePreferred, "gemini-3.5-flash-lite", "gemini-4-hydrogen"] : [safePreferred, ...VALID_FALLBACK_MODELS];
   return Array.from(new Set(ordered));
 }
@@ -3180,10 +3570,10 @@ function getThinkingConfig(model) {
   }
   return void 0;
 }
-function getGeminiClient() {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+async function getGeminiClient(overrideApiKey) {
+  const apiKey = (overrideApiKey || "").trim() || await getResolvedSecret("geminiApiKey", ["GEMINI_API_KEY"]);
   if (!apiKey) {
-    throw new Error("GEMINI_API_KEY is not set on the server.");
+    throw new Error("GEMINI_API_KEY is not set. Add your Gemini API key in Admin \u2192 API Keys.");
   }
   return new import_genai.GoogleGenAI({
     apiKey,
@@ -3193,6 +3583,59 @@ function getGeminiClient() {
       }
     }
   });
+}
+async function testGeminiConnection(options) {
+  try {
+    const ai = await getGeminiClient(options?.apiKey);
+    const queue = await getModelQueue(true, options?.model);
+    let lastErr = null;
+    for (const model of queue) {
+      try {
+        const thinkingConfig = getThinkingConfig(model);
+        const res = await ai.models.generateContent({
+          model,
+          contents: "Reply with OK",
+          config: {
+            maxOutputTokens: 8,
+            ...thinkingConfig ? { thinkingConfig } : {}
+          }
+        });
+        const text = res.text?.trim() || "OK";
+        return {
+          ok: true,
+          message: `Gemini API connected cleanly (${model}).`,
+          details: `Model responded: "${text.slice(0, 40)}"`
+        };
+      } catch (err) {
+        lastErr = err;
+        if (!isRetryableModelError(err)) {
+          throw err;
+        }
+      }
+    }
+    throw lastErr || new Error("No Gemini model succeeded.");
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err || "");
+    if (msg.includes("GEMINI_API_KEY is not set")) {
+      return { ok: false, message: "No Gemini API key saved yet. Enter an AIza... key first." };
+    }
+    if (msg.includes("API_KEY_INVALID") || msg.includes("API key not valid") || msg.includes("401")) {
+      return {
+        ok: false,
+        message: "Gemini rejected this API key. Check your key from Google AI Studio."
+      };
+    }
+    if (msg.includes("PERMISSION_DENIED") || msg.includes("403")) {
+      return {
+        ok: false,
+        message: "Gemini API access denied (403). Check API restrictions on this key."
+      };
+    }
+    return {
+      ok: false,
+      message: msg.slice(0, 180) || "Gemini connection test failed."
+    };
+  }
 }
 function getErrorStatus(err) {
   if (!err || typeof err !== "object") return void 0;
@@ -3241,8 +3684,8 @@ function sanitizeDetectedColors(rawColors, imageCount) {
   return out;
 }
 async function generateStructuredJson(parts, responseSchema, options) {
-  const ai = getGeminiClient();
-  const modelQueue = getModelQueue(Boolean(options?.preferFast));
+  const ai = await getGeminiClient();
+  const modelQueue = await getModelQueue(Boolean(options?.preferFast));
   let responseText = "";
   let lastError = null;
   for (let i = 0; i < modelQueue.length; i++) {
@@ -3977,7 +4420,7 @@ async function fetchProductPageLeads(pageUrl) {
   return { direct, leads };
 }
 async function findWebColorImagesForProduct(input) {
-  const ai = getGeminiClient();
+  const ai = await getGeminiClient();
   const productLabel = [input.brand, input.name, input.cat].map((s) => (s || "").trim()).filter(Boolean).join(" ");
   if (!productLabel && !input.coverImage && !input.coverImageUrl) {
     return [];
@@ -4059,7 +4502,8 @@ Include direct product/colorway page URLs.`;
       } catch {
       }
     };
-    for (const model of getModelQueue()) {
+    const fallbackModels = await getModelQueue();
+    for (const model of fallbackModels) {
       try {
         const thinkingConfig = getThinkingConfig(model);
         const searchRes = await ai.models.generateContent({
@@ -4223,7 +4667,7 @@ For EACH candidate (0 to ${candidates.length - 1}), inspect closely against the 
   return out;
 }
 async function removeWatermarkWithAi(image) {
-  const ai = getGeminiClient();
+  const ai = await getGeminiClient();
   const prompt = "Remove any watermarks, corner logos, text stamps, and promotional badges from this product photo while preserving the exact product design, colors, textures, background, and lighting naturally.";
   try {
     const response = await ai.models.generateContent({
@@ -4405,7 +4849,7 @@ adminRouter.post("/products", async (req, res) => {
   }
   try {
     const now = Date.now();
-    const id = `sw-${import_crypto6.default.randomBytes(5).toString("hex")}`;
+    const id = `sw-${import_crypto7.default.randomBytes(5).toString("hex")}`;
     const [existing, settings] = await Promise.all([
       listProducts(),
       getPublicSettings()
@@ -4496,7 +4940,7 @@ adminRouter.post("/products/bulk", async (req, res) => {
     const createdProducts = [];
     const batch = adminDb.batch();
     for (const item of parsed.data.products) {
-      const id = `sw-${import_crypto6.default.randomBytes(5).toString("hex")}`;
+      const id = `sw-${import_crypto7.default.randomBytes(5).toString("hex")}`;
       const normalizedSizes = normalizeNigerianSizes(
         item.sizes,
         item.sizeType
@@ -4961,7 +5405,7 @@ adminRouter.post("/promotions", async (req, res) => {
   }
   try {
     const now = Date.now();
-    const id = `promo-${import_crypto6.default.randomBytes(5).toString("hex")}`;
+    const id = `promo-${import_crypto7.default.randomBytes(5).toString("hex")}`;
     const promo = {
       id,
       title: d.title,
@@ -5096,7 +5540,7 @@ adminRouter.post("/orders", async (req, res) => {
       const counterSnap = await tx.get(counterRef);
       const nextNum = (counterSnap.data()?.value || 0) + 1;
       const orderNo = `SW-${String(nextNum).padStart(4, "0")}`;
-      const reference = `${orderNo}-MAN-${import_crypto6.default.randomBytes(3).toString("hex").toUpperCase()}`;
+      const reference = `${orderNo}-MAN-${import_crypto7.default.randomBytes(3).toString("hex").toUpperCase()}`;
       const qtyByPid = /* @__PURE__ */ new Map();
       for (const it of input.items) {
         qtyByPid.set(it.productId, (qtyByPid.get(it.productId) || 0) + it.qty);
@@ -5311,7 +5755,7 @@ adminRouter.post("/orders/:id/refund", async (req, res) => {
         throw new Error("Refund amount exceeds remaining order total.");
       }
       const refund = {
-        id: `ref-${import_crypto6.default.randomBytes(4).toString("hex")}`,
+        id: `ref-${import_crypto7.default.randomBytes(4).toString("hex")}`,
         amountCents: parsed.data.amountCents,
         reason: parsed.data.reason,
         ts: Date.now(),
@@ -5586,6 +6030,11 @@ var publicSettingsSchema = import_zod.z.object({
   korapayEnabled: import_zod.z.boolean().optional(),
   korapayMode: import_zod.z.enum(["test", "live"]).optional(),
   korapayPublicKey: import_zod.z.string().trim().max(200).optional(),
+  cloudinaryCloudName: import_zod.z.string().trim().max(80).refine(
+    (v) => !v || /^[a-zA-Z0-9_-]{1,80}$/.test(v),
+    "Cloudinary cloud name can only contain letters, numbers, hyphens, and underscores"
+  ).optional(),
+  cloudinaryUploadPreset: import_zod.z.string().trim().max(120).optional(),
   lowStockThreshold: import_zod.z.number().int().min(0).max(500).optional(),
   defaultMarkupPercent: import_zod.z.number().min(0).max(1e4).optional(),
   aiTone: import_zod.z.string().trim().max(400).optional(),
@@ -5715,6 +6164,348 @@ adminRouter.post("/settings/test-korapay", async (req, res) => {
     handleServerError(res, err, "Connection test failed.");
   }
 });
+var SECRET_FIELD_KEYS = [
+  "korapaySecret",
+  "resendApiKey",
+  "resendWebhookSecret",
+  "geminiApiKey",
+  "vapidPrivateKey",
+  "unsubscribeSecret",
+  "cronSecret"
+];
+var saveIntegrationsSchema = import_zod.z.object({
+  secrets: import_zod.z.object({
+    korapaySecret: import_zod.z.string().trim().max(300).refine(
+      (k) => !k || (k.startsWith("sk_test_") || k.startsWith("sk_live_")) && k.length >= 12,
+      "Korapay secret key must start with sk_test_ or sk_live_"
+    ).optional(),
+    resendApiKey: import_zod.z.string().trim().max(300).refine(
+      (k) => !k || k.startsWith("re_") && k.length >= 10,
+      "Resend API key must start with re_"
+    ).optional(),
+    resendWebhookSecret: import_zod.z.string().trim().max(300).refine(
+      (k) => !k || k.startsWith("whsec_") && k.length >= 16,
+      "Resend webhook signing secret must start with whsec_"
+    ).optional(),
+    geminiApiKey: import_zod.z.string().trim().max(300).refine(
+      (k) => !k || k.length >= 20,
+      "Gemini API key looks too short"
+    ).optional(),
+    vapidPrivateKey: import_zod.z.string().trim().max(300).refine(
+      (k) => !k || k.length >= 20,
+      "VAPID private key looks too short"
+    ).optional(),
+    unsubscribeSecret: import_zod.z.string().trim().max(300).refine(
+      (k) => !k || k.length >= 16,
+      "Unsubscribe HMAC secret must be at least 16 characters"
+    ).optional(),
+    cronSecret: import_zod.z.string().trim().max(300).refine(
+      (k) => !k || k.length >= 12,
+      "Cron secret must be at least 12 characters"
+    ).optional()
+  }).optional(),
+  clearSecrets: import_zod.z.array(import_zod.z.enum(SECRET_FIELD_KEYS)).max(10).optional(),
+  config: import_zod.z.object({
+    korapayEnabled: import_zod.z.boolean().optional(),
+    korapayMode: import_zod.z.enum(["test", "live"]).optional(),
+    korapayPublicKey: import_zod.z.string().trim().max(200).optional(),
+    cloudinaryCloudName: import_zod.z.string().trim().max(80).refine(
+      (v) => !v || /^[a-zA-Z0-9_-]{1,80}$/.test(v),
+      "Cloudinary cloud name can only contain letters, numbers, hyphens, and underscores"
+    ).optional(),
+    cloudinaryUploadPreset: import_zod.z.string().trim().max(120).optional(),
+    geminiModel: import_zod.z.string().trim().max(80).optional(),
+    vapidPublicKey: import_zod.z.string().trim().max(300).optional(),
+    vapidSubject: import_zod.z.string().trim().max(200).refine(
+      (v) => !v || v.startsWith("mailto:") || v.startsWith("https://"),
+      "VAPID subject must start with mailto: or https://"
+    ).optional()
+  }).optional()
+});
+async function buildIntegrationsResponse(req) {
+  const baseUrl = getSiteUrl(getRequestOrigin(req));
+  const publicSettings = await getPublicSettings();
+  const integrations = await getFullIntegrationsSummary({
+    publicSettings,
+    korapayWebhookUrl: `${baseUrl}/api/webhooks/korapay`,
+    resendWebhookUrl: `${baseUrl}/api/inbound-email`,
+    cronCleanupUrl: `${baseUrl}/api/cron/cleanup`
+  });
+  return { integrations, publicSettings };
+}
+adminRouter.get("/integrations", async (req, res) => {
+  try {
+    const { integrations } = await buildIntegrationsResponse(req);
+    res.json({ integrations });
+  } catch (err) {
+    handleServerError(res, err, "Could not load API integrations.");
+  }
+});
+adminRouter.put("/integrations", async (req, res) => {
+  const parsed = saveIntegrationsSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message || "Invalid integration configuration."
+    });
+    return;
+  }
+  try {
+    const d = parsed.data;
+    const cfg = d.config || {};
+    const hasPublicChanges = cfg.korapayEnabled !== void 0 || cfg.korapayMode !== void 0 || cfg.korapayPublicKey !== void 0 || cfg.cloudinaryCloudName !== void 0 || cfg.cloudinaryUploadPreset !== void 0;
+    if (hasPublicChanges) {
+      const current = await getPublicSettings();
+      const nextPublic = {
+        ...current,
+        ...cfg.korapayEnabled !== void 0 ? { korapayEnabled: cfg.korapayEnabled } : {},
+        ...cfg.korapayMode !== void 0 ? { korapayMode: cfg.korapayMode } : {},
+        ...cfg.korapayPublicKey !== void 0 ? { korapayPublicKey: cfg.korapayPublicKey } : {},
+        ...cfg.cloudinaryCloudName !== void 0 ? { cloudinaryCloudName: cfg.cloudinaryCloudName } : {},
+        ...cfg.cloudinaryUploadPreset !== void 0 ? { cloudinaryUploadPreset: cfg.cloudinaryUploadPreset } : {},
+        updatedAt: Date.now()
+      };
+      await adminDb.collection("settings").doc("public").set(nextPublic);
+    }
+    const vaultSecrets = {};
+    for (const key of SECRET_FIELD_KEYS) {
+      const val = d.secrets?.[key];
+      if (typeof val === "string" && val.trim()) {
+        vaultSecrets[key] = val.trim();
+      }
+    }
+    const { maskedUpdated } = await saveIntegrationsVault({
+      adminEmail: req.adminEmail,
+      secrets: vaultSecrets,
+      clearSecrets: d.clearSecrets,
+      config: {
+        ...cfg.geminiModel !== void 0 ? { geminiModel: cfg.geminiModel } : {},
+        ...cfg.vapidPublicKey !== void 0 ? { vapidPublicKey: cfg.vapidPublicKey } : {},
+        ...cfg.vapidSubject !== void 0 ? { vapidSubject: cfg.vapidSubject } : {}
+      }
+    });
+    if (vaultSecrets.vapidPrivateKey || d.clearSecrets?.includes("vapidPrivateKey") || cfg.vapidPublicKey !== void 0 || cfg.vapidSubject !== void 0) {
+      resetVapidConfigured();
+    }
+    const changedLabels = [
+      ...Object.keys(maskedUpdated),
+      ...(d.clearSecrets || []).map((k) => `${k} (cleared)`),
+      ...hasPublicChanges ? ["storefront_keys"] : [],
+      ...cfg.geminiModel !== void 0 ? ["geminiModel"] : [],
+      ...cfg.vapidPublicKey !== void 0 ? ["vapidPublicKey"] : []
+    ];
+    if (changedLabels.length > 0) {
+      await recordActivity(
+        req.adminEmail,
+        "settings.integrations",
+        `Updated API configuration: ${changedLabels.join(", ")}`
+      );
+    }
+    const { integrations, publicSettings } = await buildIntegrationsResponse(req);
+    res.json({ ok: true, integrations, settings: publicSettings });
+  } catch (err) {
+    handleServerError(res, err, "Could not save API configuration.");
+  }
+});
+adminRouter.post(
+  "/integrations/generate-vapid",
+  async (req, res) => {
+    try {
+      const pair = await generateVapidKeyPair();
+      const { integrations: current } = await buildIntegrationsResponse(req);
+      await saveIntegrationsVault({
+        adminEmail: req.adminEmail,
+        secrets: { vapidPrivateKey: pair.privateKey },
+        config: {
+          vapidPublicKey: pair.publicKey,
+          vapidSubject: current.config.vapidSubject || `mailto:${current.config.supportEmail}`
+        }
+      });
+      resetVapidConfigured();
+      await recordActivity(
+        req.adminEmail,
+        "settings.vapid_generated",
+        "Generated new Web Push VAPID key pair"
+      );
+      const { integrations } = await buildIntegrationsResponse(req);
+      res.json({
+        ok: true,
+        vapidPublicKey: pair.publicKey,
+        integrations
+      });
+    } catch (err) {
+      handleServerError(res, err, "Could not generate VAPID keys.");
+    }
+  }
+);
+var generateSecretSchema = import_zod.z.object({
+  target: import_zod.z.enum(["unsubscribeSecret", "cronSecret"])
+});
+adminRouter.post(
+  "/integrations/generate-secret",
+  async (req, res) => {
+    const parsed = generateSecretSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid secret target." });
+      return;
+    }
+    try {
+      const generated = import_crypto7.default.randomBytes(32).toString("hex");
+      const { maskedUpdated } = await saveIntegrationsVault({
+        adminEmail: req.adminEmail,
+        secrets: { [parsed.data.target]: generated }
+      });
+      await recordActivity(
+        req.adminEmail,
+        "settings.secret_generated",
+        `Generated ${parsed.data.target} (${maskedUpdated[parsed.data.target] || "\u2022\u2022\u2022\u2022"})`
+      );
+      const { integrations } = await buildIntegrationsResponse(req);
+      res.json({ ok: true, integrations });
+    } catch (err) {
+      handleServerError(res, err, "Could not generate signing secret.");
+    }
+  }
+);
+var testProviderSchema = import_zod.z.object({
+  secretKey: import_zod.z.string().trim().max(300).optional(),
+  apiKey: import_zod.z.string().trim().max(300).optional(),
+  webhookSecret: import_zod.z.string().trim().max(300).optional(),
+  model: import_zod.z.string().trim().max(80).optional(),
+  cloudName: import_zod.z.string().trim().max(80).optional(),
+  uploadPreset: import_zod.z.string().trim().max(120).optional(),
+  publicKey: import_zod.z.string().trim().max(300).optional(),
+  privateKey: import_zod.z.string().trim().max(300).optional(),
+  subject: import_zod.z.string().trim().max(200).optional()
+});
+var TINY_PNG_DATA_URI = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+adminRouter.post(
+  "/integrations/test/:provider",
+  async (req, res) => {
+    const provider = String(req.params.provider || "").trim();
+    const allowedProviders = [
+      "korapay",
+      "resend",
+      "resend_webhook",
+      "gemini",
+      "cloudinary",
+      "vapid",
+      "firebase"
+    ];
+    if (!allowedProviders.includes(provider)) {
+      res.status(400).json({ error: "Unknown integration provider." });
+      return;
+    }
+    const parsed = testProviderSchema.safeParse(req.body || {});
+    const input = parsed.success ? parsed.data : {};
+    try {
+      let result;
+      if (provider === "korapay") {
+        const keyToTest = input.secretKey || await getDecryptedKorapaySecret() || "";
+        if (!keyToTest) {
+          result = {
+            ok: false,
+            message: "No Korapay secret key saved yet. Enter sk_test_... or sk_live_... first."
+          };
+        } else {
+          result = await testKorapayConnection(keyToTest);
+        }
+      } else if (provider === "resend") {
+        result = await testResendConnection(input.apiKey);
+      } else if (provider === "resend_webhook") {
+        result = await testResendWebhookConfig(input.webhookSecret);
+      } else if (provider === "gemini") {
+        result = await testGeminiConnection({
+          apiKey: input.apiKey,
+          model: input.model
+        });
+      } else if (provider === "cloudinary") {
+        const settings = await getPublicSettings();
+        const cloudName = (input.cloudName || "").trim() || (settings.cloudinaryCloudName || "").trim() || (process.env.VITE_CLOUDINARY_CLOUD_NAME || "").trim();
+        const uploadPreset = (input.uploadPreset || "").trim() || (settings.cloudinaryUploadPreset || "").trim() || (process.env.VITE_CLOUDINARY_UPLOAD_PRESET || "").trim();
+        if (!cloudName || !uploadPreset) {
+          result = {
+            ok: false,
+            message: "Enter both your Cloudinary Cloud Name and Unsigned Upload Preset."
+          };
+        } else if (!/^[a-zA-Z0-9_-]{1,80}$/.test(cloudName)) {
+          result = {
+            ok: false,
+            message: "Cloudinary Cloud Name contains invalid characters."
+          };
+        } else {
+          try {
+            const body = new URLSearchParams({
+              file: TINY_PNG_DATA_URI,
+              upload_preset: uploadPreset,
+              folder: "silvwears/conn-test"
+            });
+            const cldRes = await fetch(
+              `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/image/upload`,
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/x-www-form-urlencoded" },
+                body: body.toString(),
+                signal: AbortSignal.timeout(1e4)
+              }
+            );
+            const cldJson = await cldRes.json().catch(() => null);
+            if (cldRes.ok && cldJson?.secure_url) {
+              result = {
+                ok: true,
+                message: `Cloudinary connected (${cloudName} / ${uploadPreset}).`,
+                details: "Unsigned browser uploads verified and ready."
+              };
+            } else {
+              const errMsg = cldJson?.error?.message || `HTTP ${cldRes.status}`;
+              result = {
+                ok: false,
+                message: `Cloudinary error: ${errMsg}`,
+                details: errMsg.toLowerCase().includes("whitelisted") || errMsg.toLowerCase().includes("signed") ? 'In Cloudinary \u2192 Settings \u2192 Upload \u2192 Upload presets, set Signing Mode to "Unsigned".' : void 0
+              };
+            }
+          } catch {
+            result = {
+              ok: false,
+              message: "Could not reach Cloudinary API. Check network connectivity."
+            };
+          }
+        }
+      } else if (provider === "vapid") {
+        result = await testVapidConnection({
+          publicKey: input.publicKey,
+          privateKey: input.privateKey,
+          subject: input.subject
+        });
+      } else {
+        const [pubSnap, userList] = await Promise.all([
+          adminDb.collection("settings").doc("public").get(),
+          adminAuth.listUsers(1)
+        ]);
+        const project = firebaseProjectId || "connected";
+        result = {
+          ok: true,
+          message: `Firebase Firestore & Auth Admin SDK connected (${project}).`,
+          details: `Settings doc ${pubSnap.exists ? "present" : "ready"}; Auth directory accessible (${userList.users.length >= 0 ? "verified" : "ok"}).`
+        };
+      }
+      await recordActivity(
+        req.adminEmail,
+        "settings.integration_test",
+        `Tested ${provider} connection: ${result.ok ? "Passed" : "Failed"}`
+      );
+      res.json({
+        provider,
+        ...result
+      });
+    } catch (err) {
+      res.status(200).json({
+        ok: false,
+        provider,
+        message: err instanceof Error ? err.message : `Connection test failed for ${provider}.`
+      });
+    }
+  }
+);
 var synthesizeRateLimit = createRateLimiter({
   windowMs: 10 * 60 * 1e3,
   max: 240,
@@ -5882,7 +6673,7 @@ function sendGeminiError(res, err, fallback) {
   }
   if (msg.includes("GEMINI_API_KEY")) {
     res.status(500).json({
-      error: "GEMINI_API_KEY is not configured on the server."
+      error: "Gemini API key is not configured yet. Add it in Admin \u2192 API Keys."
     });
     return;
   }
@@ -5900,7 +6691,7 @@ function sendGeminiError(res, err, fallback) {
   }
   if (msg.includes("API_KEY_INVALID") || msg.includes("PERMISSION_DENIED")) {
     res.status(502).json({
-      error: "Gemini API key was rejected. Check GEMINI_API_KEY in your server environment."
+      error: "Gemini API key was rejected. Check your Gemini key in Admin \u2192 API Keys."
     });
     return;
   }
@@ -6693,7 +7484,7 @@ adminRouter.delete("/item-requests/:id", async (req, res) => {
 });
 
 // server/routes/mailAdminRoutes.ts
-var import_crypto7 = __toESM(require("crypto"), 1);
+var import_crypto8 = __toESM(require("crypto"), 1);
 var import_express2 = require("express");
 var import_zod2 = require("zod");
 
@@ -6896,7 +7687,7 @@ function parseOutboundAttachments(rawList) {
       content_type: detected.mimeType
     });
     metaList.push({
-      id: `att-${import_crypto7.default.randomBytes(4).toString("hex")}`,
+      id: `att-${import_crypto8.default.randomBytes(4).toString("hex")}`,
       filename: safeFilename,
       contentType: detected.mimeType,
       sizeBytes: buf.length,
@@ -6913,9 +7704,10 @@ function sleep2(ms) {
 }
 mailAdminRouter.get("/me", async (req, res) => {
   try {
-    const [teamSnap, settings] = await Promise.all([
+    const [teamSnap, settings, vapidPublicKey] = await Promise.all([
       adminDb.collection("mail_team_members").get(),
-      getPublicSettings().catch(() => null)
+      getPublicSettings().catch(() => null),
+      getPublicVapidKeyAsync()
     ]);
     const teamMembers = teamSnap.docs.map((d) => ({ ...d.data(), id: d.id })).sort((a, b) => a.email.localeCompare(b.email));
     res.json({
@@ -6929,7 +7721,7 @@ mailAdminRouter.get("/me", async (req, res) => {
       mailDomain: MAIL_DOMAIN,
       supportEmail: SUPPORT_EMAIL,
       fromPrefixes: [...ALLOWED_FROM_PREFIXES],
-      vapidPublicKey: getPublicVapidKey(),
+      vapidPublicKey,
       teamMembers
     });
   } catch (err) {
@@ -7173,7 +7965,7 @@ mailAdminRouter.post("/threads/:id/reply", async (req, res) => {
       ]
     });
     const now = Date.now();
-    const msgId = `msg-${import_crypto7.default.randomBytes(6).toString("hex")}`;
+    const msgId = `msg-${import_crypto8.default.randomBytes(6).toString("hex")}`;
     const snippet = makeEmailSnippet(cleanBody);
     const outRfcId = `${sent.id}@${MAIL_DOMAIN}`;
     const newMsg = {
@@ -7275,8 +8067,8 @@ mailAdminRouter.post("/compose", async (req, res) => {
       tags: [{ name: "kind", value: "compose" }]
     });
     const now = Date.now();
-    const threadId = `thr-${import_crypto7.default.randomBytes(6).toString("hex")}`;
-    const msgId = `msg-${import_crypto7.default.randomBytes(6).toString("hex")}`;
+    const threadId = `thr-${import_crypto8.default.randomBytes(6).toString("hex")}`;
+    const msgId = `msg-${import_crypto8.default.randomBytes(6).toString("hex")}`;
     const outRfcId = `${sent.id}@${MAIL_DOMAIN}`;
     const snippet = makeEmailSnippet(cleanBody);
     const newThread = {
@@ -7482,7 +8274,7 @@ mailAdminRouter.post("/canned", async (req, res) => {
   }
   try {
     const now = Date.now();
-    const id = `can-${import_crypto7.default.randomBytes(4).toString("hex")}`;
+    const id = `can-${import_crypto8.default.randomBytes(4).toString("hex")}`;
     const item = {
       id,
       title: parsed.data.title,
@@ -7646,7 +8438,7 @@ mailAdminRouter.post("/team/invite", requireAdmin, async (req, res) => {
       res.json({ member: updated });
       return;
     }
-    const id = `tm-${import_crypto7.default.randomBytes(4).toString("hex")}`;
+    const id = `tm-${import_crypto8.default.randomBytes(4).toString("hex")}`;
     const member = {
       id,
       email,
@@ -7774,7 +8566,7 @@ mailAdminRouter.post(
       const { resendAttachments } = parseOutboundAttachments(parsed.data.attachments);
       const firstName = req.adminName?.split(/\s+/)[0] || "there";
       const personalized = personalizeBody(parsed.data.bodyText, firstName);
-      const unsubUrl = buildUnsubscribeUrl(targetEmail);
+      const unsubUrl = await buildUnsubscribeUrlAsync(targetEmail);
       const textWithFooter = `${personalized}
 
 ---
@@ -7826,7 +8618,7 @@ mailAdminRouter.post(
         res.status(400).json({ error: "No eligible subscribed recipients in this audience." });
         return;
       }
-      const broadcastId = `bc-${import_crypto7.default.randomBytes(5).toString("hex")}`;
+      const broadcastId = `bc-${import_crypto8.default.randomBytes(5).toString("hex")}`;
       const from = buildFromHeader(settings.storeName, parsed.data.fromPrefix);
       const { resendAttachments, metaList } = parseOutboundAttachments(
         parsed.data.attachments
@@ -7843,7 +8635,7 @@ mailAdminRouter.post(
                 parsed.data.bodyText,
                 recipient.firstName
               );
-              const unsubUrl = buildUnsubscribeUrl(recipient.email);
+              const unsubUrl = await buildUnsubscribeUrlAsync(recipient.email);
               const html = buildBrandedEmailHtml({
                 storeName: settings.storeName,
                 heading: parsed.data.subject,
@@ -7942,7 +8734,7 @@ mailAdminRouter.get(
 );
 
 // server/routes/mailWebhookRoutes.ts
-var import_crypto8 = __toESM(require("crypto"), 1);
+var import_crypto9 = __toESM(require("crypto"), 1);
 var import_firestore3 = require("firebase-admin/firestore");
 var import_express3 = require("express");
 var mailWebhookRouter = (0, import_express3.Router)();
@@ -7989,7 +8781,7 @@ async function resolveInboundAttachments(emailId, metaList) {
     const detected = bufferForMagic ? detectMagicFileType(bufferForMagic, declaredMime, rawFilename) : detectMagicFileType(Buffer.alloc(0), declaredMime, rawFilename);
     const filename = resolveSafeAttachmentFilename(rawFilename, detected, i + 1);
     out.push({
-      id: item.id || `att-${import_crypto8.default.randomBytes(4).toString("hex")}`,
+      id: item.id || `att-${import_crypto9.default.randomBytes(4).toString("hex")}`,
       filename,
       contentType: detected.mimeType,
       sizeBytes: Math.max(0, sizeBytes),
@@ -8058,7 +8850,7 @@ async function processInboundReceivedEvent(payload, svixId) {
     rfcMessageId,
     createdAt
   });
-  const msgId = `msg-${import_crypto8.default.randomBytes(6).toString("hex")}`;
+  const msgId = `msg-${import_crypto9.default.randomBytes(6).toString("hex")}`;
   const toList = Array.isArray(fullEmail?.to) ? fullEmail.to : Array.isArray(payload.data?.to) ? payload.data.to : [SUPPORT_EMAIL];
   const messageDoc = {
     id: msgId,
@@ -8212,7 +9004,7 @@ async function handleUnifiedResendWebhook(req, res) {
     const svixId = req.headers["svix-id"];
     const svixTimestamp = req.headers["svix-timestamp"];
     const svixSignature = req.headers["svix-signature"];
-    if (!verifySvixWebhookSignature({
+    if (!await verifySvixWebhookSignatureAsync({
       rawBody,
       svixId,
       svixTimestamp,
@@ -8263,7 +9055,7 @@ function renderUnsubscribeHtml(title, message, ok) {
 }
 mailWebhookRouter.get("/unsubscribe", unsubscribeLimiter, async (req, res) => {
   const token = String(req.query.token || "").trim();
-  const email = verifyUnsubscribeToken(token);
+  const email = await verifyUnsubscribeTokenAsync(token);
   if (!email) {
     res.status(400).setHeader("Content-Type", "text/html; charset=utf-8").send(
       renderUnsubscribeHtml(
@@ -8303,7 +9095,7 @@ mailWebhookRouter.get("/unsubscribe", unsubscribeLimiter, async (req, res) => {
 });
 mailWebhookRouter.post("/unsubscribe", unsubscribeLimiter, async (req, res) => {
   const token = String(req.query.token || req.body?.token || "").trim();
-  const email = verifyUnsubscribeToken(token);
+  const email = await verifyUnsubscribeTokenAsync(token);
   if (!email) {
     res.status(400).json({ error: "Invalid unsubscribe token." });
     return;
@@ -8321,7 +9113,7 @@ mailWebhookRouter.post("/unsubscribe", unsubscribeLimiter, async (req, res) => {
 });
 
 // server/routes/publicRoutes.ts
-var import_crypto9 = __toESM(require("crypto"), 1);
+var import_crypto10 = __toESM(require("crypto"), 1);
 var import_fs4 = __toESM(require("fs"), 1);
 var import_path4 = __toESM(require("path"), 1);
 var import_express4 = require("express");
@@ -8572,7 +9364,7 @@ publicRouter.post("/orders", orderRateLimit, async (req, res) => {
       const counterSnap = await tx.get(counterRef);
       const nextNum = (counterSnap.data()?.value || 0) + 1;
       const orderNo = `SW-${String(nextNum).padStart(4, "0")}`;
-      const reference = `${orderNo}-${import_crypto9.default.randomBytes(4).toString("hex").toUpperCase()}`;
+      const reference = `${orderNo}-${import_crypto10.default.randomBytes(4).toString("hex").toUpperCase()}`;
       const productRefs = uniqueProductIds.map(
         (pid) => adminDb.collection("products").doc(pid)
       );
@@ -9022,7 +9814,7 @@ publicRouter.get("/checkout/verify", verifyRateLimit, async (req, res) => {
   }
 });
 publicRouter.post("/cron/cleanup", async (req, res) => {
-  const cronSecret = process.env.CRON_SECRET?.trim();
+  const cronSecret = await getResolvedSecret("cronSecret", ["CRON_SECRET"]);
   if (cronSecret) {
     const auth = req.headers.authorization;
     if (auth !== `Bearer ${cronSecret}`) {
@@ -9174,10 +9966,10 @@ publicRouter.post(
     }
     try {
       const now = Date.now();
-      let id = parsed.data.id || `req-${import_crypto9.default.randomBytes(4).toString("hex")}`;
+      let id = parsed.data.id || `req-${import_crypto10.default.randomBytes(4).toString("hex")}`;
       const existingSnap = await adminDb.collection("item_requests").doc(id).get();
       if (existingSnap.exists) {
-        id = `req-${import_crypto9.default.randomBytes(4).toString("hex")}`;
+        id = `req-${import_crypto10.default.randomBytes(4).toString("hex")}`;
       }
       const docData = {
         message: message || (searchQuery ? `Looking for "${searchQuery}"` : "Looking for this item"),
@@ -9324,7 +10116,7 @@ publicRouter.get(
   reviewRateLimit,
   async (req, res) => {
     const token = String(req.query.token || "").trim();
-    const verified = verifyOrderReviewToken(token);
+    const verified = await verifyOrderReviewTokenAsync(token);
     if (!verified) {
       res.status(400).json({ error: "This review link is invalid or expired." });
       return;
@@ -9373,7 +10165,7 @@ publicRouter.post(
       });
       return;
     }
-    const verified = verifyOrderReviewToken(parsed.data.token);
+    const verified = await verifyOrderReviewTokenAsync(parsed.data.token);
     if (!verified) {
       res.status(400).json({ error: "This review link is invalid or expired." });
       return;

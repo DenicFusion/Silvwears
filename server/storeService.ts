@@ -26,10 +26,11 @@ import {
   type StorePublicSettings,
 } from '../src/shared/types.js';
 import {
-  decryptSecret,
-  encryptSecret,
+  getResolvedSecret,
+  saveIntegrationsVault,
+} from './secretsVault.js';
+import {
   isUsingEphemeralEncryptionKey,
-  maskSecretKey,
 } from './crypto.js';
 import { adminDb } from './firebaseAdmin.js';
 import {
@@ -261,6 +262,12 @@ export async function getPublicSettings(): Promise<StorePublicSettings> {
         : DEFAULT_SETTINGS.showMapLink,
     categories: normalizeCategoryList(data.categories),
     aboutBgImage: typeof data.aboutBgImage === 'string' ? data.aboutBgImage : '',
+    cloudinaryCloudName:
+      typeof data.cloudinaryCloudName === 'string' ? data.cloudinaryCloudName : '',
+    cloudinaryUploadPreset:
+      typeof data.cloudinaryUploadPreset === 'string'
+        ? data.cloudinaryUploadPreset
+        : '',
     welcomeModal: {
       ...DEFAULT_WELCOME_MODAL,
       ...(data.welcomeModal && typeof data.welcomeModal === 'object'
@@ -288,12 +295,19 @@ export async function getSecretSummary(
 ): Promise<AdminPaymentSecretSummary> {
   const snap = await adminDb.collection('settings').doc('secrets').get();
   const data = snap.exists ? (snap.data() as Record<string, unknown>) : null;
-  return {
-    hasSecretKey: Boolean(data?.korapaySecretCiphertext),
-    secretKeyMasked:
-      typeof data?.korapaySecretMasked === 'string'
+  const vault = (data?.vault as Record<string, { masked?: string } | undefined> | undefined) || undefined;
+  const hasVaultKey = Boolean(
+    data?.korapaySecretCiphertext || vault?.korapaySecret?.masked
+  );
+  const masked =
+    typeof vault?.korapaySecret?.masked === 'string' && vault.korapaySecret.masked
+      ? vault.korapaySecret.masked
+      : typeof data?.korapaySecretMasked === 'string' && data.korapaySecretMasked
         ? data.korapaySecretMasked
-        : null,
+        : null;
+  return {
+    hasSecretKey: hasVaultKey,
+    secretKeyMasked: masked,
     updatedAt: typeof data?.updatedAt === 'number' ? data.updatedAt : null,
     usingEphemeralEncryptionKey: isUsingEphemeralEncryptionKey(),
     webhookUrl,
@@ -304,22 +318,11 @@ export async function saveKorapaySecretKey(
   rawSecretKey: string,
   adminEmail: string
 ): Promise<string> {
-  const encrypted = encryptSecret(rawSecretKey.trim());
-  const masked = maskSecretKey(rawSecretKey.trim());
-  await adminDb
-    .collection('settings')
-    .doc('secrets')
-    .set(
-      {
-        korapaySecretCiphertext: encrypted.ciphertext,
-        korapaySecretIv: encrypted.iv,
-        korapaySecretAuthTag: encrypted.authTag,
-        korapaySecretMasked: masked,
-        updatedAt: Date.now(),
-        updatedBy: adminEmail,
-      },
-      { merge: true }
-    );
+  const { maskedUpdated } = await saveIntegrationsVault({
+    adminEmail,
+    secrets: { korapaySecret: rawSecretKey.trim() },
+  });
+  const masked = maskedUpdated.korapaySecret || 'sk_••••';
   await recordActivity(
     adminEmail,
     'settings.korapay_key',
@@ -329,29 +332,7 @@ export async function saveKorapaySecretKey(
 }
 
 export async function getDecryptedKorapaySecret(): Promise<string | null> {
-  const snap = await adminDb.collection('settings').doc('secrets').get();
-  if (!snap.exists) return null;
-  const data = snap.data() as {
-    korapaySecretCiphertext?: string;
-    korapaySecretIv?: string;
-    korapaySecretAuthTag?: string;
-  };
-  if (
-    !data.korapaySecretCiphertext ||
-    !data.korapaySecretIv ||
-    !data.korapaySecretAuthTag
-  ) {
-    return null;
-  }
-  try {
-    return decryptSecret({
-      ciphertext: data.korapaySecretCiphertext,
-      iv: data.korapaySecretIv,
-      authTag: data.korapaySecretAuthTag,
-    });
-  } catch {
-    return null;
-  }
+  return getResolvedSecret('korapaySecret', ['KORAPAY_SECRET_KEY']);
 }
 
 export async function recordActivity(

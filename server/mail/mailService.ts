@@ -22,9 +22,9 @@ import { getAdminAllowlist } from '../middleware.js';
 import { getPublicSettings } from '../storeService.js';
 import { sendPushNotificationToEmails } from './pushService.js';
 import {
-  buildOrderReviewUrl,
-  buildUnsubscribeUrl,
-  isResendConfigured,
+  buildOrderReviewUrlAsync,
+  buildUnsubscribeUrlAsync,
+  isResendConfiguredAsync,
   sendResendEmail,
 } from './resendClient.js';
 
@@ -203,15 +203,15 @@ export function buildBrandEmailLogoLockup(storeName: string): string {
   const escapedBrand = escapeHtmlForEmail(storeName || 'Silv Wears');
   const logoSrc = escapeHtmlForEmail(`${PUBLIC_ORIGIN}/favicon-192x192.png`);
   const storeHref = escapeHtmlForEmail(PUBLIC_ORIGIN);
-  return `<table role="presentation" style="border-collapse:collapse;">
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;">
     <tr>
-      <td style="padding-right:10px;vertical-align:middle;">
-        <a href="${storeHref}" style="text-decoration:none;">
-          <img src="${logoSrc}" alt="${escapedBrand}" width="28" height="28" style="display:block;width:28px;height:28px;border-radius:7px;border:0;" />
+      <td width="42" style="width:42px;padding-right:10px;vertical-align:middle;">
+        <a href="${storeHref}" style="display:block;text-decoration:none;">
+          <img src="${logoSrc}" alt="${escapedBrand}" width="32" height="32" style="display:block;width:32px;height:32px;max-width:32px;border-radius:8px;border:0;outline:none;text-decoration:none;" />
         </a>
       </td>
       <td style="vertical-align:middle;">
-        <a href="${storeHref}" style="color:#FFFFFF;text-decoration:none;font-size:18px;font-weight:800;letter-spacing:-0.02em;">
+        <a href="${storeHref}" style="color:#FFFFFF;text-decoration:none;font-size:18px;font-weight:800;letter-spacing:-0.02em;white-space:nowrap;">
           ${escapedBrand}
         </a>
       </td>
@@ -441,10 +441,10 @@ export function buildOrderConfirmationEmailHtml(
 </html>`;
 }
 
-export function buildOrderReviewFollowUpHtml(
+export async function buildOrderReviewFollowUpHtmlAsync(
   order: Order,
   storeName: string
-): string {
+): Promise<string> {
   const brand = escapeHtmlForEmail(storeName || 'Silv Wears');
   const firstName = escapeHtmlForEmail(
     order.customerName?.trim().split(/\s+/)[0] || 'there'
@@ -452,14 +452,20 @@ export function buildOrderReviewFollowUpHtml(
   const orderNo = escapeHtmlForEmail(order.orderNo);
   const email = (order.customerEmail || '').trim().toLowerCase();
 
-  const starButtons = [1, 2, 3, 4, 5]
-    .map((stars) => {
-      const url = buildOrderReviewUrl({
+  const starUrls = await Promise.all(
+    [1, 2, 3, 4, 5].map(async (stars) => ({
+      stars,
+      url: await buildOrderReviewUrlAsync({
         orderId: order.id,
         orderNo: order.orderNo,
         email,
         stars,
-      });
+      }),
+    }))
+  );
+
+  const starButtons = starUrls
+    .map(({ stars, url }) => {
       return `<td style="padding:0 4px;">
         <a href="${escapeHtmlForEmail(url)}" style="display:inline-block;min-width:44px;padding:10px 8px;border-radius:10px;background:#111522;border:1px solid #353E5C;color:#FBBF24;text-decoration:none;font-size:14px;font-weight:700;text-align:center;">
           ${stars} &#9733;
@@ -468,7 +474,7 @@ export function buildOrderReviewFollowUpHtml(
     })
     .join('');
 
-  const mainReviewUrl = buildOrderReviewUrl({
+  const mainReviewUrl = await buildOrderReviewUrlAsync({
     orderId: order.id,
     orderNo: order.orderNo,
     email,
@@ -639,7 +645,7 @@ export async function resolveBroadcastRecipients(params: {
  * (never blocks checkout if Resend is not yet configured; logs to mail_sent when sent).
  */
 export async function sendOrderConfirmationEmail(order: Order): Promise<void> {
-  if (!isResendConfigured()) return;
+  if (!(await isResendConfiguredAsync())) return;
   const email = (order.customerEmail || '').trim().toLowerCase();
   if (!email || !email.includes('@')) return;
 
@@ -728,16 +734,16 @@ export async function sendOrderReviewFollowUpEmail(
   if (!email || !email.includes('@')) {
     throw new Error('This order does not have a customer email address.');
   }
-  if (!isResendConfigured()) {
+  if (!(await isResendConfiguredAsync())) {
     throw new Error(
-      'RESEND_API_KEY is not configured in environment variables.'
+      'Resend API key is not configured yet. Add it in Admin → API Keys.'
     );
   }
 
   const settings = await getPublicSettings();
   const storeName = settings.storeName || 'Silv Wears';
   const firstName = order.customerName.trim().split(/\s+/)[0] || 'there';
-  const reviewUrl = buildOrderReviewUrl({
+  const reviewUrl = await buildOrderReviewUrlAsync({
     orderId: order.id,
     orderNo: order.orderNo,
     email,
@@ -756,7 +762,7 @@ export async function sendOrderReviewFollowUpEmail(
 
   const subject = `How was your ${storeName} order ${order.orderNo}? ★`;
   const fromHeader = `${storeName} <${SUPPORT_EMAIL}>`;
-  const html = buildOrderReviewFollowUpHtml(order, storeName);
+  const html = await buildOrderReviewFollowUpHtmlAsync(order, storeName);
 
   const sent = await sendResendEmail({
     from: fromHeader,
@@ -794,7 +800,7 @@ export async function sendSubscriberWelcomeEmail(
   email: string,
   name?: string
 ): Promise<void> {
-  if (!isResendConfigured()) return;
+  if (!(await isResendConfiguredAsync())) return;
   const cleanEmail = email.trim().toLowerCase();
   if (!cleanEmail || !cleanEmail.includes('@')) return;
 
@@ -803,7 +809,7 @@ export async function sendSubscriberWelcomeEmail(
     const storeName = settings.storeName || 'Silv Wears';
     const firstName = name?.trim().split(/\s+/)[0] || 'there';
     const helloSender = buildMailAddress('hello');
-    const unsubUrl = buildUnsubscribeUrl(cleanEmail);
+    const unsubUrl = await buildUnsubscribeUrlAsync(cleanEmail);
 
     const bodyText = [
       `Hi ${firstName},`,

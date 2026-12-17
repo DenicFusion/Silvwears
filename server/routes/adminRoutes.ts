@@ -29,6 +29,8 @@ import {
   normalizeHexColor,
   sanitizeCategoryName,
   sanitizeDigits,
+  type IntegrationProviderId,
+  type IntegrationTestResult,
   type Order,
   type OrderItem,
   type Product,
@@ -36,13 +38,14 @@ import {
   type Promotion,
   type RefundRecord,
 } from '../../src/shared/types.js';
-import { adminDb } from '../firebaseAdmin.js';
+import { adminAuth, adminDb, firebaseProjectId } from '../firebaseAdmin.js';
 import {
   analyzeProductColorsFromImages,
   findWebColorImagesForProduct,
   groupBulkProductImages,
   removeWatermarkWithAi,
   synthesizeProductFromImage,
+  testGeminiConnection,
   type GeminiImagePart,
 } from '../gemini.js';
 import { testKorapayConnection, verifyKorapayCharge } from '../korapay.js';
@@ -51,11 +54,25 @@ import {
   sendOrderReviewFollowUpEmail,
 } from '../mail/mailService.js';
 import {
+  generateVapidKeyPair,
+  resetVapidConfigured,
+  testVapidConnection,
+} from '../mail/pushService.js';
+import {
+  testResendConnection,
+  testResendWebhookConfig,
+} from '../mail/resendClient.js';
+import {
   createRateLimiter,
   handleServerError,
   requireAdmin,
   type AdminRequest,
 } from '../middleware.js';
+import {
+  getFullIntegrationsSummary,
+  saveIntegrationsVault,
+  type SecretFieldKey,
+} from '../secretsVault.js';
 import {
   autoAssignCategoryImage,
   getDecryptedKorapaySecret,
@@ -1653,6 +1670,16 @@ const publicSettingsSchema = z.object({
   korapayEnabled: z.boolean().optional(),
   korapayMode: z.enum(['test', 'live']).optional(),
   korapayPublicKey: z.string().trim().max(200).optional(),
+  cloudinaryCloudName: z
+    .string()
+    .trim()
+    .max(80)
+    .refine(
+      (v) => !v || /^[a-zA-Z0-9_-]{1,80}$/.test(v),
+      'Cloudinary cloud name can only contain letters, numbers, hyphens, and underscores'
+    )
+    .optional(),
+  cloudinaryUploadPreset: z.string().trim().max(120).optional(),
   lowStockThreshold: z.number().int().min(0).max(500).optional(),
   defaultMarkupPercent: z.number().min(0).max(10000).optional(),
   aiTone: z.string().trim().max(400).optional(),
@@ -1831,6 +1858,467 @@ adminRouter.post('/settings/test-korapay', async (req: AdminRequest, res: Respon
     handleServerError(res, err, 'Connection test failed.');
   }
 });
+
+// ---------------- UNIFIED API KEYS & INTEGRATIONS VAULT ----------------
+
+const SECRET_FIELD_KEYS = [
+  'korapaySecret',
+  'resendApiKey',
+  'resendWebhookSecret',
+  'geminiApiKey',
+  'vapidPrivateKey',
+  'unsubscribeSecret',
+  'cronSecret',
+] as const;
+
+const saveIntegrationsSchema = z.object({
+  secrets: z
+    .object({
+      korapaySecret: z
+        .string()
+        .trim()
+        .max(300)
+        .refine(
+          (k) => !k || ((k.startsWith('sk_test_') || k.startsWith('sk_live_')) && k.length >= 12),
+          'Korapay secret key must start with sk_test_ or sk_live_'
+        )
+        .optional(),
+      resendApiKey: z
+        .string()
+        .trim()
+        .max(300)
+        .refine(
+          (k) => !k || (k.startsWith('re_') && k.length >= 10),
+          'Resend API key must start with re_'
+        )
+        .optional(),
+      resendWebhookSecret: z
+        .string()
+        .trim()
+        .max(300)
+        .refine(
+          (k) => !k || (k.startsWith('whsec_') && k.length >= 16),
+          'Resend webhook signing secret must start with whsec_'
+        )
+        .optional(),
+      geminiApiKey: z
+        .string()
+        .trim()
+        .max(300)
+        .refine(
+          (k) => !k || k.length >= 20,
+          'Gemini API key looks too short'
+        )
+        .optional(),
+      vapidPrivateKey: z
+        .string()
+        .trim()
+        .max(300)
+        .refine(
+          (k) => !k || k.length >= 20,
+          'VAPID private key looks too short'
+        )
+        .optional(),
+      unsubscribeSecret: z
+        .string()
+        .trim()
+        .max(300)
+        .refine(
+          (k) => !k || k.length >= 16,
+          'Unsubscribe HMAC secret must be at least 16 characters'
+        )
+        .optional(),
+      cronSecret: z
+        .string()
+        .trim()
+        .max(300)
+        .refine(
+          (k) => !k || k.length >= 12,
+          'Cron secret must be at least 12 characters'
+        )
+        .optional(),
+    })
+    .optional(),
+  clearSecrets: z.array(z.enum(SECRET_FIELD_KEYS)).max(10).optional(),
+  config: z
+    .object({
+      korapayEnabled: z.boolean().optional(),
+      korapayMode: z.enum(['test', 'live']).optional(),
+      korapayPublicKey: z.string().trim().max(200).optional(),
+      cloudinaryCloudName: z
+        .string()
+        .trim()
+        .max(80)
+        .refine(
+          (v) => !v || /^[a-zA-Z0-9_-]{1,80}$/.test(v),
+          'Cloudinary cloud name can only contain letters, numbers, hyphens, and underscores'
+        )
+        .optional(),
+      cloudinaryUploadPreset: z.string().trim().max(120).optional(),
+      geminiModel: z.string().trim().max(80).optional(),
+      vapidPublicKey: z.string().trim().max(300).optional(),
+      vapidSubject: z
+        .string()
+        .trim()
+        .max(200)
+        .refine(
+          (v) => !v || v.startsWith('mailto:') || v.startsWith('https://'),
+          'VAPID subject must start with mailto: or https://'
+        )
+        .optional(),
+    })
+    .optional(),
+});
+
+async function buildIntegrationsResponse(req: Request) {
+  const baseUrl = getSiteUrl(getRequestOrigin(req));
+  const publicSettings = await getPublicSettings();
+  const integrations = await getFullIntegrationsSummary({
+    publicSettings,
+    korapayWebhookUrl: `${baseUrl}/api/webhooks/korapay`,
+    resendWebhookUrl: `${baseUrl}/api/inbound-email`,
+    cronCleanupUrl: `${baseUrl}/api/cron/cleanup`,
+  });
+  return { integrations, publicSettings };
+}
+
+adminRouter.get('/integrations', async (req: AdminRequest, res: Response) => {
+  try {
+    const { integrations } = await buildIntegrationsResponse(req);
+    res.json({ integrations });
+  } catch (err) {
+    handleServerError(res, err, 'Could not load API integrations.');
+  }
+});
+
+adminRouter.put('/integrations', async (req: AdminRequest, res: Response) => {
+  const parsed = saveIntegrationsSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message || 'Invalid integration configuration.',
+    });
+    return;
+  }
+
+  try {
+    const d = parsed.data;
+    const cfg = d.config || {};
+
+    const hasPublicChanges =
+      cfg.korapayEnabled !== undefined ||
+      cfg.korapayMode !== undefined ||
+      cfg.korapayPublicKey !== undefined ||
+      cfg.cloudinaryCloudName !== undefined ||
+      cfg.cloudinaryUploadPreset !== undefined;
+
+    if (hasPublicChanges) {
+      const current = await getPublicSettings();
+      const nextPublic = {
+        ...current,
+        ...(cfg.korapayEnabled !== undefined ? { korapayEnabled: cfg.korapayEnabled } : {}),
+        ...(cfg.korapayMode !== undefined ? { korapayMode: cfg.korapayMode } : {}),
+        ...(cfg.korapayPublicKey !== undefined
+          ? { korapayPublicKey: cfg.korapayPublicKey }
+          : {}),
+        ...(cfg.cloudinaryCloudName !== undefined
+          ? { cloudinaryCloudName: cfg.cloudinaryCloudName }
+          : {}),
+        ...(cfg.cloudinaryUploadPreset !== undefined
+          ? { cloudinaryUploadPreset: cfg.cloudinaryUploadPreset }
+          : {}),
+        updatedAt: Date.now(),
+      };
+      await adminDb.collection('settings').doc('public').set(nextPublic);
+    }
+
+    const vaultSecrets: Partial<Record<SecretFieldKey, string>> = {};
+    for (const key of SECRET_FIELD_KEYS) {
+      const val = d.secrets?.[key];
+      if (typeof val === 'string' && val.trim()) {
+        vaultSecrets[key] = val.trim();
+      }
+    }
+
+    const { maskedUpdated } = await saveIntegrationsVault({
+      adminEmail: req.adminEmail!,
+      secrets: vaultSecrets,
+      clearSecrets: d.clearSecrets as SecretFieldKey[] | undefined,
+      config: {
+        ...(cfg.geminiModel !== undefined ? { geminiModel: cfg.geminiModel } : {}),
+        ...(cfg.vapidPublicKey !== undefined
+          ? { vapidPublicKey: cfg.vapidPublicKey }
+          : {}),
+        ...(cfg.vapidSubject !== undefined ? { vapidSubject: cfg.vapidSubject } : {}),
+      },
+    });
+
+    if (
+      vaultSecrets.vapidPrivateKey ||
+      d.clearSecrets?.includes('vapidPrivateKey') ||
+      cfg.vapidPublicKey !== undefined ||
+      cfg.vapidSubject !== undefined
+    ) {
+      resetVapidConfigured();
+    }
+
+    const changedLabels = [
+      ...Object.keys(maskedUpdated),
+      ...(d.clearSecrets || []).map((k) => `${k} (cleared)`),
+      ...(hasPublicChanges ? ['storefront_keys'] : []),
+      ...(cfg.geminiModel !== undefined ? ['geminiModel'] : []),
+      ...(cfg.vapidPublicKey !== undefined ? ['vapidPublicKey'] : []),
+    ];
+
+    if (changedLabels.length > 0) {
+      await recordActivity(
+        req.adminEmail!,
+        'settings.integrations',
+        `Updated API configuration: ${changedLabels.join(', ')}`
+      );
+    }
+
+    const { integrations, publicSettings } = await buildIntegrationsResponse(req);
+    res.json({ ok: true, integrations, settings: publicSettings });
+  } catch (err) {
+    handleServerError(res, err, 'Could not save API configuration.');
+  }
+});
+
+adminRouter.post(
+  '/integrations/generate-vapid',
+  async (req: AdminRequest, res: Response) => {
+    try {
+      const pair = await generateVapidKeyPair();
+      const { integrations: current } = await buildIntegrationsResponse(req);
+
+      await saveIntegrationsVault({
+        adminEmail: req.adminEmail!,
+        secrets: { vapidPrivateKey: pair.privateKey },
+        config: {
+          vapidPublicKey: pair.publicKey,
+          vapidSubject:
+            current.config.vapidSubject || `mailto:${current.config.supportEmail}`,
+        },
+      });
+
+      resetVapidConfigured();
+      await recordActivity(
+        req.adminEmail!,
+        'settings.vapid_generated',
+        'Generated new Web Push VAPID key pair'
+      );
+
+      const { integrations } = await buildIntegrationsResponse(req);
+      res.json({
+        ok: true,
+        vapidPublicKey: pair.publicKey,
+        integrations,
+      });
+    } catch (err) {
+      handleServerError(res, err, 'Could not generate VAPID keys.');
+    }
+  }
+);
+
+const generateSecretSchema = z.object({
+  target: z.enum(['unsubscribeSecret', 'cronSecret']),
+});
+
+adminRouter.post(
+  '/integrations/generate-secret',
+  async (req: AdminRequest, res: Response) => {
+    const parsed = generateSecretSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid secret target.' });
+      return;
+    }
+
+    try {
+      const generated = crypto.randomBytes(32).toString('hex');
+      const { maskedUpdated } = await saveIntegrationsVault({
+        adminEmail: req.adminEmail!,
+        secrets: { [parsed.data.target]: generated },
+      });
+
+      await recordActivity(
+        req.adminEmail!,
+        'settings.secret_generated',
+        `Generated ${parsed.data.target} (${maskedUpdated[parsed.data.target] || '••••'})`
+      );
+
+      const { integrations } = await buildIntegrationsResponse(req);
+      res.json({ ok: true, integrations });
+    } catch (err) {
+      handleServerError(res, err, 'Could not generate signing secret.');
+    }
+  }
+);
+
+const testProviderSchema = z.object({
+  secretKey: z.string().trim().max(300).optional(),
+  apiKey: z.string().trim().max(300).optional(),
+  webhookSecret: z.string().trim().max(300).optional(),
+  model: z.string().trim().max(80).optional(),
+  cloudName: z.string().trim().max(80).optional(),
+  uploadPreset: z.string().trim().max(120).optional(),
+  publicKey: z.string().trim().max(300).optional(),
+  privateKey: z.string().trim().max(300).optional(),
+  subject: z.string().trim().max(200).optional(),
+});
+
+const TINY_PNG_DATA_URI =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+
+adminRouter.post(
+  '/integrations/test/:provider',
+  async (req: AdminRequest, res: Response) => {
+    const provider = String(req.params.provider || '').trim() as IntegrationProviderId;
+    const allowedProviders: IntegrationProviderId[] = [
+      'korapay',
+      'resend',
+      'resend_webhook',
+      'gemini',
+      'cloudinary',
+      'vapid',
+      'firebase',
+    ];
+    if (!allowedProviders.includes(provider)) {
+      res.status(400).json({ error: 'Unknown integration provider.' });
+      return;
+    }
+
+    const parsed = testProviderSchema.safeParse(req.body || {});
+    const input = parsed.success ? parsed.data : {};
+
+    try {
+      let result: { ok: boolean; message: string; details?: string };
+
+      if (provider === 'korapay') {
+        const keyToTest = input.secretKey || (await getDecryptedKorapaySecret()) || '';
+        if (!keyToTest) {
+          result = {
+            ok: false,
+            message: 'No Korapay secret key saved yet. Enter sk_test_... or sk_live_... first.',
+          };
+        } else {
+          result = await testKorapayConnection(keyToTest);
+        }
+      } else if (provider === 'resend') {
+        result = await testResendConnection(input.apiKey);
+      } else if (provider === 'resend_webhook') {
+        result = await testResendWebhookConfig(input.webhookSecret);
+      } else if (provider === 'gemini') {
+        result = await testGeminiConnection({
+          apiKey: input.apiKey,
+          model: input.model,
+        });
+      } else if (provider === 'cloudinary') {
+        const settings = await getPublicSettings();
+        const cloudName =
+          (input.cloudName || '').trim() ||
+          (settings.cloudinaryCloudName || '').trim() ||
+          (process.env.VITE_CLOUDINARY_CLOUD_NAME || '').trim();
+        const uploadPreset =
+          (input.uploadPreset || '').trim() ||
+          (settings.cloudinaryUploadPreset || '').trim() ||
+          (process.env.VITE_CLOUDINARY_UPLOAD_PRESET || '').trim();
+
+        if (!cloudName || !uploadPreset) {
+          result = {
+            ok: false,
+            message: 'Enter both your Cloudinary Cloud Name and Unsigned Upload Preset.',
+          };
+        } else if (!/^[a-zA-Z0-9_-]{1,80}$/.test(cloudName)) {
+          result = {
+            ok: false,
+            message: 'Cloudinary Cloud Name contains invalid characters.',
+          };
+        } else {
+          try {
+            const body = new URLSearchParams({
+              file: TINY_PNG_DATA_URI,
+              upload_preset: uploadPreset,
+              folder: 'silvwears/conn-test',
+            });
+            const cldRes = await fetch(
+              `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/image/upload`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: body.toString(),
+                signal: AbortSignal.timeout(10000),
+              }
+            );
+            const cldJson = (await cldRes.json().catch(() => null)) as {
+              secure_url?: string;
+              error?: { message?: string };
+            } | null;
+
+            if (cldRes.ok && cldJson?.secure_url) {
+              result = {
+                ok: true,
+                message: `Cloudinary connected (${cloudName} / ${uploadPreset}).`,
+                details: 'Unsigned browser uploads verified and ready.',
+              };
+            } else {
+              const errMsg = cldJson?.error?.message || `HTTP ${cldRes.status}`;
+              result = {
+                ok: false,
+                message: `Cloudinary error: ${errMsg}`,
+                details:
+                  errMsg.toLowerCase().includes('whitelisted') ||
+                  errMsg.toLowerCase().includes('signed')
+                    ? 'In Cloudinary → Settings → Upload → Upload presets, set Signing Mode to "Unsigned".'
+                    : undefined,
+              };
+            }
+          } catch {
+            result = {
+              ok: false,
+              message: 'Could not reach Cloudinary API. Check network connectivity.',
+            };
+          }
+        }
+      } else if (provider === 'vapid') {
+        result = await testVapidConnection({
+          publicKey: input.publicKey,
+          privateKey: input.privateKey,
+          subject: input.subject,
+        });
+      } else {
+        // firebase health & auth verification
+        const [pubSnap, userList] = await Promise.all([
+          adminDb.collection('settings').doc('public').get(),
+          adminAuth.listUsers(1),
+        ]);
+        const project = firebaseProjectId || 'connected';
+        result = {
+          ok: true,
+          message: `Firebase Firestore & Auth Admin SDK connected (${project}).`,
+          details: `Settings doc ${pubSnap.exists ? 'present' : 'ready'}; Auth directory accessible (${userList.users.length >= 0 ? 'verified' : 'ok'}).`,
+        };
+      }
+
+      await recordActivity(
+        req.adminEmail!,
+        'settings.integration_test',
+        `Tested ${provider} connection: ${result.ok ? 'Passed' : 'Failed'}`
+      );
+
+      res.json({
+        provider,
+        ...result,
+      } satisfies IntegrationTestResult);
+    } catch (err) {
+      res.status(200).json({
+        ok: false,
+        provider,
+        message:
+          err instanceof Error ? err.message : `Connection test failed for ${provider}.`,
+      } satisfies IntegrationTestResult);
+    }
+  }
+);
 
 // ---------------- AI PRODUCT SYNTHESIS & COLOR SCAN (Gemini) ----------------
 
@@ -2056,7 +2544,7 @@ function sendGeminiError(res: Response, err: unknown, fallback: string): void {
   }
   if (msg.includes('GEMINI_API_KEY')) {
     res.status(500).json({
-      error: 'GEMINI_API_KEY is not configured on the server.',
+      error: 'Gemini API key is not configured yet. Add it in Admin → API Keys.',
     });
     return;
   }
@@ -2074,7 +2562,7 @@ function sendGeminiError(res: Response, err: unknown, fallback: string): void {
   }
   if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED')) {
     res.status(502).json({
-      error: 'Gemini API key was rejected. Check GEMINI_API_KEY in your server environment.',
+      error: 'Gemini API key was rejected. Check your Gemini key in Admin → API Keys.',
     });
     return;
   }

@@ -46,7 +46,8 @@ interface AdminSettingsTabProps {
   secretSummary: AdminPaymentSecretSummary;
   onRefresh: () => Promise<void>;
   onMessage: (msg: string) => void;
-  onToast?: (msg: string, tone?: AdminToastTone) => void;
+  onToast?: (text: string, tone?: AdminToastTone) => void;
+  onOpenApiKeys?: () => void;
 }
 
 export function AdminSettingsTab({
@@ -55,6 +56,7 @@ export function AdminSettingsTab({
   onRefresh,
   onMessage,
   onToast,
+  onOpenApiKeys,
 }: AdminSettingsTabProps) {
   const notify = (msg: string, tone: AdminToastTone = 'info') => {
     onMessage(msg);
@@ -727,7 +729,19 @@ export function AdminSettingsTab({
         </label>
       </div>
 
-      <h3>Payments</h3>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="m-0!">Payments &amp; API Integrations</h3>
+        {onOpenApiKeys && (
+          <button
+            type="button"
+            onClick={onOpenApiKeys}
+            className="sw-admx min-h-8! text-xs!"
+          >
+            <KeyRound size={12} />
+            <span>Open full API Keys &amp; Tests →</span>
+          </button>
+        )}
+      </div>
       {secretSummary.usingEphemeralEncryptionKey && (
         <div className="sw-arow border-[#E0B84A]/60! bg-[#E0B84A]/15! text-xs">
           <div className="flex items-start gap-2">

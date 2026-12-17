@@ -26,6 +26,7 @@ import {
   signOut,
   type User,
 } from '../../lib/firebaseClient';
+import { setRuntimeCloudinaryConfig } from '../../lib/cloudinary';
 import { useTheme } from '../../lib/useTheme';
 import { EXPENSE_CATEGORIES } from '../../shared/defaults';
 import { PUBLIC_ORIGIN } from '../../shared/domains';
@@ -35,6 +36,7 @@ import {
   sanitizeDigits,
   type ExpenseCategory,
 } from '../../shared/types';
+import { AdminApiConfigTab } from './AdminApiConfigTab';
 import { AdminAppearanceTab } from './AdminAppearanceTab';
 import { AdminDashboardTab } from './AdminDashboardTab';
 import { AdminLoginView } from './AdminLoginView';
@@ -63,16 +65,23 @@ const ADMIN_TABS = [
   'Expenses',
   'Appearance',
   'Activity',
+  'API Keys',
   'Settings',
 ] as const;
 
 type AdminTab = (typeof ADMIN_TABS)[number];
 
+function tabToSlug(tab: AdminTab): string {
+  return tab === 'API Keys' ? 'api-keys' : tab.toLowerCase();
+}
+
 function tabFromSlug(slug: string | undefined): AdminTab {
   if (!slug) return 'Dashboard';
-  const match = ADMIN_TABS.find(
-    (t) => t.toLowerCase() === slug.trim().toLowerCase()
-  );
+  const clean = slug.trim().toLowerCase();
+  if (clean === 'api-keys' || clean === 'apikeys' || clean === 'api') {
+    return 'API Keys';
+  }
+  const match = ADMIN_TABS.find((t) => tabToSlug(t) === clean);
   return match || 'Dashboard';
 }
 
@@ -166,6 +175,10 @@ export function AdminPanelPage({
     setLoadError(null);
     try {
       const payload = await fetchAdminBootstrap();
+      setRuntimeCloudinaryConfig(
+        payload.settings?.cloudinaryCloudName,
+        payload.settings?.cloudinaryUploadPreset
+      );
       setData({
         ...payload,
         products: Array.isArray(payload.products) ? payload.products : [],
@@ -425,9 +438,8 @@ export function AdminPanelPage({
               ? data.itemRequests.filter((r) => (r.status || 'new') === 'new')
                   .length
               : 0;
-          const targetPath = isDedicatedHost
-            ? `/${t.toLowerCase()}`
-            : `/admin/${t.toLowerCase()}`;
+          const slug = tabToSlug(t);
+          const targetPath = isDedicatedHost ? `/${slug}` : `/admin/${slug}`;
           return (
             <button
               key={t}
@@ -707,6 +719,13 @@ export function AdminPanelPage({
               </div>
             )}
 
+            {activeTab === 'API Keys' && (
+              <AdminApiConfigTab
+                onToast={showToast}
+                onRefreshBootstrap={loadBootstrap}
+              />
+            )}
+
             {activeTab === 'Settings' && (
               <AdminSettingsTab
                 key={data.settings.updatedAt + (data.secretSummary.updatedAt || 0)}
@@ -715,6 +734,9 @@ export function AdminPanelPage({
                 onRefresh={loadBootstrap}
                 onMessage={setStatusMessage}
                 onToast={showToast}
+                onOpenApiKeys={() =>
+                  navigate(isDedicatedHost ? '/api-keys' : '/admin/api-keys')
+                }
               />
             )}
           </>

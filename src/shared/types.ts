@@ -276,6 +276,8 @@ export interface StorePublicSettings {
   korapayEnabled: boolean;
   korapayMode: 'test' | 'live';
   korapayPublicKey: string;
+  cloudinaryCloudName?: string;
+  cloudinaryUploadPreset?: string;
   lowStockThreshold: number;
   defaultMarkupPercent?: number;
   aiTone?: string;
@@ -296,6 +298,69 @@ export interface AdminPaymentSecretSummary {
   updatedAt: number | null;
   usingEphemeralEncryptionKey: boolean;
   webhookUrl: string;
+}
+
+export type IntegrationSecretSource = 'vault' | 'env' | 'none';
+
+export interface IntegrationSecretFieldState {
+  configured: boolean;
+  source: IntegrationSecretSource;
+  masked: string | null;
+  updatedAt: number | null;
+}
+
+export type IntegrationProviderId =
+  | 'korapay'
+  | 'resend'
+  | 'resend_webhook'
+  | 'gemini'
+  | 'cloudinary'
+  | 'vapid'
+  | 'security'
+  | 'firebase';
+
+export interface AdminIntegrationsSummary {
+  usingEphemeralEncryptionKey: boolean;
+  updatedAt: number | null;
+  webhookUrls: {
+    korapay: string;
+    resendAllEvents: string;
+    cronCleanup: string;
+  };
+  secrets: {
+    korapaySecret: IntegrationSecretFieldState;
+    resendApiKey: IntegrationSecretFieldState;
+    resendWebhookSecret: IntegrationSecretFieldState;
+    geminiApiKey: IntegrationSecretFieldState;
+    vapidPrivateKey: IntegrationSecretFieldState;
+    unsubscribeSecret: IntegrationSecretFieldState;
+    cronSecret: IntegrationSecretFieldState;
+  };
+  config: {
+    korapayEnabled: boolean;
+    korapayMode: 'test' | 'live';
+    korapayPublicKey: string;
+    geminiModel: string;
+    cloudinaryCloudName: string;
+    cloudinaryUploadPreset: string;
+    vapidPublicKey: string;
+    vapidSubject: string;
+    mailDomain: string;
+    supportEmail: string;
+    siteOrigin: string;
+    adminOrigin: string;
+    webmailOrigin: string;
+    firebaseProjectId: string;
+    firebaseDatabaseId: string;
+    firebaseAuthMode: 'service_account' | 'adc' | 'unconfigured';
+  };
+}
+
+export interface IntegrationTestResult {
+  ok: boolean;
+  provider: IntegrationProviderId;
+  message: string;
+  details?: string;
 }
 
 export interface CartEntry {

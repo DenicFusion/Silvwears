@@ -147,6 +147,8 @@
         "korapayEnabled": { "type": "boolean" },
         "korapayMode": { "type": "string", "enum": ["test", "live"] },
         "korapayPublicKey": { "type": "string", "maxLength": 200 },
+        "cloudinaryCloudName": { "type": "string", "maxLength": 80 },
+        "cloudinaryUploadPreset": { "type": "string", "maxLength": 120 },
         "lowStockThreshold": { "type": "integer" },
         "defaultMarkupPercent": { "type": "number" },
         "aiTone": { "type": "string", "maxLength": 400 },
@@ -164,13 +166,17 @@
     },
     "StoreSecretSettings": {
       "title": "StoreSecretSettings",
-      "description": "AES-256-GCM encrypted payment gateway secrets. Server-only, never returned to clients.",
+      "description": "AES-256-GCM encrypted integration secrets and server configuration. Server-only, never returned to clients.",
       "type": "object",
       "properties": {
         "korapaySecretCiphertext": { "type": "string", "maxLength": 2000 },
         "korapaySecretIv": { "type": "string", "maxLength": 128 },
         "korapaySecretAuthTag": { "type": "string", "maxLength": 128 },
         "korapaySecretMasked": { "type": "string", "maxLength": 64 },
+        "vault": { "type": "object" },
+        "geminiModel": { "type": "string", "maxLength": 80 },
+        "vapidPublicKey": { "type": "string", "maxLength": 300 },
+        "vapidSubject": { "type": "string", "maxLength": 200 },
         "updatedAt": { "type": "integer" },
         "updatedBy": { "type": "string", "maxLength": 160 }
       },

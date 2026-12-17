@@ -118,244 +118,317 @@ async function resolveInboundAttachments(
   return out;
 }
 
-// POST /api/inbound-email — Resend inbound webhook (email.received)
-mailWebhookRouter.post('/inbound-email', async (req: Request, res: Response) => {
-  try {
-    const rawBody = getRawBodyText(req);
-    const svixId = req.headers['svix-id'] as string | undefined;
-    const svixTimestamp = req.headers['svix-timestamp'] as string | undefined;
-    const svixSignature = req.headers['svix-signature'] as string | undefined;
+interface ResendWebhookPayload {
+  type?: string;
+  created_at?: string;
+  data?: {
+    email_id?: string;
+    from?: string;
+    to?: string[];
+    cc?: string[];
+    subject?: string;
+    message_id?: string;
+    tags?: Record<string, string> | Array<{ name: string; value: string }>;
+    attachments?: Array<{
+      id: string;
+      filename?: string;
+      content_type?: string;
+      content_id?: string;
+      size?: number;
+    }>;
+  };
+}
+
+async function processInboundReceivedEvent(
+  payload: ResendWebhookPayload,
+  svixId?: string
+): Promise<{
+  status: number;
+  body: Record<string, unknown>;
+}> {
+  const emailId = String(payload.data?.email_id || '').trim();
+  if (!emailId) {
+    return { status: 200, body: { received: true, ignored: 'missing_email_id' } };
+  }
+
+  const dedupeKey = `inbound_${svixId || emailId}`
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 120);
+  const dedupeRef = adminDb.collection('mail_webhook_events').doc(dedupeKey);
+  const emailDedupeRef = adminDb
+    .collection('mail_webhook_events')
+    .doc(`email_${emailId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 100)}`);
+
+  const [svixDup, emailDup] = await Promise.all([
+    dedupeRef.get(),
+    emailDedupeRef.get(),
+  ]);
+  if (svixDup.exists || emailDup.exists) {
+    return { status: 200, body: { received: true, duplicate: true } };
+  }
+
+  // Fetch full inbound message content from Resend Receiving API
+  const fullEmail = await fetchResendReceivedEmail(emailId);
+  const rawFrom = fullEmail?.from || payload.data?.from || '';
+  const sender = parseEmailHeaderAddress(rawFrom);
+
+  // Ignore bounce loops from our own support sender if any
+  if (sender.email === SUPPORT_EMAIL.toLowerCase()) {
+    await emailDedupeRef.set({ emailId, processedAt: Date.now(), type: 'self_ignored' });
+    return { status: 200, body: { received: true, ignored: 'self_sender' } };
+  }
+
+  const headersLower: Record<string, string> = {};
+  for (const [k, v] of Object.entries(fullEmail?.headers || {})) {
+    headersLower[k.toLowerCase()] = String(v);
+  }
+
+  const rfcMessageId = normalizeMessageIdHeader(
+    fullEmail?.message_id ||
+      payload.data?.message_id ||
+      headersLower['message-id']
+  );
+
+  if (rfcMessageId) {
+    const existingRfc = await adminDb
+      .collection('mail_messages')
+      .where('rfcMessageId', '==', rfcMessageId)
+      .limit(1)
+      .get();
+    if (!existingRfc.empty) {
+      await emailDedupeRef.set({ emailId, processedAt: Date.now(), type: 'rfc_dup' });
+      return { status: 200, body: { received: true, duplicate: true } };
+    }
+  }
+
+  const inReplyTo = normalizeMessageIdHeader(headersLower['in-reply-to']);
+  const references = parseReferencesHeader(headersLower['references']);
+  const subject =
+    decodeHtmlEntities(fullEmail?.subject || payload.data?.subject || '').trim() ||
+    '(No subject)';
+
+  const textBody = extractEmailDisplayText(fullEmail?.text, fullEmail?.html);
+  const snippet = makeEmailSnippet(fullEmail?.text, fullEmail?.html) || '(No preview)';
+  const createdAt = payload.created_at
+    ? Date.parse(payload.created_at) || Date.now()
+    : Date.now();
+
+  const attachments = await resolveInboundAttachments(
+    emailId,
+    fullEmail?.attachments || payload.data?.attachments || []
+  );
+
+  const { threadId, existingThread } = await findOrCreateInboundThread({
+    customerEmail: sender.email,
+    customerName: sender.name,
+    subject,
+    snippet,
+    inReplyTo,
+    references,
+    rfcMessageId,
+    createdAt,
+  });
+
+  const msgId = `msg-${crypto.randomBytes(6).toString('hex')}`;
+  const toList = Array.isArray(fullEmail?.to)
+    ? fullEmail.to
+    : Array.isArray(payload.data?.to)
+    ? payload.data.to
+    : [SUPPORT_EMAIL];
+
+  const messageDoc: MailMessage = {
+    id: msgId,
+    threadId,
+    direction: 'inbound',
+    from: sender.email,
+    fromName: sender.name,
+    to: toList.map((a) => parseEmailHeaderAddress(a).email),
+    ...(Array.isArray(fullEmail?.cc) && fullEmail.cc.length > 0
+      ? { cc: fullEmail.cc.map((a) => parseEmailHeaderAddress(a).email) }
+      : {}),
+    subject,
+    textBody,
+    ...(fullEmail?.html ? { htmlBody: fullEmail.html } : {}),
+    ...(rfcMessageId ? { rfcMessageId } : {}),
+    ...(inReplyTo ? { inReplyTo } : {}),
+    ...(references.length > 0 ? { references } : {}),
+    resendEmailId: emailId,
+    attachments,
+    createdAt,
+  };
+
+  const nextRefs = Array.from(
+    new Set([
+      ...(existingThread?.rfcReferences || []),
+      ...references,
+      ...(inReplyTo ? [inReplyTo] : []),
+      ...(rfcMessageId ? [rfcMessageId] : []),
+    ])
+  ).slice(-30);
+
+  const now = Date.now();
+  const threadDoc: MailThread = existingThread
+    ? {
+        ...existingThread,
+        snippet,
+        status: 'open',
+        unread: true,
+        messageCount: (existingThread.messageCount || 1) + 1,
+        lastDirection: 'inbound',
+        lastCustomerMessageAt: createdAt,
+        lastMessageAt: Math.max(existingThread.lastMessageAt || 0, createdAt),
+        ...(rfcMessageId ? { lastRfcMessageId: rfcMessageId } : {}),
+        rfcReferences: nextRefs,
+        stale: false,
+        updatedAt: now,
+      }
+    : {
+        id: threadId,
+        subject,
+        snippet,
+        customerEmail: sender.email,
+        customerName: sender.name,
+        status: 'open',
+        unread: true,
+        starred: false,
+        assignedToEmail: null,
+        assignedToName: null,
+        messageCount: 1,
+        lastDirection: 'inbound',
+        lastCustomerMessageAt: createdAt,
+        lastMessageAt: createdAt,
+        ...(rfcMessageId ? { lastRfcMessageId: rfcMessageId } : {}),
+        rfcReferences: nextRefs,
+        stale: false,
+        createdAt,
+        updatedAt: now,
+      };
+
+  const batch = adminDb.batch();
+  batch.set(adminDb.collection('mail_threads').doc(threadId), threadDoc);
+  batch.set(adminDb.collection('mail_messages').doc(msgId), messageDoc);
+  batch.set(dedupeRef, { emailId, threadId, processedAt: now, type: 'inbound' });
+  batch.set(emailDedupeRef, { emailId, threadId, processedAt: now, type: 'inbound' });
+  await batch.commit();
+
+  await notifyInboundMailTargets({
+    threadId,
+    assignedToEmail: threadDoc.assignedToEmail,
+    fromDisplay: sender.name || sender.email,
+    subject,
+    snippet,
+  });
+
+  await recordActivity(
+    sender.email,
+    'mail.inbound',
+    `Received email "${subject}" (${attachments.length} attachment(s))`
+  );
+
+  return {
+    status: 200,
+    body: { received: true, event: 'email.received', threadId, messageId: msgId },
+  };
+}
+
+const TRACKED_OUTBOUND_EVENTS = new Set([
+  'email.sent',
+  'email.delivered',
+  'email.opened',
+  'email.bounced',
+  'email.complained',
+]);
+
+async function processOutboundStatusEvent(
+  payload: ResendWebhookPayload,
+  svixId?: string
+): Promise<{
+  status: number;
+  body: Record<string, unknown>;
+}> {
+  const eventType = String(payload.type || '').trim();
+  const emailId = String(payload.data?.email_id || '').trim();
+
+  if (!eventType || !TRACKED_OUTBOUND_EVENTS.has(eventType) || !emailId) {
+    return { status: 200, body: { received: true, ignored: eventType || true } };
+  }
+
+  const dedupeId = `ev_${svixId || `${eventType}_${emailId}`}`
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 120);
+  const dedupeRef = adminDb.collection('mail_webhook_events').doc(dedupeId);
+  if ((await dedupeRef.get()).exists) {
+    return { status: 200, body: { received: true, duplicate: true } };
+  }
+
+  const sentSnap = await adminDb
+    .collection('mail_sent')
+    .where('resendEmailId', '==', emailId)
+    .limit(1)
+    .get();
+
+  const now = Date.now();
+  const eventTs = payload.created_at ? Date.parse(payload.created_at) || now : now;
+
+  if (!sentSnap.empty) {
+    const sentDoc = sentSnap.docs[0];
+    const sentData = sentDoc.data() as MailSentRecord;
+
+    const update: Partial<MailSentRecord> = { updatedAt: now };
 
     if (
-      !verifySvixWebhookSignature({
-        rawBody,
-        svixId,
-        svixTimestamp,
-        svixSignature,
-      })
+      eventType === 'email.sent' &&
+      sentData.status !== 'delivered' &&
+      sentData.status !== 'opened'
     ) {
-      res.status(401).json({ error: 'Invalid webhook signature.' });
-      return;
-    }
-
-    let payload: {
-      type?: string;
-      created_at?: string;
-      data?: {
-        email_id?: string;
-        from?: string;
-        to?: string[];
-        cc?: string[];
-        subject?: string;
-        message_id?: string;
-        attachments?: Array<{
-          id: string;
-          filename?: string;
-          content_type?: string;
-          content_id?: string;
-          size?: number;
-        }>;
-      };
-    };
-
-    try {
-      payload = JSON.parse(rawBody);
-    } catch {
-      res.status(400).json({ error: 'Invalid webhook JSON.' });
-      return;
-    }
-
-    if (payload.type !== 'email.received' || !payload.data?.email_id) {
-      res.status(200).json({ received: true, ignored: true });
-      return;
-    }
-
-    const emailId = String(payload.data.email_id).trim();
-    const dedupeKey = `inbound_${svixId || emailId}`
-      .replace(/[^a-zA-Z0-9_-]/g, '_')
-      .slice(0, 120);
-    const dedupeRef = adminDb.collection('mail_webhook_events').doc(dedupeKey);
-    const emailDedupeRef = adminDb
-      .collection('mail_webhook_events')
-      .doc(`email_${emailId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 100)}`);
-
-    const [svixDup, emailDup] = await Promise.all([
-      dedupeRef.get(),
-      emailDedupeRef.get(),
-    ]);
-    if (svixDup.exists || emailDup.exists) {
-      res.status(200).json({ received: true, duplicate: true });
-      return;
-    }
-
-    // Fetch full inbound message content from Resend Receiving API
-    const fullEmail = await fetchResendReceivedEmail(emailId);
-    const rawFrom = fullEmail?.from || payload.data.from || '';
-    const sender = parseEmailHeaderAddress(rawFrom);
-
-    // Ignore bounce loops from our own support sender if any
-    if (sender.email === SUPPORT_EMAIL.toLowerCase()) {
-      await emailDedupeRef.set({ emailId, processedAt: Date.now(), type: 'self_ignored' });
-      res.status(200).json({ received: true, ignored: 'self_sender' });
-      return;
-    }
-
-    const headersLower: Record<string, string> = {};
-    for (const [k, v] of Object.entries(fullEmail?.headers || {})) {
-      headersLower[k.toLowerCase()] = String(v);
-    }
-
-    const rfcMessageId = normalizeMessageIdHeader(
-      fullEmail?.message_id ||
-        payload.data.message_id ||
-        headersLower['message-id']
-    );
-
-    if (rfcMessageId) {
-      const existingRfc = await adminDb
-        .collection('mail_messages')
-        .where('rfcMessageId', '==', rfcMessageId)
-        .limit(1)
-        .get();
-      if (!existingRfc.empty) {
-        await emailDedupeRef.set({ emailId, processedAt: Date.now(), type: 'rfc_dup' });
-        res.status(200).json({ received: true, duplicate: true });
-        return;
+      update.status = 'sent';
+    } else if (eventType === 'email.delivered') {
+      update.deliveredAt = sentData.deliveredAt || eventTs;
+      if (sentData.status !== 'opened') {
+        update.status = 'delivered';
       }
+    } else if (eventType === 'email.opened') {
+      const isFirstOpen = (sentData.openCount || 0) === 0;
+      update.status = 'opened';
+      update.openedAt = sentData.openedAt || eventTs;
+      await sentDoc.ref.update({
+        ...update,
+        openCount: FieldValue.increment(1),
+      });
+
+      if (isFirstOpen && sentData.broadcastId) {
+        await adminDb
+          .collection('mail_broadcasts')
+          .doc(sentData.broadcastId)
+          .update({
+            openedCount: FieldValue.increment(1),
+            updatedAt: now,
+          })
+          .catch(() => {});
+      }
+      await dedupeRef.set({ emailId, eventType, processedAt: now });
+      return {
+        status: 200,
+        body: { received: true, event: eventType, updated: true },
+      };
+    } else if (eventType === 'email.bounced') {
+      update.status = 'bounced';
+    } else if (eventType === 'email.complained') {
+      update.status = 'complained';
     }
 
-    const inReplyTo = normalizeMessageIdHeader(headersLower['in-reply-to']);
-    const references = parseReferencesHeader(headersLower['references']);
-    const subject =
-      decodeHtmlEntities(fullEmail?.subject || payload.data.subject || '').trim() ||
-      '(No subject)';
-
-    const textBody = extractEmailDisplayText(fullEmail?.text, fullEmail?.html);
-    const snippet = makeEmailSnippet(fullEmail?.text, fullEmail?.html) || '(No preview)';
-    const createdAt = payload.created_at
-      ? Date.parse(payload.created_at) || Date.now()
-      : Date.now();
-
-    const attachments = await resolveInboundAttachments(
-      emailId,
-      fullEmail?.attachments || payload.data.attachments || []
-    );
-
-    const { threadId, existingThread } = await findOrCreateInboundThread({
-      customerEmail: sender.email,
-      customerName: sender.name,
-      subject,
-      snippet,
-      inReplyTo,
-      references,
-      rfcMessageId,
-      createdAt,
-    });
-
-    const msgId = `msg-${crypto.randomBytes(6).toString('hex')}`;
-    const toList = Array.isArray(fullEmail?.to)
-      ? fullEmail.to
-      : Array.isArray(payload.data.to)
-      ? payload.data.to
-      : [SUPPORT_EMAIL];
-
-    const messageDoc: MailMessage = {
-      id: msgId,
-      threadId,
-      direction: 'inbound',
-      from: sender.email,
-      fromName: sender.name,
-      to: toList.map((a) => parseEmailHeaderAddress(a).email),
-      ...(Array.isArray(fullEmail?.cc) && fullEmail.cc.length > 0
-        ? { cc: fullEmail.cc.map((a) => parseEmailHeaderAddress(a).email) }
-        : {}),
-      subject,
-      textBody,
-      ...(fullEmail?.html ? { htmlBody: fullEmail.html } : {}),
-      ...(rfcMessageId ? { rfcMessageId } : {}),
-      ...(inReplyTo ? { inReplyTo } : {}),
-      ...(references.length > 0 ? { references } : {}),
-      resendEmailId: emailId,
-      attachments,
-      createdAt,
-    };
-
-    const nextRefs = Array.from(
-      new Set([
-        ...(existingThread?.rfcReferences || []),
-        ...references,
-        ...(inReplyTo ? [inReplyTo] : []),
-        ...(rfcMessageId ? [rfcMessageId] : []),
-      ])
-    ).slice(-30);
-
-    const now = Date.now();
-    const threadDoc: MailThread = existingThread
-      ? {
-          ...existingThread,
-          snippet,
-          status: 'open',
-          unread: true,
-          messageCount: (existingThread.messageCount || 1) + 1,
-          lastDirection: 'inbound',
-          lastCustomerMessageAt: createdAt,
-          lastMessageAt: Math.max(existingThread.lastMessageAt || 0, createdAt),
-          ...(rfcMessageId ? { lastRfcMessageId: rfcMessageId } : {}),
-          rfcReferences: nextRefs,
-          stale: false,
-          updatedAt: now,
-        }
-      : {
-          id: threadId,
-          subject,
-          snippet,
-          customerEmail: sender.email,
-          customerName: sender.name,
-          status: 'open',
-          unread: true,
-          starred: false,
-          assignedToEmail: null,
-          assignedToName: null,
-          messageCount: 1,
-          lastDirection: 'inbound',
-          lastCustomerMessageAt: createdAt,
-          lastMessageAt: createdAt,
-          ...(rfcMessageId ? { lastRfcMessageId: rfcMessageId } : {}),
-          rfcReferences: nextRefs,
-          stale: false,
-          createdAt,
-          updatedAt: now,
-        };
-
-    const batch = adminDb.batch();
-    batch.set(adminDb.collection('mail_threads').doc(threadId), threadDoc);
-    batch.set(adminDb.collection('mail_messages').doc(msgId), messageDoc);
-    batch.set(dedupeRef, { emailId, threadId, processedAt: now, type: 'inbound' });
-    batch.set(emailDedupeRef, { emailId, threadId, processedAt: now, type: 'inbound' });
-    await batch.commit();
-
-    await notifyInboundMailTargets({
-      threadId,
-      assignedToEmail: threadDoc.assignedToEmail,
-      fromDisplay: sender.name || sender.email,
-      subject,
-      snippet,
-    });
-
-    await recordActivity(
-      sender.email,
-      'mail.inbound',
-      `Received email "${subject}" (${attachments.length} attachment(s))`
-    );
-
-    res.status(200).json({ received: true, threadId, messageId: msgId });
-  } catch (err) {
-    handleServerError(res, err, 'Could not process inbound email webhook.');
+    await sentDoc.ref.update(update);
   }
-});
 
-// POST /api/webhooks/resend — Delivery / Open / Bounce tracking webhook
-mailWebhookRouter.post('/webhooks/resend', async (req: Request, res: Response) => {
+  await dedupeRef.set({ emailId, eventType, processedAt: now });
+  return { status: 200, body: { received: true, event: eventType } };
+}
+
+/**
+ * Unified Resend webhook handler supporting ALL Resend events ("All Events" mode)
+ * from a single endpoint URL — whether pointed to /api/inbound-email or /api/webhooks/resend.
+ */
+async function handleUnifiedResendWebhook(req: Request, res: Response): Promise<void> {
   try {
     const rawBody = getRawBodyText(req);
     const svixId = req.headers['svix-id'] as string | undefined;
@@ -374,14 +447,7 @@ mailWebhookRouter.post('/webhooks/resend', async (req: Request, res: Response) =
       return;
     }
 
-    let payload: {
-      type?: string;
-      created_at?: string;
-      data?: {
-        email_id?: string;
-        tags?: Record<string, string> | Array<{ name: string; value: string }>;
-      };
-    };
+    let payload: ResendWebhookPayload;
     try {
       payload = JSON.parse(rawBody);
     } catch {
@@ -389,81 +455,20 @@ mailWebhookRouter.post('/webhooks/resend', async (req: Request, res: Response) =
       return;
     }
 
-    const eventType = String(payload.type || '');
-    const emailId = String(payload.data?.email_id || '').trim();
-    if (!eventType || !emailId) {
-      res.status(200).json({ received: true });
-      return;
-    }
+    const eventType = String(payload?.type || '').trim();
+    const result =
+      eventType === 'email.received'
+        ? await processInboundReceivedEvent(payload, svixId)
+        : await processOutboundStatusEvent(payload, svixId);
 
-    const dedupeId = `ev_${svixId || `${eventType}_${emailId}`}`
-      .replace(/[^a-zA-Z0-9_-]/g, '_')
-      .slice(0, 120);
-    const dedupeRef = adminDb.collection('mail_webhook_events').doc(dedupeId);
-    if ((await dedupeRef.get()).exists) {
-      res.status(200).json({ received: true, duplicate: true });
-      return;
-    }
-
-    const sentSnap = await adminDb
-      .collection('mail_sent')
-      .where('resendEmailId', '==', emailId)
-      .limit(1)
-      .get();
-
-    const now = Date.now();
-    const eventTs = payload.created_at ? Date.parse(payload.created_at) || now : now;
-
-    if (!sentSnap.empty) {
-      const sentDoc = sentSnap.docs[0];
-      const sentData = sentDoc.data() as MailSentRecord;
-
-      const update: Partial<MailSentRecord> = { updatedAt: now };
-
-      if (eventType === 'email.sent' && sentData.status !== 'delivered' && sentData.status !== 'opened') {
-        update.status = 'sent';
-      } else if (eventType === 'email.delivered') {
-        update.deliveredAt = sentData.deliveredAt || eventTs;
-        if (sentData.status !== 'opened') {
-          update.status = 'delivered';
-        }
-      } else if (eventType === 'email.opened') {
-        const isFirstOpen = (sentData.openCount || 0) === 0;
-        update.status = 'opened';
-        update.openedAt = sentData.openedAt || eventTs;
-        await sentDoc.ref.update({
-          ...update,
-          openCount: FieldValue.increment(1),
-        });
-
-        if (isFirstOpen && sentData.broadcastId) {
-          await adminDb
-            .collection('mail_broadcasts')
-            .doc(sentData.broadcastId)
-            .update({
-              openedCount: FieldValue.increment(1),
-              updatedAt: now,
-            })
-            .catch(() => {});
-        }
-        await dedupeRef.set({ emailId, eventType, processedAt: now });
-        res.status(200).json({ received: true, updated: true });
-        return;
-      } else if (eventType === 'email.bounced') {
-        update.status = 'bounced';
-      } else if (eventType === 'email.complained') {
-        update.status = 'complained';
-      }
-
-      await sentDoc.ref.update(update);
-    }
-
-    await dedupeRef.set({ emailId, eventType, processedAt: now });
-    res.status(200).json({ received: true });
+    res.status(result.status).json(result.body);
   } catch (err) {
-    handleServerError(res, err, 'Could not process Resend event webhook.');
+    handleServerError(res, err, 'Could not process Resend webhook event.');
   }
-});
+}
+
+// Single unified endpoint mounted on both paths so only ONE Resend webhook ("All Events") is needed
+mailWebhookRouter.post(['/inbound-email', '/webhooks/resend'], handleUnifiedResendWebhook);
 
 function renderUnsubscribeHtml(title: string, message: string, ok: boolean): string {
   const safeTitle = title.replace(/</g, '&lt;').replace(/>/g, '&gt;');

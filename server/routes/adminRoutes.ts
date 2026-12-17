@@ -47,6 +47,10 @@ import {
 } from '../gemini.js';
 import { testKorapayConnection, verifyKorapayCharge } from '../korapay.js';
 import {
+  sendOrderConfirmationEmail,
+  sendOrderReviewFollowUpEmail,
+} from '../mail/mailService.js';
+import {
   createRateLimiter,
   handleServerError,
   requireAdmin,
@@ -1275,6 +1279,14 @@ adminRouter.patch('/orders/:id/status', async (req: AdminRequest, res: Response)
         'order.status_changed',
         `${updatedOrder.orderNo}: ${prevStatus} → ${newStatus}${newStatus === 'Cancelled' ? ' (stock restocked)' : ''}`
       );
+      if (
+        prevStatus === 'New' &&
+        newStatus === 'Paid' &&
+        !updatedOrder.paymentVerified &&
+        updatedOrder.customerEmail
+      ) {
+        sendOrderConfirmationEmail(updatedOrder).catch(() => {});
+      }
     }
 
     res.json({ order: updatedOrder });
@@ -1346,6 +1358,62 @@ adminRouter.post('/orders/:id/refund', async (req: AdminRequest, res: Response) 
       return;
     }
     handleServerError(res, err, 'Could not record refund.');
+  }
+});
+
+adminRouter.post('/orders/:id/follow-up', async (req: AdminRequest, res: Response) => {
+  const orderId = String(req.params.id || '').trim();
+  if (!/^[a-zA-Z0-9_\-]{1,64}$/.test(orderId)) {
+    res.status(400).json({ error: 'Invalid order ID.' });
+    return;
+  }
+
+  try {
+    const orderRef = adminDb.collection('orders').doc(orderId);
+    const snap = await orderRef.get();
+    if (!snap.exists) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+
+    const order = { ...(snap.data() as Order), id: snap.id };
+    if (!order.customerEmail || !order.customerEmail.includes('@')) {
+      res.status(400).json({
+        error: 'This order does not have a customer email address.',
+      });
+      return;
+    }
+
+    await sendOrderReviewFollowUpEmail(order, req.adminEmail);
+    const now = Date.now();
+    await orderRef.update({
+      reviewFollowUpSentAt: now,
+      updatedAt: now,
+    });
+
+    const updatedOrder: Order = {
+      ...order,
+      reviewFollowUpSentAt: now,
+      updatedAt: now,
+    };
+
+    await recordActivity(
+      req.adminEmail!,
+      'order.review_followup_sent',
+      `Sent delivery follow-up & star rating invite for ${order.orderNo} to ${order.customerEmail}`
+    );
+
+    res.json({
+      ok: true,
+      order: updatedOrder,
+      message: `Review follow-up email sent to ${order.customerEmail}.`,
+    });
+  } catch (err) {
+    handleServerError(
+      res,
+      err,
+      'Could not send delivery follow-up email.'
+    );
   }
 });
 

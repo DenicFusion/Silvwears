@@ -6,10 +6,38 @@
   "functions": {
     "api/index.js": {
       "maxDuration": 60,
-      "includeFiles": "{firebase-applet-config.json,api/_app.cjs,dist/index.html}"
+      "includeFiles": "{firebase-applet-config.json,api/_app.cjs,dist/index.html,public/bimi-logo.svg,public/pwa/store-192.png}"
     }
   },
+  "headers": [
+    {
+      "source": "/sw.js",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" },
+        { "key": "Service-Worker-Allowed", "value": "/" }
+      ]
+    },
+    {
+      "source": "/manifest.webmanifest",
+      "headers": [
+        { "key": "Content-Type", "value": "application/manifest+json; charset=utf-8" },
+        { "key": "Cache-Control", "value": "public, max-age=120" }
+      ]
+    },
+    {
+      "source": "/bimi-logo.svg",
+      "headers": [
+        { "key": "Content-Type", "value": "image/svg+xml; charset=utf-8" },
+        { "key": "Access-Control-Allow-Origin", "value": "*" },
+        { "key": "Cache-Control", "value": "public, max-age=86400" }
+      ]
+    }
+  ],
   "rewrites": [
+    {
+      "source": "/manifest.webmanifest",
+      "destination": "/api/manifest"
+    },
     {
       "source": "/api/(.*)",
       "destination": "/api/index"
@@ -19,8 +47,8 @@
       "destination": "/api/index?ogProduct=:slug"
     },
     {
-      "source": "/((?!api/|assets/|src/assets/|robots\\.txt|favicon\\.ico|favicon\\.svg|favicon-32x32\\.png|favicon-192x192\\.png|apple-touch-icon\\.png|og-brand\\.png).*)",
-      "destination": "/index.html"
+      "source": "/((?!api/|assets/|src/assets/|pwa/|sw\\.js|offline\\.html|manifest\\.webmanifest|robots\\.txt|bimi-logo\\.svg|favicon\\.ico|favicon\\.svg|favicon-32x32\\.png|favicon-192x192\\.png|apple-touch-icon\\.png|og-brand\\.png).*)",
+      "destination": "/api/index"
     }
   ]
 }

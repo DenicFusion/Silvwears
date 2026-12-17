@@ -56,6 +56,10 @@
         "stockReserved": { "type": "boolean" },
         "stockReleased": { "type": "boolean" },
         "expiresAt": { "type": "integer" },
+        "reviewFollowUpSentAt": { "type": "integer" },
+        "rating": { "type": "integer" },
+        "reviewComment": { "type": "string", "maxLength": 1000 },
+        "reviewedAt": { "type": "integer" },
         "createdAt": { "type": "integer" },
         "updatedAt": { "type": "integer" }
       },
@@ -197,6 +201,156 @@
         "updatedAt": { "type": "integer" }
       },
       "required": ["id", "message", "images", "status", "createdAt", "updatedAt"]
+    },
+    "MailThread": {
+      "title": "MailThread",
+      "description": "Webmail conversation thread tracked by subject, customer email, assignee, and 48h stale status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80 },
+        "subject": { "type": "string", "maxLength": 240 },
+        "snippet": { "type": "string", "maxLength": 400 },
+        "customerEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["open", "closed"] },
+        "unread": { "type": "boolean" },
+        "starred": { "type": "boolean" },
+        "assignedToEmail": { "type": "string", "maxLength": 160 },
+        "assignedToName": { "type": "string", "maxLength": 120 },
+        "messageCount": { "type": "integer" },
+        "lastDirection": { "type": "string", "enum": ["inbound", "outbound"] },
+        "lastMessageAt": { "type": "integer" },
+        "stale": { "type": "boolean" },
+        "createdAt": { "type": "integer" },
+        "updatedAt": { "type": "integer" }
+      },
+      "required": ["id", "subject", "customerEmail", "status", "unread", "starred", "lastMessageAt", "createdAt", "updatedAt"]
+    },
+    "MailMessage": {
+      "title": "MailMessage",
+      "description": "Individual inbound or outbound message within a mail_threads conversation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80 },
+        "threadId": { "type": "string", "maxLength": 80 },
+        "direction": { "type": "string", "enum": ["inbound", "outbound"] },
+        "from": { "type": "string", "maxLength": 160 },
+        "to": { "type": "array" },
+        "subject": { "type": "string", "maxLength": 240 },
+        "textBody": { "type": "string", "maxLength": 60000 },
+        "attachments": { "type": "array" },
+        "createdAt": { "type": "integer" }
+      },
+      "required": ["id", "threadId", "direction", "from", "to", "subject", "textBody", "createdAt"]
+    },
+    "MailCannedReply": {
+      "title": "MailCannedReply",
+      "description": "Reusable support reply templates.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "title": { "type": "string", "maxLength": 80 },
+        "shortcut": { "type": "string", "maxLength": 24 },
+        "body": { "type": "string", "maxLength": 10000 },
+        "createdBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "integer" },
+        "updatedAt": { "type": "integer" }
+      },
+      "required": ["id", "title", "body", "createdBy", "createdAt", "updatedAt"]
+    },
+    "MailDraft": {
+      "title": "MailDraft",
+      "description": "Auto-saved draft per thread or compose modal.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80 },
+        "threadId": { "type": "string", "maxLength": 80 },
+        "body": { "type": "string", "maxLength": 40000 },
+        "updatedBy": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "integer" }
+      },
+      "required": ["id", "body", "updatedBy", "updatedAt"]
+    },
+    "MailSentRecord": {
+      "title": "MailSentRecord",
+      "description": "Outbound email log tracking Resend delivery & open events.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 120 },
+        "resendEmailId": { "type": "string", "maxLength": 120 },
+        "from": { "type": "string", "maxLength": 160 },
+        "to": { "type": "array" },
+        "subject": { "type": "string", "maxLength": 240 },
+        "kind": { "type": "string", "enum": ["reply", "compose", "broadcast", "order_confirmation", "review_followup", "welcome", "other"] },
+        "status": { "type": "string", "enum": ["sent", "delivered", "opened", "bounced", "complained", "failed"] },
+        "openCount": { "type": "integer" },
+        "createdAt": { "type": "integer" },
+        "updatedAt": { "type": "integer" }
+      },
+      "required": ["id", "resendEmailId", "from", "to", "subject", "kind", "status", "openCount", "createdAt", "updatedAt"]
+    },
+    "MailTeamMember": {
+      "title": "MailTeamMember",
+      "description": "Invited team member with active toggle for webmail access.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "name": { "type": "string", "maxLength": 80 },
+        "role": { "type": "string", "enum": ["team"] },
+        "active": { "type": "boolean" },
+        "invitedBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "integer" },
+        "updatedAt": { "type": "integer" }
+      },
+      "required": ["id", "email", "name", "role", "active", "invitedBy", "createdAt", "updatedAt"]
+    },
+    "MailBroadcast": {
+      "title": "MailBroadcast",
+      "description": "Owner email broadcast campaign with delivery and open counts.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "subject": { "type": "string", "maxLength": 200 },
+        "audienceType": { "type": "string", "enum": ["all", "active_orders", "custom"] },
+        "recipientCount": { "type": "integer" },
+        "sentCount": { "type": "integer" },
+        "failedCount": { "type": "integer" },
+        "openedCount": { "type": "integer" },
+        "status": { "type": "string", "enum": ["completed", "partial", "failed"] },
+        "createdBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "integer" },
+        "updatedAt": { "type": "integer" }
+      },
+      "required": ["id", "subject", "audienceType", "recipientCount", "sentCount", "failedCount", "openedCount", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "PushSubscription": {
+      "title": "PushSubscription",
+      "description": "Web Push VAPID subscription per admin or team email.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "endpoint": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "integer" },
+        "updatedAt": { "type": "integer" }
+      },
+      "required": ["id", "email", "endpoint", "createdAt", "updatedAt"]
+    },
+    "MailSubscriber": {
+      "title": "MailSubscriber",
+      "description": "Shopper notification email subscription collected from the storefront footer.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "name": { "type": "string", "maxLength": 80 },
+        "active": { "type": "boolean" },
+        "source": { "type": "string", "enum": ["footer", "checkout", "admin"] },
+        "createdAt": { "type": "integer" },
+        "updatedAt": { "type": "integer" }
+      },
+      "required": ["id", "email", "active", "source", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -235,6 +389,50 @@
     "/item_requests/{requestId}": {
       "schema": { "$ref": "#/entities/ItemRequest" },
       "description": "Shopper custom item requests with optional photos; accessed via server API routes."
+    },
+    "/mail_threads/{threadId}": {
+      "schema": { "$ref": "#/entities/MailThread" },
+      "description": "Webmail conversation threads; server-only."
+    },
+    "/mail_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/MailMessage" },
+      "description": "Webmail inbound/outbound messages; server-only."
+    },
+    "/mail_canned_replies/{cannedId}": {
+      "schema": { "$ref": "#/entities/MailCannedReply" },
+      "description": "Reusable support reply templates; server-only."
+    },
+    "/mail_drafts/{draftId}": {
+      "schema": { "$ref": "#/entities/MailDraft" },
+      "description": "Auto-saved reply and compose drafts; server-only."
+    },
+    "/mail_sent/{sentId}": {
+      "schema": { "$ref": "#/entities/MailSentRecord" },
+      "description": "Outbound email log and Resend delivery/open tracking; server-only."
+    },
+    "/mail_team_members/{memberId}": {
+      "schema": { "$ref": "#/entities/MailTeamMember" },
+      "description": "Invited team members for webmail; server-only."
+    },
+    "/mail_broadcasts/{broadcastId}": {
+      "schema": { "$ref": "#/entities/MailBroadcast" },
+      "description": "Broadcast email campaigns and stats; server-only."
+    },
+    "/mail_unsubscribes/{unsubId}": {
+      "schema": { "$ref": "#/entities/WebhookEvent" },
+      "description": "Signed customer unsubscribe records; server-only."
+    },
+    "/mail_subscribers/{subId}": {
+      "schema": { "$ref": "#/entities/MailSubscriber" },
+      "description": "Customer notification email subscriptions; server-only."
+    },
+    "/mail_webhook_events/{eventId}": {
+      "schema": { "$ref": "#/entities/WebhookEvent" },
+      "description": "Resend webhook deduplication ledger; server-only."
+    },
+    "/push_subscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/PushSubscription" },
+      "description": "Admin and webmail Web Push subscriptions; server-only."
     }
   }
 }

@@ -1,13 +1,14 @@
 import type { NextFunction, Request, Response } from 'express';
-import {
-  adminAuth,
-  isFirestoreIamError,
-  isVercelMissingCredentialsError,
-} from './firebaseAdmin.js';
+import { adminAuth, adminDb, isFirestoreIamError, isVercelMissingCredentialsError } from './firebaseAdmin.js';
+import { detectHostMode } from '../src/shared/domains.js';
+import type { MailTeamMember } from '../src/shared/mailTypes.js';
 
 export interface AdminRequest extends Request {
   adminEmail?: string;
   adminUid?: string;
+  adminName?: string;
+  isOwner?: boolean;
+  userRole?: 'owner' | 'team';
 }
 
 export function getAdminAllowlist(): string[] {
@@ -36,7 +37,7 @@ export function securityHeaders(
     'camera=(), microphone=(), geolocation=(), payment=(self "https://checkout.korapay.com")'
   );
 
-  // Content Security Policy supporting Google Fonts, Firebase Auth, Cloudinary uploads/images, and Korapay
+  // Content Security Policy supporting Google Fonts, Firebase Auth, Cloudinary uploads/images, Korapay, and PWA Worker
   const csp = [
     "default-src 'self'",
     "script-src 'self' 'unsafe-inline' https://apis.google.com https://accounts.google.com https://korablobstorage.blob.core.windows.net",
@@ -45,13 +46,25 @@ export function securityHeaders(
     "img-src 'self' data: blob: https:",
     "connect-src 'self' https://api.cloudinary.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://api.korapay.com https://*.firebaseapp.com https://apis.google.com",
     "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://checkout.korapay.com",
+    "worker-src 'self'",
+    "manifest-src 'self'",
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self' https://checkout.korapay.com",
   ].join('; ');
   res.setHeader('Content-Security-Policy', csp);
 
-  if (req.path.startsWith('/admin') || req.path.startsWith('/api/admin')) {
+  const reqHost =
+    (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0] ||
+    req.get('host') ||
+    '';
+  const hostMode = detectHostMode(reqHost);
+  if (
+    hostMode === 'admin' ||
+    hostMode === 'webmail' ||
+    req.path.startsWith('/admin') ||
+    req.path.startsWith('/api/admin')
+  ) {
     res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
   }
 
@@ -106,29 +119,53 @@ export function createRateLimiter(options: {
   };
 }
 
+async function verifyBearerToken(
+  req: AdminRequest,
+  res: Response
+): Promise<{ email: string; uid: string; name?: string } | null> {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return null;
+  }
+
+  const token = authHeader.slice(7).trim();
+  if (!token) {
+    res.status(401).json({ error: 'Missing authentication token.' });
+    return null;
+  }
+
+  const decoded = await adminAuth.verifyIdToken(token);
+  const email = (decoded.email || '').toLowerCase();
+
+  // For third-party federated sign-ins (e.g. Google), enforce verified email
+  const signInProvider = decoded.firebase?.sign_in_provider;
+  if (signInProvider && signInProvider !== 'password' && !decoded.email_verified) {
+    res.status(401).json({
+      error: 'Email verification is required for access.',
+      code: 'EMAIL_UNVERIFIED',
+    });
+    return null;
+  }
+
+  return {
+    email,
+    uid: decoded.uid,
+    name: typeof decoded.name === 'string' ? decoded.name : undefined,
+  };
+}
+
 export async function requireAdmin(
   req: AdminRequest,
   res: Response,
   next: NextFunction
 ): Promise<void> {
   try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      res.status(401).json({ error: 'Authentication required.' });
-      return;
-    }
+    const user = await verifyBearerToken(req, res);
+    if (!user) return;
 
-    const token = authHeader.slice(7).trim();
-    if (!token) {
-      res.status(401).json({ error: 'Missing authentication token.' });
-      return;
-    }
-
-    const decoded = await adminAuth.verifyIdToken(token);
-    const email = (decoded.email || '').toLowerCase();
     const allowlist = getAdminAllowlist();
-
-    if (!email || !allowlist.includes(email)) {
+    if (!user.email || !allowlist.includes(user.email)) {
       res.status(401).json({
         error: 'Access denied. This account is not authorized as a store administrator.',
         code: 'ADMIN_FORBIDDEN',
@@ -136,19 +173,62 @@ export async function requireAdmin(
       return;
     }
 
-    // For third-party federated sign-ins (e.g. Google), enforce verified email
-    const signInProvider = decoded.firebase?.sign_in_provider;
-    if (signInProvider && signInProvider !== 'password' && !decoded.email_verified) {
-      res.status(401).json({
-        error: 'Email verification is required for administrator access.',
-        code: 'EMAIL_UNVERIFIED',
-      });
+    req.adminEmail = user.email;
+    req.adminUid = user.uid;
+    req.adminName = user.name || user.email.split('@')[0];
+    req.isOwner = true;
+    req.userRole = 'owner';
+    next();
+  } catch {
+    res.status(401).json({ error: 'Invalid or expired session. Please sign in again.' });
+  }
+}
+
+export async function requireTeamOrAdmin(
+  req: AdminRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const user = await verifyBearerToken(req, res);
+    if (!user) return;
+
+    const allowlist = getAdminAllowlist();
+    if (user.email && allowlist.includes(user.email)) {
+      req.adminEmail = user.email;
+      req.adminUid = user.uid;
+      req.adminName = user.name || user.email.split('@')[0];
+      req.isOwner = true;
+      req.userRole = 'owner';
+      next();
       return;
     }
 
-    req.adminEmail = email;
-    req.adminUid = decoded.uid;
-    next();
+    if (user.email) {
+      const teamSnap = await adminDb
+        .collection('mail_team_members')
+        .where('email', '==', user.email)
+        .limit(1)
+        .get();
+
+      if (!teamSnap.empty) {
+        const member = teamSnap.docs[0].data() as MailTeamMember;
+        if (member.active) {
+          req.adminEmail = user.email;
+          req.adminUid = user.uid;
+          req.adminName = member.name || user.name || user.email.split('@')[0];
+          req.isOwner = false;
+          req.userRole = 'team';
+          next();
+          return;
+        }
+      }
+    }
+
+    res.status(401).json({
+      error: 'Access denied. Ask the store owner to grant webmail team access.',
+      code: 'TEAM_FORBIDDEN',
+    });
   } catch {
     res.status(401).json({ error: 'Invalid or expired session. Please sign in again.' });
   }

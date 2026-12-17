@@ -180,23 +180,42 @@ export async function testKorapayConnection(
 ): Promise<{ ok: boolean; message: string }> {
   try {
     // Harmless authenticated lookup against a guaranteed non-existent reference:
-    // Korapay returns 401/403 for invalid credentials, and 404/400 "not found" for valid credentials.
+    // Korapay returns 401/403 for rejected credentials, and 404/400 "not found" for valid credentials.
     const res = await fetch(
       `${KORAPAY_API_BASE}/merchant/api/v1/charges/sw-conn-check-000000`,
       {
         method: 'GET',
         headers: {
-          Authorization: `Bearer ${secretKey}`,
+          Authorization: `Bearer ${secretKey.trim()}`,
           Accept: 'application/json',
         },
         signal: AbortSignal.timeout(10000),
       }
     );
 
-    if (res.status === 401 || res.status === 403) {
+    const json = (await res.json().catch(() => null)) as {
+      message?: unknown;
+      error?: unknown;
+    } | null;
+    const rawDetail =
+      typeof json?.message === 'string'
+        ? json.message.trim()
+        : typeof json?.error === 'string'
+          ? json.error.trim()
+          : '';
+    const detail = rawDetail ? `: ${rawDetail.slice(0, 140)}` : '';
+
+    if (res.status === 401) {
       return {
         ok: false,
-        message: 'Authentication failed. Check your Korapay secret key and mode.',
+        message: `Korapay rejected this secret key (401${detail}). Re-copy your active Live Secret Key from Korapay Dashboard → Settings → API Configuration (keys can change after business approval).`,
+      };
+    }
+
+    if (res.status === 403) {
+      return {
+        ok: false,
+        message: `Korapay blocked this key (403${detail}). Check IP Whitelisting or Live API permissions in your Korapay Dashboard security settings.`,
       };
     }
 
@@ -209,7 +228,7 @@ export async function testKorapayConnection(
 
     return {
       ok: false,
-      message: `Korapay returned unexpected status (${res.status}).`,
+      message: `Korapay returned unexpected status (${res.status}${detail}).`,
     };
   } catch {
     return {

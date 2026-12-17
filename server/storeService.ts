@@ -37,6 +37,8 @@ import {
   verifyKorapayCharge,
   type KorapayVerifyResult,
 } from './korapay.js';
+import { sendOrderConfirmationEmail } from './mail/mailService.js';
+import { detectHostMode, PUBLIC_ORIGIN } from '../src/shared/domains.js';
 
 const THIRTY_MINUTES_MS = 30 * 60 * 1000;
 
@@ -531,6 +533,7 @@ export async function markOrderVerifiedPaid(
       `payment.verified.${source}`,
       `${result.order.orderNo} verified PAID via Korapay (${formatMoney(result.order.totalCents, result.order.currency)}, ref: ${verified.reference})`
     );
+    sendOrderConfirmationEmail(result.order).catch(() => {});
   }
 
   return result;
@@ -666,20 +669,21 @@ export function getReservationExpiry(): number {
 
 export function getSiteUrl(reqOrigin?: string): string {
   const envUrl =
+    process.env.PUBLIC_ORIGIN?.trim() ||
     process.env.SITE_URL?.trim() ||
     process.env.VITE_SITE_URL?.trim() ||
     process.env.APP_URL?.trim();
   if (envUrl && envUrl !== 'MY_APP_URL') {
     return envUrl.replace(/\/+$/, '');
   }
-  if (reqOrigin) {
+  if (reqOrigin && detectHostMode(reqOrigin) === 'store') {
     return reqOrigin.replace(/\/+$/, '');
   }
   const vercelHost =
     process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim() ||
     process.env.VERCEL_URL?.trim();
-  if (vercelHost) {
+  if (vercelHost && detectHostMode(vercelHost) === 'store') {
     return `https://${vercelHost.replace(/^https?:\/\//, '').replace(/\/+$/, '')}`;
   }
-  return 'http://localhost:3000';
+  return PUBLIC_ORIGIN;
 }

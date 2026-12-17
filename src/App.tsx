@@ -7,17 +7,21 @@ import {
   Routes,
 } from 'react-router-dom';
 import { BrandLoader } from './components/BrandLoader';
+import { PWAUpdateBanner } from './components/PWAUpdateBanner';
 import { WelcomeModal } from './components/WelcomeModal';
 import { StoreProvider, useStore } from './lib/StoreContext';
 import { AdminPanelPage } from './pages/admin/AdminPanelPage';
+import { WebmailPortalPage } from './pages/admin/WebmailPortalPage';
 import {
   CheckoutFailedPage,
   CheckoutSuccessPage,
 } from './pages/CheckoutResultPages';
-import { PrivacyPage, RefundsPage, TermsPage } from './pages/LegalPages';
 import { ItemRequestViewPage } from './pages/ItemRequestViewPage';
+import { PrivacyPage, RefundsPage, TermsPage } from './pages/LegalPages';
+import { OrderReviewPage } from './pages/OrderReviewPage';
 import { ProductPage } from './pages/ProductPage';
 import { StorefrontPage } from './pages/StorefrontPage';
+import { detectHostMode } from './shared/domains';
 
 function StoreShellContent() {
   const { loading, activeSeasonalTheme, settings, seasonalEnabled } = useStore();
@@ -90,25 +94,53 @@ class AppErrorBoundary extends Component<
 }
 
 export default function App() {
+  const hostMode =
+    typeof window !== 'undefined'
+      ? detectHostMode(window.location.hostname)
+      : 'store';
+
   return (
     <AppErrorBoundary>
       <BrowserRouter>
-        <Routes>
-          <Route element={<StoreShell />}>
-            <Route path="/" element={<StorefrontPage />} />
-            <Route path="/product/:id" element={<ProductPage />} />
-            <Route path="/request/:id" element={<ItemRequestViewPage />} />
-            <Route path="/checkout/success" element={<CheckoutSuccessPage />} />
-            <Route path="/checkout/failed" element={<CheckoutFailedPage />} />
-          </Route>
-          <Route path="/privacy" element={<PrivacyPage />} />
-          <Route path="/terms" element={<TermsPage />} />
-          <Route path="/refunds" element={<RefundsPage />} />
-          <Route path="/admin" element={<AdminPanelPage />} />
-          <Route path="/admin/:section" element={<AdminPanelPage />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+        {hostMode === 'admin' ? (
+          <Routes>
+            <Route path="/" element={<AdminPanelPage isDedicatedHost />} />
+            <Route path="/admin" element={<AdminPanelPage isDedicatedHost />} />
+            <Route
+              path="/admin/:section"
+              element={<AdminPanelPage isDedicatedHost />}
+            />
+            <Route
+              path="/:section"
+              element={<AdminPanelPage isDedicatedHost />}
+            />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        ) : hostMode === 'webmail' ? (
+          <Routes>
+            <Route path="/" element={<WebmailPortalPage />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        ) : (
+          <Routes>
+            <Route element={<StoreShell />}>
+              <Route path="/" element={<StorefrontPage />} />
+              <Route path="/product/:id" element={<ProductPage />} />
+              <Route path="/request/:id" element={<ItemRequestViewPage />} />
+              <Route path="/review" element={<OrderReviewPage />} />
+              <Route path="/checkout/success" element={<CheckoutSuccessPage />} />
+              <Route path="/checkout/failed" element={<CheckoutFailedPage />} />
+            </Route>
+            <Route path="/privacy" element={<PrivacyPage />} />
+            <Route path="/terms" element={<TermsPage />} />
+            <Route path="/refunds" element={<RefundsPage />} />
+            <Route path="/admin" element={<AdminPanelPage />} />
+            <Route path="/admin/:section" element={<AdminPanelPage />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        )}
       </BrowserRouter>
+      <PWAUpdateBanner />
     </AppErrorBoundary>
   );
 }

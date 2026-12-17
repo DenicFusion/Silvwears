@@ -8,6 +8,10 @@ import {
   getPublicOrigin,
   injectOgMetaIntoHtml,
 } from './server/ogMeta.js';
+import {
+  injectHostPwaTagsIntoHtml,
+  resolveRequestHost,
+} from './server/pwaManifest.js';
 import { releaseExpiredOrders } from './server/storeService.js';
 
 const PORT = Number(process.env.PORT || 3000);
@@ -34,9 +38,10 @@ async function startServer() {
         const rawHtml = fs.readFileSync(indexPath, 'utf8');
         const meta = await buildProductOgMeta(slug, getPublicOrigin(req));
         const withOg = injectOgMetaIntoHtml(rawHtml, meta);
+        const withPwa = injectHostPwaTagsIntoHtml(withOg, resolveRequestHost(req));
         const transformed = await vite.transformIndexHtml(
           req.originalUrl,
-          withOg
+          withPwa
         );
         res
           .status(200)
@@ -48,6 +53,30 @@ async function startServer() {
     });
 
     app.use(vite.middlewares);
+
+    app.use('*', async (req: Request, res: Response, next) => {
+      const accept = req.headers.accept || '';
+      if (!accept.includes('text/html') || req.path.startsWith('/api')) {
+        next();
+        return;
+      }
+      const indexPath = path.resolve(process.cwd(), 'index.html');
+      if (!fs.existsSync(indexPath)) {
+        next();
+        return;
+      }
+      try {
+        const rawHtml = fs.readFileSync(indexPath, 'utf8');
+        const withPwa = injectHostPwaTagsIntoHtml(rawHtml, resolveRequestHost(req));
+        const transformed = await vite.transformIndexHtml(req.originalUrl, withPwa);
+        res
+          .status(200)
+          .setHeader('Content-Type', 'text/html; charset=utf-8')
+          .send(transformed);
+      } catch (err) {
+        next(err);
+      }
+    });
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(
@@ -56,10 +85,16 @@ async function startServer() {
         maxAge: '1h',
       })
     );
-    app.get('*', (_req: Request, res: Response) => {
+    app.get('*', (req: Request, res: Response) => {
       const indexPath = path.join(distDir, 'index.html');
       if (fs.existsSync(indexPath)) {
-        res.sendFile(indexPath);
+        const rawHtml = fs.readFileSync(indexPath, 'utf8');
+        const html = injectHostPwaTagsIntoHtml(rawHtml, resolveRequestHost(req));
+        res
+          .status(200)
+          .setHeader('Content-Type', 'text/html; charset=utf-8')
+          .setHeader('Cache-Control', 'no-cache, must-revalidate')
+          .send(html);
       } else {
         res.status(500).send('Application build not found. Run npm run build.');
       }

@@ -35,7 +35,9 @@ module.exports = __toCommonJS(vercelEntry_exports);
 
 // server/app.ts
 var import_config = require("dotenv/config");
-var import_express3 = __toESM(require("express"), 1);
+var import_fs5 = __toESM(require("fs"), 1);
+var import_path5 = __toESM(require("path"), 1);
+var import_express5 = __toESM(require("express"), 1);
 
 // server/firebaseAdmin.ts
 var import_app = require("firebase-admin/app");
@@ -204,6 +206,88 @@ function isFirestoreIamError(err) {
   return e.code === 7 || e.code === "PERMISSION_DENIED" || msg.includes("PERMISSION_DENIED") || msg.includes("Missing or insufficient permissions") || msg.includes("Could not load the default credentials");
 }
 
+// src/shared/domains.ts
+var import_meta2 = {};
+function readEnv(key) {
+  try {
+    const metaEnv = import_meta2?.env;
+    const fromVite = metaEnv?.[`VITE_${key}`] || metaEnv?.[key];
+    if (typeof fromVite === "string" && fromVite.trim()) {
+      return fromVite.trim();
+    }
+  } catch {
+  }
+  try {
+    if (typeof process !== "undefined" && process.env) {
+      const fromNode = process.env[key] || process.env[`VITE_${key}`];
+      if (typeof fromNode === "string" && fromNode.trim()) {
+        return fromNode.trim();
+      }
+    }
+  } catch {
+  }
+  return "";
+}
+function stripTrailingSlash(url) {
+  return url.replace(/\/+$/, "");
+}
+function normalizeOrigin(raw, fallbackHost) {
+  if (!raw || raw === "MY_APP_URL") {
+    return `https://${fallbackHost}`;
+  }
+  const clean = stripTrailingSlash(raw);
+  if (clean.startsWith("http://") || clean.startsWith("https://")) {
+    return clean;
+  }
+  return `https://${clean}`;
+}
+var SITE_DOMAIN = readEnv("SITE_DOMAIN").replace(/^https?:\/\//i, "").replace(/\/+$/, "") || "silvwear.emzt.cc";
+var PUBLIC_ORIGIN = normalizeOrigin(
+  readEnv("PUBLIC_ORIGIN") || readEnv("SITE_URL"),
+  SITE_DOMAIN
+);
+var ADMIN_ORIGIN = normalizeOrigin(
+  readEnv("ADMIN_ORIGIN"),
+  `admin.${SITE_DOMAIN}`
+);
+var WEBMAIL_ORIGIN = normalizeOrigin(
+  readEnv("WEBMAIL_ORIGIN"),
+  `webmail.${SITE_DOMAIN}`
+);
+var MAIL_DOMAIN = readEnv("MAIL_DOMAIN").replace(/^https?:\/\//i, "").replace(/\/+$/, "") || SITE_DOMAIN;
+var SUPPORT_EMAIL = readEnv("SUPPORT_EMAIL") || `support@${MAIL_DOMAIN}`;
+var ALLOWED_FROM_PREFIXES = [
+  "support",
+  "orders",
+  "hello",
+  "concierge",
+  "silvwear"
+];
+function buildMailAddress(prefix = "support") {
+  const cleanPrefix = prefix.trim().toLowerCase().replace(/[^a-z0-9._-]/g, "");
+  return `${cleanPrefix || "support"}@${MAIL_DOMAIN}`;
+}
+function detectHostMode(hostOrUrl) {
+  if (!hostOrUrl) return "store";
+  let hostname = String(hostOrUrl).trim().toLowerCase();
+  if (!hostname) return "store";
+  if (hostname.includes("://")) {
+    try {
+      hostname = new URL(hostname).hostname.toLowerCase();
+    } catch {
+      hostname = hostname.replace(/^https?:\/\//, "").split("/")[0] || "";
+    }
+  } else {
+    hostname = hostname.split("/")[0] || "";
+  }
+  hostname = hostname.split(":")[0]?.trim() || "";
+  if (!hostname) return "store";
+  const firstLabel = hostname.split(".")[0] || "";
+  if (firstLabel === "admin") return "admin";
+  if (firstLabel === "webmail") return "webmail";
+  return "store";
+}
+
 // server/middleware.ts
 function getAdminAllowlist() {
   const envRaw = process.env.ADMIN_EMAILS?.trim();
@@ -229,12 +313,16 @@ function securityHeaders(req, res, next) {
     "img-src 'self' data: blob: https:",
     "connect-src 'self' https://api.cloudinary.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://api.korapay.com https://*.firebaseapp.com https://apis.google.com",
     "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://checkout.korapay.com",
+    "worker-src 'self'",
+    "manifest-src 'self'",
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self' https://checkout.korapay.com"
   ].join("; ");
   res.setHeader("Content-Security-Policy", csp);
-  if (req.path.startsWith("/admin") || req.path.startsWith("/api/admin")) {
+  const reqHost = req.headers["x-forwarded-host"]?.split(",")[0] || req.get("host") || "";
+  const hostMode = detectHostMode(reqHost);
+  if (hostMode === "admin" || hostMode === "webmail" || req.path.startsWith("/admin") || req.path.startsWith("/api/admin")) {
     res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
   }
   next();
@@ -266,39 +354,88 @@ function createRateLimiter(options) {
     next();
   };
 }
+async function verifyBearerToken(req, res) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    res.status(401).json({ error: "Authentication required." });
+    return null;
+  }
+  const token = authHeader.slice(7).trim();
+  if (!token) {
+    res.status(401).json({ error: "Missing authentication token." });
+    return null;
+  }
+  const decoded = await adminAuth.verifyIdToken(token);
+  const email = (decoded.email || "").toLowerCase();
+  const signInProvider = decoded.firebase?.sign_in_provider;
+  if (signInProvider && signInProvider !== "password" && !decoded.email_verified) {
+    res.status(401).json({
+      error: "Email verification is required for access.",
+      code: "EMAIL_UNVERIFIED"
+    });
+    return null;
+  }
+  return {
+    email,
+    uid: decoded.uid,
+    name: typeof decoded.name === "string" ? decoded.name : void 0
+  };
+}
 async function requireAdmin(req, res, next) {
   try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith("Bearer ")) {
-      res.status(401).json({ error: "Authentication required." });
-      return;
-    }
-    const token = authHeader.slice(7).trim();
-    if (!token) {
-      res.status(401).json({ error: "Missing authentication token." });
-      return;
-    }
-    const decoded = await adminAuth.verifyIdToken(token);
-    const email = (decoded.email || "").toLowerCase();
+    const user = await verifyBearerToken(req, res);
+    if (!user) return;
     const allowlist = getAdminAllowlist();
-    if (!email || !allowlist.includes(email)) {
+    if (!user.email || !allowlist.includes(user.email)) {
       res.status(401).json({
         error: "Access denied. This account is not authorized as a store administrator.",
         code: "ADMIN_FORBIDDEN"
       });
       return;
     }
-    const signInProvider = decoded.firebase?.sign_in_provider;
-    if (signInProvider && signInProvider !== "password" && !decoded.email_verified) {
-      res.status(401).json({
-        error: "Email verification is required for administrator access.",
-        code: "EMAIL_UNVERIFIED"
-      });
+    req.adminEmail = user.email;
+    req.adminUid = user.uid;
+    req.adminName = user.name || user.email.split("@")[0];
+    req.isOwner = true;
+    req.userRole = "owner";
+    next();
+  } catch {
+    res.status(401).json({ error: "Invalid or expired session. Please sign in again." });
+  }
+}
+async function requireTeamOrAdmin(req, res, next) {
+  try {
+    const user = await verifyBearerToken(req, res);
+    if (!user) return;
+    const allowlist = getAdminAllowlist();
+    if (user.email && allowlist.includes(user.email)) {
+      req.adminEmail = user.email;
+      req.adminUid = user.uid;
+      req.adminName = user.name || user.email.split("@")[0];
+      req.isOwner = true;
+      req.userRole = "owner";
+      next();
       return;
     }
-    req.adminEmail = email;
-    req.adminUid = decoded.uid;
-    next();
+    if (user.email) {
+      const teamSnap = await adminDb.collection("mail_team_members").where("email", "==", user.email).limit(1).get();
+      if (!teamSnap.empty) {
+        const member = teamSnap.docs[0].data();
+        if (member.active) {
+          req.adminEmail = user.email;
+          req.adminUid = user.uid;
+          req.adminName = member.name || user.name || user.email.split("@")[0];
+          req.isOwner = false;
+          req.userRole = "team";
+          next();
+          return;
+        }
+      }
+    }
+    res.status(401).json({
+      error: "Access denied. Ask the store owner to grant webmail team access.",
+      code: "TEAM_FORBIDDEN"
+    });
   } catch {
     res.status(401).json({ error: "Invalid or expired session. Please sign in again." });
   }
@@ -1105,16 +1242,25 @@ async function testKorapayConnection(secretKey) {
       {
         method: "GET",
         headers: {
-          Authorization: `Bearer ${secretKey}`,
+          Authorization: `Bearer ${secretKey.trim()}`,
           Accept: "application/json"
         },
         signal: AbortSignal.timeout(1e4)
       }
     );
-    if (res.status === 401 || res.status === 403) {
+    const json = await res.json().catch(() => null);
+    const rawDetail = typeof json?.message === "string" ? json.message.trim() : typeof json?.error === "string" ? json.error.trim() : "";
+    const detail = rawDetail ? `: ${rawDetail.slice(0, 140)}` : "";
+    if (res.status === 401) {
       return {
         ok: false,
-        message: "Authentication failed. Check your Korapay secret key and mode."
+        message: `Korapay rejected this secret key (401${detail}). Re-copy your active Live Secret Key from Korapay Dashboard \u2192 Settings \u2192 API Configuration (keys can change after business approval).`
+      };
+    }
+    if (res.status === 403) {
+      return {
+        ok: false,
+        message: `Korapay blocked this key (403${detail}). Check IP Whitelisting or Live API permissions in your Korapay Dashboard security settings.`
       };
     }
     if (res.status === 404 || res.status === 400 || res.ok) {
@@ -1125,13 +1271,1082 @@ async function testKorapayConnection(secretKey) {
     }
     return {
       ok: false,
-      message: `Korapay returned unexpected status (${res.status}).`
+      message: `Korapay returned unexpected status (${res.status}${detail}).`
     };
   } catch {
     return {
       ok: false,
       message: "Could not reach Korapay API. Check network connectivity."
     };
+  }
+}
+
+// server/mail/mailService.ts
+var import_crypto4 = __toESM(require("crypto"), 1);
+
+// src/shared/emailText.ts
+var NAMED_ENTITIES = {
+  nbsp: " ",
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  "#39": "'",
+  "#x27": "'",
+  ldquo: "\u201C",
+  rdquo: "\u201D",
+  lsquo: "\u2018",
+  rsquo: "\u2019",
+  mdash: "\u2014",
+  ndash: "\u2013",
+  hellip: "\u2026",
+  bull: "\u2022",
+  middot: "\xB7",
+  copy: "\xA9",
+  reg: "\xAE",
+  trade: "\u2122",
+  euro: "\u20AC",
+  pound: "\xA3",
+  yen: "\xA5"
+};
+function decodeHtmlEntities(input) {
+  if (!input) return "";
+  let current = String(input);
+  for (let pass = 0; pass < 3; pass++) {
+    const next = current.replace(
+      /&(#x[0-9a-fA-F]{1,6}|#[0-9]{1,7}|[a-zA-Z]{2,12});/g,
+      (match, entity) => {
+        const lower = entity.toLowerCase();
+        if (lower in NAMED_ENTITIES) {
+          return NAMED_ENTITIES[lower];
+        }
+        if (lower.startsWith("#x")) {
+          const code = Number.parseInt(lower.slice(2), 16);
+          if (Number.isFinite(code) && code > 0 && code <= 1114111) {
+            return code === 160 ? " " : String.fromCodePoint(code);
+          }
+        } else if (lower.startsWith("#")) {
+          const code = Number.parseInt(lower.slice(1), 10);
+          if (Number.isFinite(code) && code > 0 && code <= 1114111) {
+            return code === 160 ? " " : String.fromCodePoint(code);
+          }
+        }
+        return match;
+      }
+    );
+    if (next === current) break;
+    current = next;
+  }
+  return current.replace(/\u00A0/g, " ");
+}
+function htmlEmailToCleanText(html) {
+  if (!html) return "";
+  let text = String(html);
+  text = text.replace(/<!--[\s\S]*?-->/g, " ").replace(/<(script|style|head|title|meta|link|object|iframe)[^>]*>[\s\S]*?<\/\1>/gi, " ");
+  text = text.replace(
+    /<a\b[^>]*href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a>/gi,
+    (_m, q1, q2, q3, inner) => {
+      const href = decodeHtmlEntities((q1 || q2 || q3 || "").trim());
+      const cleanInner = decodeHtmlEntities(inner.replace(/<[^>]+>/g, "")).trim();
+      const safeHref = /^https?:\/\//i.test(href) || /^mailto:/i.test(href) ? href : "";
+      if (!safeHref) return cleanInner;
+      if (!cleanInner) return safeHref;
+      if (cleanInner.includes(safeHref) || safeHref.includes(cleanInner)) {
+        return cleanInner;
+      }
+      if (safeHref.toLowerCase().startsWith("mailto:")) {
+        return cleanInner;
+      }
+      return `${cleanInner} (${safeHref})`;
+    }
+  );
+  text = text.replace(/<br\s*\/?>/gi, "\n").replace(/<\/(p|div|section|article|header|footer|h[1-6]|tr|blockquote)>/gi, "\n\n").replace(/<li\b[^>]*>/gi, "\n\u2022 ").replace(/<hr\b[^>]*>/gi, "\n---\n");
+  text = text.replace(/<[^>]+>/g, "");
+  text = decodeHtmlEntities(text);
+  return normalizeEmailPlainText(text);
+}
+function normalizeEmailPlainText(input) {
+  const decoded = decodeHtmlEntities(input || "");
+  return decoded.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+function extractEmailDisplayText(textBody, htmlBody) {
+  const normalizedText = normalizeEmailPlainText(textBody || "");
+  if (normalizedText) {
+    return normalizedText;
+  }
+  return htmlEmailToCleanText(htmlBody || "");
+}
+function splitQuotedReply(text) {
+  const clean = normalizeEmailPlainText(text);
+  if (!clean) return { main: "", quoted: "" };
+  const lines = clean.split("\n");
+  let splitIdx = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    const isGmailAttribution = /^On\s.+wrote:$/i.test(line) || /^On\s.+/i.test(line) && i + 1 < lines.length && /wrote:$/i.test(lines[i + 1].trim());
+    const isOutlookDivider = /^-{2,}\s*Original Message\s*-{2,}$/i.test(line) || /^_{4,}$/.test(line) || /^From:\s/i.test(line) && i + 1 < lines.length && /^(Sent|Date|To):/i.test(lines[i + 1].trim());
+    if (isGmailAttribution || isOutlookDivider) {
+      splitIdx = i;
+      break;
+    }
+    if (line.startsWith(">") && i > 0) {
+      const remaining = lines.slice(i).filter((l) => l.trim().length > 0);
+      if (remaining.length > 0 && remaining.every((l) => l.trim().startsWith(">"))) {
+        splitIdx = i;
+        break;
+      }
+    }
+  }
+  if (splitIdx === -1) {
+    return { main: clean, quoted: "" };
+  }
+  const main = lines.slice(0, splitIdx).join("\n").trim();
+  const quoted = lines.slice(splitIdx).join("\n").trim();
+  if (!main) {
+    return { main: clean, quoted: "" };
+  }
+  return { main, quoted };
+}
+function makeEmailSnippet(textBody, htmlBody, maxLen = 140) {
+  const full = extractEmailDisplayText(textBody, htmlBody);
+  const { main } = splitQuotedReply(full);
+  const singleLine = (main || full).replace(/\s+/g, " ").trim();
+  if (singleLine.length <= maxLen) return singleLine;
+  return `${singleLine.slice(0, maxLen - 1).trimEnd()}\u2026`;
+}
+function normalizeThreadSubject(raw) {
+  return decodeHtmlEntities(raw || "").replace(/^((re|fwd?|aw|sv|vs):\s*)+/i, "").replace(/\s+/g, " ").trim();
+}
+
+// server/mail/pushService.ts
+var import_crypto2 = __toESM(require("crypto"), 1);
+var webpushPkg = __toESM(require("web-push"), 1);
+var webpush = webpushPkg.default && typeof webpushPkg.default?.setVapidDetails === "function" ? webpushPkg.default : webpushPkg;
+var vapidConfigured = false;
+function getVapidConfig() {
+  const publicKey = process.env.VAPID_PUBLIC_KEY?.trim() || process.env.VITE_VAPID_PUBLIC_KEY?.trim() || "";
+  const privateKey = process.env.VAPID_PRIVATE_KEY?.trim() || "";
+  const subject = process.env.VAPID_SUBJECT?.trim() || `mailto:${SUPPORT_EMAIL}`;
+  if (!publicKey || !privateKey) {
+    return null;
+  }
+  if (!vapidConfigured) {
+    webpush.setVapidDetails(subject, publicKey, privateKey);
+    vapidConfigured = true;
+  }
+  return { publicKey, privateKey, subject };
+}
+function getPublicVapidKey() {
+  const key = process.env.VAPID_PUBLIC_KEY?.trim() || process.env.VITE_VAPID_PUBLIC_KEY?.trim() || "";
+  return key || null;
+}
+async function savePushSubscription(params) {
+  const now = Date.now();
+  const id = import_crypto2.default.createHash("sha256").update(params.endpoint).digest("hex").slice(0, 32);
+  const record = {
+    id,
+    email: params.email.trim().toLowerCase(),
+    endpoint: params.endpoint,
+    keys: params.keys,
+    ...params.userAgent ? { userAgent: params.userAgent.slice(0, 200) } : {},
+    ...params.host ? { host: params.host.slice(0, 120) } : {},
+    createdAt: now,
+    updatedAt: now
+  };
+  await adminDb.collection("push_subscriptions").doc(id).set(record, { merge: true });
+  return record;
+}
+async function removePushSubscription(endpoint) {
+  const id = import_crypto2.default.createHash("sha256").update(endpoint).digest("hex").slice(0, 32);
+  await adminDb.collection("push_subscriptions").doc(id).delete().catch(() => {
+  });
+}
+async function sendPushNotificationToEmails(targetEmails, payload) {
+  const cfg = getVapidConfig();
+  if (!cfg || targetEmails.length === 0) {
+    return { sent: 0, failed: 0 };
+  }
+  const normalizedTargets = new Set(
+    targetEmails.map((e) => e.trim().toLowerCase()).filter(Boolean)
+  );
+  if (normalizedTargets.size === 0) {
+    return { sent: 0, failed: 0 };
+  }
+  const snap = await adminDb.collection("push_subscriptions").get();
+  const matching = snap.docs.map((d) => d.data()).filter((sub) => normalizedTargets.has(sub.email?.toLowerCase()));
+  if (matching.length === 0) {
+    return { sent: 0, failed: 0 };
+  }
+  const messageJson = JSON.stringify({
+    title: payload.title,
+    body: payload.body,
+    url: payload.url || (payload.threadId ? `${WEBMAIL_ORIGIN}/?thread=${encodeURIComponent(payload.threadId)}` : WEBMAIL_ORIGIN),
+    tag: payload.tag || (payload.threadId ? `mail-${payload.threadId}` : "silv-mail"),
+    icon: "/pwa/mail-192.png",
+    badge: "/pwa/mail-192.png"
+  });
+  let sent = 0;
+  let failed = 0;
+  await Promise.all(
+    matching.map(async (sub) => {
+      try {
+        await webpush.sendNotification(
+          {
+            endpoint: sub.endpoint,
+            keys: sub.keys
+          },
+          messageJson
+        );
+        sent++;
+      } catch (err) {
+        failed++;
+        const statusCode = err?.statusCode;
+        if (statusCode === 404 || statusCode === 410) {
+          await adminDb.collection("push_subscriptions").doc(sub.id).delete().catch(() => {
+          });
+        }
+      }
+    })
+  );
+  return { sent, failed };
+}
+
+// server/mail/resendClient.ts
+var import_crypto3 = __toESM(require("crypto"), 1);
+function getResendApiKey() {
+  const key = process.env.RESEND_API_KEY?.trim();
+  return key || null;
+}
+function isResendConfigured() {
+  return Boolean(getResendApiKey());
+}
+function verifySvixWebhookSignature(params) {
+  const secretRaw = (params.secret || process.env.RESEND_WEBHOOK_SECRET || "").trim();
+  if (!secretRaw || !params.svixId || !params.svixTimestamp || !params.svixSignature) {
+    return false;
+  }
+  const tsNum = Number(params.svixTimestamp);
+  if (!Number.isFinite(tsNum)) {
+    return false;
+  }
+  const nowSec = Math.floor(Date.now() / 1e3);
+  if (Math.abs(nowSec - tsNum) > 300) {
+    return false;
+  }
+  const keyBase64 = secretRaw.startsWith("whsec_") ? secretRaw.slice(6) : secretRaw;
+  let secretBytes;
+  try {
+    secretBytes = Buffer.from(keyBase64, "base64");
+  } catch {
+    return false;
+  }
+  if (secretBytes.length === 0) return false;
+  const bodyStr = Buffer.isBuffer(params.rawBody) ? params.rawBody.toString("utf8") : params.rawBody;
+  const signedContent = `${params.svixId}.${params.svixTimestamp}.${bodyStr}`;
+  const expectedSig = import_crypto3.default.createHmac("sha256", secretBytes).update(signedContent).digest("base64");
+  const expectedBuf = Buffer.from(expectedSig, "utf8");
+  const candidates = params.svixSignature.trim().split(/\s+/);
+  for (const entry of candidates) {
+    const commaIdx = entry.indexOf(",");
+    if (commaIdx === -1) continue;
+    const version = entry.slice(0, commaIdx);
+    const sigValue = entry.slice(commaIdx + 1);
+    if (version !== "v1" || !sigValue) continue;
+    const actualBuf = Buffer.from(sigValue, "utf8");
+    if (actualBuf.length === expectedBuf.length && import_crypto3.default.timingSafeEqual(actualBuf, expectedBuf)) {
+      return true;
+    }
+  }
+  return false;
+}
+async function sendResendEmail(options) {
+  const apiKey = getResendApiKey();
+  if (!apiKey) {
+    throw new Error(
+      "RESEND_API_KEY is not configured in environment variables."
+    );
+  }
+  const fromAddress = options.from?.trim() || `Silv Wears <${SUPPORT_EMAIL}>`;
+  const body = {
+    from: fromAddress,
+    to: options.to,
+    subject: options.subject,
+    text: options.text
+  };
+  if (options.cc && options.cc.length > 0) body.cc = options.cc;
+  if (options.replyTo) body.reply_to = options.replyTo;
+  if (options.html) body.html = options.html;
+  if (options.headers && Object.keys(options.headers).length > 0) {
+    body.headers = options.headers;
+  }
+  if (options.attachments && options.attachments.length > 0) {
+    body.attachments = options.attachments;
+  }
+  if (options.tags && options.tags.length > 0) {
+    body.tags = options.tags.map((t) => ({
+      name: t.name.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64),
+      value: t.value.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64)
+    }));
+  }
+  const res = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(body)
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.id) {
+    throw new Error(
+      data?.message || `Resend send failed (HTTP ${res.status})`
+    );
+  }
+  return { id: data.id };
+}
+async function fetchResendReceivedEmail(emailId) {
+  const apiKey = getResendApiKey();
+  if (!apiKey) return null;
+  const res = await fetch(
+    `https://api.resend.com/emails/receiving/${encodeURIComponent(emailId)}`,
+    {
+      headers: { Authorization: `Bearer ${apiKey}` }
+    }
+  );
+  if (!res.ok) return null;
+  const data = await res.json().catch(() => null);
+  return data;
+}
+async function fetchResendReceivedAttachments(emailId) {
+  const apiKey = getResendApiKey();
+  if (!apiKey) return [];
+  const res = await fetch(
+    `https://api.resend.com/emails/receiving/${encodeURIComponent(emailId)}/attachments`,
+    {
+      headers: { Authorization: `Bearer ${apiKey}` }
+    }
+  );
+  if (!res.ok) return [];
+  const data = await res.json().catch(() => null);
+  return Array.isArray(data?.data) ? data.data : [];
+}
+function getUnsubscribeHmacSecret() {
+  const explicit = process.env.UNSUBSCRIBE_SECRET?.trim() || process.env.ENCRYPTION_KEY?.trim() || process.env.RESEND_WEBHOOK_SECRET?.trim();
+  if (explicit && explicit.length >= 16) return explicit;
+  return `sw-unsub-${MAIL_DOMAIN}-${process.env.FIREBASE_PROJECT_ID || "local"}`;
+}
+function signUnsubscribeToken(email) {
+  const cleanEmail = email.trim().toLowerCase();
+  const payloadB64 = Buffer.from(cleanEmail, "utf8").toString("base64url");
+  const sig = import_crypto3.default.createHmac("sha256", getUnsubscribeHmacSecret()).update(payloadB64).digest("base64url");
+  return `${payloadB64}.${sig}`;
+}
+function verifyUnsubscribeToken(token) {
+  const trimmed = String(token || "").trim();
+  const dotIdx = trimmed.indexOf(".");
+  if (dotIdx <= 0) return null;
+  const payloadB64 = trimmed.slice(0, dotIdx);
+  const sig = trimmed.slice(dotIdx + 1);
+  if (!payloadB64 || !sig) return null;
+  const expected = import_crypto3.default.createHmac("sha256", getUnsubscribeHmacSecret()).update(payloadB64).digest("base64url");
+  const sigBuf = Buffer.from(sig, "utf8");
+  const expBuf = Buffer.from(expected, "utf8");
+  if (sigBuf.length !== expBuf.length || !import_crypto3.default.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const email = Buffer.from(payloadB64, "base64url").toString("utf8").trim().toLowerCase();
+    if (!email || !email.includes("@") || email.length > 180) return null;
+    return email;
+  } catch {
+    return null;
+  }
+}
+function buildUnsubscribeUrl(email) {
+  const token = signUnsubscribeToken(email);
+  return `${PUBLIC_ORIGIN}/api/unsubscribe?token=${encodeURIComponent(token)}`;
+}
+function signOrderReviewToken(payload) {
+  const clean = {
+    orderId: String(payload.orderId || "").trim(),
+    orderNo: String(payload.orderNo || "").trim(),
+    email: String(payload.email || "").trim().toLowerCase()
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(clean), "utf8").toString("base64url");
+  const sig = import_crypto3.default.createHmac("sha256", getUnsubscribeHmacSecret()).update(`rev.${payloadB64}`).digest("base64url");
+  return `${payloadB64}.${sig}`;
+}
+function verifyOrderReviewToken(token) {
+  const trimmed = String(token || "").trim();
+  const dotIdx = trimmed.indexOf(".");
+  if (dotIdx <= 0) return null;
+  const payloadB64 = trimmed.slice(0, dotIdx);
+  const sig = trimmed.slice(dotIdx + 1);
+  if (!payloadB64 || !sig) return null;
+  const expected = import_crypto3.default.createHmac("sha256", getUnsubscribeHmacSecret()).update(`rev.${payloadB64}`).digest("base64url");
+  const sigBuf = Buffer.from(sig, "utf8");
+  const expBuf = Buffer.from(expected, "utf8");
+  if (sigBuf.length !== expBuf.length || !import_crypto3.default.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(payloadB64, "base64url").toString("utf8")
+    );
+    const orderId = String(parsed.orderId || "").trim();
+    const orderNo = String(parsed.orderNo || "").trim();
+    const email = String(parsed.email || "").trim().toLowerCase();
+    if (!orderId || !orderNo || !email || !email.includes("@")) {
+      return null;
+    }
+    return { orderId, orderNo, email };
+  } catch {
+    return null;
+  }
+}
+function buildOrderReviewUrl(params) {
+  const token = signOrderReviewToken({
+    orderId: params.orderId,
+    orderNo: params.orderNo,
+    email: params.email
+  });
+  const starsSuffix = params.stars && params.stars >= 1 && params.stars <= 5 ? `&stars=${Math.round(params.stars)}` : "";
+  return `${PUBLIC_ORIGIN}/review?token=${encodeURIComponent(token)}${starsSuffix}`;
+}
+
+// server/mail/mailService.ts
+var STALE_THREAD_HOURS = 48;
+var STALE_THREAD_MS = STALE_THREAD_HOURS * 60 * 60 * 1e3;
+function parseEmailHeaderAddress(raw) {
+  const clean = decodeHtmlEntities(String(raw || "")).trim();
+  const angleMatch = clean.match(/^(.*?)\s*<([^<>\s]+@[^<>\s]+)>$/);
+  if (angleMatch) {
+    const name = angleMatch[1].replace(/^["']|["']$/g, "").trim();
+    const email2 = angleMatch[2].trim().toLowerCase();
+    return { email: email2, name: name || email2.split("@")[0] || email2 };
+  }
+  const simpleMatch = clean.match(/([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/);
+  const email = (simpleMatch?.[1] || clean).trim().toLowerCase();
+  return { email, name: email.split("@")[0] || email };
+}
+function normalizeMessageIdHeader(raw) {
+  return String(raw || "").trim().replace(/^<+|>+$/g, "").slice(0, 240);
+}
+function parseReferencesHeader(raw) {
+  if (!raw) return [];
+  const text = Array.isArray(raw) ? raw.join(" ") : String(raw);
+  const ids = [];
+  for (const part of text.split(/\s+/)) {
+    const norm = normalizeMessageIdHeader(part);
+    if (norm && norm.includes("@") && !ids.includes(norm)) {
+      ids.push(norm);
+    }
+  }
+  return ids.slice(-20);
+}
+function computeIsThreadStale(thread, now = Date.now()) {
+  if (thread.status !== "open") return false;
+  if (thread.lastDirection !== "inbound") return false;
+  return now - (thread.lastMessageAt || 0) >= STALE_THREAD_MS;
+}
+async function getAllNotifyTargets() {
+  const targets = new Set(getAdminAllowlist());
+  try {
+    const snap = await adminDb.collection("mail_team_members").where("active", "==", true).get();
+    for (const d of snap.docs) {
+      const m = d.data();
+      if (m.email) targets.add(m.email.toLowerCase());
+    }
+  } catch {
+  }
+  return Array.from(targets);
+}
+async function notifyInboundMailTargets(params) {
+  const targets = params.assignedToEmail ? Array.from(/* @__PURE__ */ new Set([...getAdminAllowlist(), params.assignedToEmail.toLowerCase()])) : await getAllNotifyTargets();
+  await sendPushNotificationToEmails(targets, {
+    title: `New message from ${params.fromDisplay}`,
+    body: `${params.subject} \u2014 ${params.snippet}`.slice(0, 140),
+    threadId: params.threadId,
+    url: `${WEBMAIL_ORIGIN}/?thread=${encodeURIComponent(params.threadId)}`,
+    tag: `inbound-${params.threadId}`
+  }).catch(() => {
+  });
+}
+async function findOrCreateInboundThread(params) {
+  const candidateRefs = Array.from(
+    new Set(
+      [
+        ...params.inReplyTo ? [normalizeMessageIdHeader(params.inReplyTo)] : [],
+        ...(params.references || []).map(normalizeMessageIdHeader)
+      ].filter(Boolean)
+    )
+  ).slice(0, 10);
+  if (candidateRefs.length > 0) {
+    const byThreadRef = await adminDb.collection("mail_threads").where("rfcReferences", "array-contains-any", candidateRefs).limit(1).get();
+    if (!byThreadRef.empty) {
+      const doc = byThreadRef.docs[0];
+      return {
+        threadId: doc.id,
+        existingThread: { ...doc.data(), id: doc.id }
+      };
+    }
+    const byMsgRef = await adminDb.collection("mail_messages").where("rfcMessageId", "in", candidateRefs).limit(1).get();
+    if (!byMsgRef.empty) {
+      const msgThreadId = byMsgRef.docs[0].data().threadId;
+      if (msgThreadId) {
+        const tSnap = await adminDb.collection("mail_threads").doc(msgThreadId).get();
+        if (tSnap.exists) {
+          return {
+            threadId: tSnap.id,
+            existingThread: { ...tSnap.data(), id: tSnap.id }
+          };
+        }
+      }
+    }
+  }
+  const cleanSubjectNorm = normalizeThreadSubject(params.subject).toLowerCase();
+  const byEmail = await adminDb.collection("mail_threads").where("customerEmail", "==", params.customerEmail.toLowerCase()).limit(25).get();
+  const matchingDoc = byEmail.docs.map((d) => ({ ...d.data(), id: d.id })).sort((a, b) => (b.lastMessageAt || 0) - (a.lastMessageAt || 0)).find(
+    (t) => normalizeThreadSubject(t.subject).toLowerCase() === cleanSubjectNorm
+  );
+  if (matchingDoc) {
+    return { threadId: matchingDoc.id, existingThread: matchingDoc };
+  }
+  const newId = `thr-${import_crypto4.default.randomBytes(6).toString("hex")}`;
+  return { threadId: newId, existingThread: null };
+}
+function escapeHtmlForEmail(raw) {
+  return String(raw || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function buildBrandEmailLogoLockup(storeName) {
+  const escapedBrand = escapeHtmlForEmail(storeName || "Silv Wears");
+  const logoSrc = escapeHtmlForEmail(`${PUBLIC_ORIGIN}/favicon-192x192.png`);
+  const storeHref = escapeHtmlForEmail(PUBLIC_ORIGIN);
+  return `<table role="presentation" style="border-collapse:collapse;">
+    <tr>
+      <td style="padding-right:10px;vertical-align:middle;">
+        <a href="${storeHref}" style="text-decoration:none;">
+          <img src="${logoSrc}" alt="${escapedBrand}" width="28" height="28" style="display:block;width:28px;height:28px;border-radius:7px;border:0;" />
+        </a>
+      </td>
+      <td style="vertical-align:middle;">
+        <a href="${storeHref}" style="color:#FFFFFF;text-decoration:none;font-size:18px;font-weight:800;letter-spacing:-0.02em;">
+          ${escapedBrand}
+        </a>
+      </td>
+    </tr>
+  </table>`;
+}
+function buildBrandedEmailHtml(params) {
+  const escapedBrand = escapeHtmlForEmail(params.storeName || "Silv Wears");
+  const brandLockup = buildBrandEmailLogoLockup(params.storeName || "Silv Wears");
+  const escapedHeading = params.heading ? escapeHtmlForEmail(params.heading) : "";
+  const paragraphs = params.bodyText.replace(/\r\n/g, "\n").split(/\n{2,}/).map((p) => p.trim()).filter(Boolean).map(
+    (p) => `<p style="margin:0 0 14px;color:#E6EAF2;font-size:15px;line-height:1.6;">${escapeHtmlForEmail(p).replace(/\n/g, "<br />")}</p>`
+  ).join("");
+  const ctaBlock = params.ctaLabel && params.ctaUrl ? `<div style="margin:22px 0 8px;">
+           <a href="${escapeHtmlForEmail(params.ctaUrl)}" style="display:inline-block;background:#8D9BFF;color:#111522;text-decoration:none;font-weight:700;font-size:14px;padding:12px 22px;border-radius:10px;">
+             ${escapeHtmlForEmail(params.ctaLabel)}
+           </a>
+         </div>` : "";
+  const unsubBlock = params.unsubscribeUrl ? `<p style="margin:12px 0 0;font-size:12px;color:#8E96AB;">
+         Don&rsquo;t want store updates? <a href="${escapeHtmlForEmail(params.unsubscribeUrl)}" style="color:#8D9BFF;text-decoration:underline;">Unsubscribe in one click</a>.
+       </p>` : "";
+  return `<!doctype html>
+<html lang="en">
+  <body style="margin:0;padding:24px 12px;background:#0D101B;color:#EEF0F5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+    <div style="max-width:580px;margin:0 auto;background:#161B2B;border:1px solid #2A3248;border-radius:18px;overflow:hidden;">
+      <div style="padding:18px 24px;border-bottom:1px solid #2A3248;">
+        ${brandLockup}
+      </div>
+      <div style="padding:24px;">
+        ${escapedHeading ? `<h1 style="margin:0 0 14px;font-size:20px;line-height:1.25;color:#FFFFFF;">${escapedHeading}</h1>` : ""}
+        ${paragraphs}
+        ${ctaBlock}
+      </div>
+      <div style="padding:16px 24px;background:#111522;border-top:1px solid #2A3248;font-size:12px;color:#8E96AB;">
+        <p style="margin:0;">
+          Sent by ${escapedBrand} &middot; Need help? <a href="mailto:${escapeHtmlForEmail(SUPPORT_EMAIL)}" style="color:#8D9BFF;text-decoration:none;">${escapeHtmlForEmail(SUPPORT_EMAIL)}</a> &middot; <a href="${escapeHtmlForEmail(PUBLIC_ORIGIN)}" style="color:#8D9BFF;text-decoration:none;">Visit store</a>
+        </p>
+        ${unsubBlock}
+      </div>
+    </div>
+  </body>
+</html>`;
+}
+function formatDeliveryAddressForEmail(order) {
+  const addr = order.deliveryAddress;
+  if (addr) {
+    const parts = [
+      addr.street,
+      addr.city,
+      addr.lga ? `${addr.lga} LGA` : "",
+      addr.state ? `${addr.state} State` : ""
+    ].filter(Boolean);
+    const base = parts.join(", ");
+    return addr.landmark ? `${base} (Landmark: ${addr.landmark})` : base;
+  }
+  return order.note?.trim() || "";
+}
+function buildOrderConfirmationEmailHtml(order, storeName) {
+  const brand = escapeHtmlForEmail(storeName || "Silv Wears");
+  const firstName = escapeHtmlForEmail(
+    order.customerName?.trim().split(/\s+/)[0] || "there"
+  );
+  const orderNo = escapeHtmlForEmail(order.orderNo);
+  const orderDate = escapeHtmlForEmail(
+    new Date(order.createdAt || Date.now()).toLocaleDateString("en-US", {
+      day: "numeric",
+      month: "short",
+      year: "numeric"
+    })
+  );
+  const paymentLabel = escapeHtmlForEmail(
+    order.paymentMethod || "Confirmed Payment"
+  );
+  const subtotal = order.subtotalCents ?? order.totalCents;
+  const discount = order.discountCents || 0;
+  const deliveryLine = formatDeliveryAddressForEmail(order);
+  const itemRowsHtml = order.items.map((item) => {
+    const opts = [
+      item.size ? `Size ${item.size}` : "",
+      item.color ? item.color : ""
+    ].filter(Boolean).join(" \xB7 ");
+    const lineTotal = formatMoney(item.priceCents * item.qty, order.currency);
+    return `<tr>
+        <td style="padding:12px 0;border-bottom:1px solid #242B40;vertical-align:top;">
+          <div style="font-size:14px;font-weight:600;color:#EEF0F5;">${escapeHtmlForEmail(item.name)}</div>
+          ${opts ? `<div style="margin-top:2px;font-size:12px;color:#9AA3B8;">${escapeHtmlForEmail(opts)}</div>` : ""}
+        </td>
+        <td style="padding:12px 8px;border-bottom:1px solid #242B40;text-align:center;font-size:13px;color:#C7CEE0;vertical-align:top;white-space:nowrap;">
+          &times;${item.qty}
+        </td>
+        <td style="padding:12px 0;border-bottom:1px solid #242B40;text-align:right;font-size:14px;font-weight:600;color:#EEF0F5;vertical-align:top;white-space:nowrap;font-variant-numeric:tabular-nums;">
+          ${escapeHtmlForEmail(lineTotal)}
+        </td>
+      </tr>`;
+  }).join("");
+  return `<!doctype html>
+<html lang="en">
+  <body style="margin:0;padding:24px 12px;background:#0D101B;color:#EEF0F5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+    <div style="max-width:600px;margin:0 auto;background:#161B2B;border:1px solid #2A3248;border-radius:18px;overflow:hidden;">
+      <table role="presentation" style="width:100%;border-collapse:collapse;border-bottom:1px solid #2A3248;">
+        <tr>
+          <td style="padding:18px 24px;">
+            ${buildBrandEmailLogoLockup(storeName || "Silv Wears")}
+          </td>
+          <td style="padding:20px 24px;text-align:right;">
+            <span style="display:inline-block;padding:4px 10px;border-radius:999px;background:rgba(46,158,107,0.16);border:1px solid rgba(46,158,107,0.45);color:#4ADE80;font-size:11px;font-weight:700;letter-spacing:0.05em;">
+              PAYMENT CONFIRMED
+            </span>
+          </td>
+        </tr>
+      </table>
+
+      <div style="padding:24px;">
+        <h1 style="margin:0 0 8px;font-size:22px;line-height:1.25;color:#FFFFFF;">
+          Thank you, ${firstName}.
+        </h1>
+        <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#B4BCD0;">
+          Your payment has been received and order <strong style="color:#FFFFFF;">${orderNo}</strong> is confirmed. We&rsquo;re preparing your pieces now.
+        </p>
+
+        <table role="presentation" style="width:100%;border-collapse:collapse;background:#111522;border:1px solid #242B40;border-radius:12px;margin-bottom:20px;">
+          <tr>
+            <td style="padding:12px 16px;font-size:12px;color:#8E96AB;">
+              Order Number<br />
+              <strong style="font-size:14px;color:#FFFFFF;font-variant-numeric:tabular-nums;">${orderNo}</strong>
+            </td>
+            <td style="padding:12px 16px;font-size:12px;color:#8E96AB;">
+              Date<br />
+              <strong style="font-size:13px;color:#EEF0F5;">${orderDate}</strong>
+            </td>
+            <td style="padding:12px 16px;font-size:12px;color:#8E96AB;text-align:right;">
+              Method<br />
+              <strong style="font-size:13px;color:#EEF0F5;">${paymentLabel}</strong>
+            </td>
+          </tr>
+        </table>
+
+        <table role="presentation" style="width:100%;border-collapse:collapse;">
+          <thead>
+            <tr>
+              <th align="left" style="padding:0 0 8px;border-bottom:1px solid #2A3248;font-size:11px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#8E96AB;">Item</th>
+              <th align="center" style="padding:0 8px 8px;border-bottom:1px solid #2A3248;font-size:11px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#8E96AB;">Qty</th>
+              <th align="right" style="padding:0 0 8px;border-bottom:1px solid #2A3248;font-size:11px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#8E96AB;">Amount</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${itemRowsHtml}
+          </tbody>
+        </table>
+
+        <table role="presentation" style="width:100%;border-collapse:collapse;margin-top:12px;">
+          ${discount > 0 ? `<tr>
+                   <td style="padding:4px 0;font-size:13px;color:#9AA3B8;">Subtotal</td>
+                   <td style="padding:4px 0;text-align:right;font-size:13px;color:#C7CEE0;font-variant-numeric:tabular-nums;">${escapeHtmlForEmail(formatMoney(subtotal, order.currency))}</td>
+                 </tr>
+                 <tr>
+                   <td style="padding:4px 0;font-size:13px;color:#4ADE80;">Discount${order.promotionTitle ? ` (${escapeHtmlForEmail(order.promotionTitle)})` : ""}</td>
+                   <td style="padding:4px 0;text-align:right;font-size:13px;color:#4ADE80;font-variant-numeric:tabular-nums;">&minus;${escapeHtmlForEmail(formatMoney(discount, order.currency))}</td>
+                 </tr>` : ""}
+          <tr>
+            <td style="padding:10px 0 0;font-size:15px;font-weight:700;color:#FFFFFF;">Total Paid</td>
+            <td style="padding:10px 0 0;text-align:right;font-size:18px;font-weight:800;color:#8D9BFF;font-variant-numeric:tabular-nums;">
+              ${escapeHtmlForEmail(formatMoney(order.totalCents, order.currency))}
+            </td>
+          </tr>
+        </table>
+
+        ${deliveryLine ? `<div style="margin-top:20px;padding:12px 16px;background:#111522;border:1px solid #242B40;border-radius:12px;">
+                 <div style="font-size:11px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#8E96AB;margin-bottom:4px;">Delivery Details</div>
+                 <div style="font-size:13px;line-height:1.5;color:#E6EAF2;">${escapeHtmlForEmail(deliveryLine)}</div>
+               </div>` : ""}
+
+        <div style="margin:24px 0 4px;">
+          <a href="${escapeHtmlForEmail(PUBLIC_ORIGIN)}" style="display:inline-block;background:#8D9BFF;color:#111522;text-decoration:none;font-weight:700;font-size:14px;padding:12px 22px;border-radius:10px;">
+            Return to ${brand}
+          </a>
+        </div>
+      </div>
+
+      <div style="padding:16px 24px;background:#111522;border-top:1px solid #2A3248;font-size:12px;color:#8E96AB;line-height:1.5;">
+        Questions about sizing or delivery? Simply reply to this email or write <a href="mailto:${escapeHtmlForEmail(SUPPORT_EMAIL)}" style="color:#8D9BFF;text-decoration:none;">${escapeHtmlForEmail(SUPPORT_EMAIL)}</a>.
+      </div>
+    </div>
+  </body>
+</html>`;
+}
+function buildOrderReviewFollowUpHtml(order, storeName) {
+  const brand = escapeHtmlForEmail(storeName || "Silv Wears");
+  const firstName = escapeHtmlForEmail(
+    order.customerName?.trim().split(/\s+/)[0] || "there"
+  );
+  const orderNo = escapeHtmlForEmail(order.orderNo);
+  const email = (order.customerEmail || "").trim().toLowerCase();
+  const starButtons = [1, 2, 3, 4, 5].map((stars) => {
+    const url = buildOrderReviewUrl({
+      orderId: order.id,
+      orderNo: order.orderNo,
+      email,
+      stars
+    });
+    return `<td style="padding:0 4px;">
+        <a href="${escapeHtmlForEmail(url)}" style="display:inline-block;min-width:44px;padding:10px 8px;border-radius:10px;background:#111522;border:1px solid #353E5C;color:#FBBF24;text-decoration:none;font-size:14px;font-weight:700;text-align:center;">
+          ${stars} &#9733;
+        </a>
+      </td>`;
+  }).join("");
+  const mainReviewUrl = buildOrderReviewUrl({
+    orderId: order.id,
+    orderNo: order.orderNo,
+    email
+  });
+  const itemList = order.items.map((item) => {
+    const opts = [item.size, item.color].filter(Boolean).join(", ");
+    return `<li style="margin:0 0 6px;color:#D6DCEB;font-size:13px;">${item.qty} &times; ${escapeHtmlForEmail(item.name)}${opts ? ` (${escapeHtmlForEmail(opts)})` : ""}</li>`;
+  }).join("");
+  return `<!doctype html>
+<html lang="en">
+  <body style="margin:0;padding:24px 12px;background:#0D101B;color:#EEF0F5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+    <div style="max-width:580px;margin:0 auto;background:#161B2B;border:1px solid #2A3248;border-radius:18px;overflow:hidden;">
+      <div style="padding:18px 24px;border-bottom:1px solid #2A3248;">
+        ${buildBrandEmailLogoLockup(storeName || "Silv Wears")}
+      </div>
+
+      <div style="padding:24px;">
+        <div style="font-size:12px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#8D9BFF;margin-bottom:8px;">
+          Order ${orderNo} Delivered
+        </div>
+        <h1 style="margin:0 0 10px;font-size:21px;line-height:1.25;color:#FFFFFF;">
+          How did we do, ${firstName}?
+        </h1>
+        <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#C7CEE0;">
+          We hope you&rsquo;re loving your new pieces from ${brand}. Tap a star below to rate your order in seconds:
+        </p>
+
+        <table role="presentation" style="margin:0 auto 20px;border-collapse:collapse;">
+          <tr>${starButtons}</tr>
+        </table>
+
+        <div style="margin:0 0 20px;padding:14px 16px;background:#111522;border:1px solid #242B40;border-radius:12px;">
+          <div style="font-size:11px;font-weight:700;letter-spacing:0.05em;text-transform:uppercase;color:#8E96AB;margin-bottom:8px;">
+            Items in your order
+          </div>
+          <ul style="margin:0;padding-left:18px;">
+            ${itemList}
+          </ul>
+        </div>
+
+        <div style="margin:18px 0 6px;">
+          <a href="${escapeHtmlForEmail(mainReviewUrl)}" style="display:inline-block;background:#8D9BFF;color:#111522;text-decoration:none;font-weight:700;font-size:14px;padding:12px 22px;border-radius:10px;">
+            Rate &amp; Review Order
+          </a>
+        </div>
+      </div>
+
+      <div style="padding:16px 24px;background:#111522;border-top:1px solid #2A3248;font-size:12px;color:#8E96AB;line-height:1.5;">
+        Something not quite right? Reply directly to this email or contact <a href="mailto:${escapeHtmlForEmail(SUPPORT_EMAIL)}" style="color:#8D9BFF;text-decoration:none;">${escapeHtmlForEmail(SUPPORT_EMAIL)}</a> and we&rsquo;ll take care of you.
+      </div>
+    </div>
+  </body>
+</html>`;
+}
+async function recordSentEmail(entry) {
+  const docRef = adminDb.collection("mail_sent").doc();
+  const full = {
+    id: docRef.id,
+    ...entry
+  };
+  await docRef.set(full);
+  return full;
+}
+async function resolveBroadcastRecipients(params) {
+  const [ordersSnap, unsubSnap, subscribersSnap] = await Promise.all([
+    adminDb.collection("orders").orderBy("createdAt", "desc").limit(3e3).get(),
+    adminDb.collection("mail_unsubscribes").get(),
+    adminDb.collection("mail_subscribers").where("active", "==", true).get().catch(() => ({ docs: [] }))
+  ]);
+  const unsubscribed = new Set(
+    unsubSnap.docs.map((d) => String(d.data().email || d.id).trim().toLowerCase()).filter(Boolean)
+  );
+  const nameByEmail = /* @__PURE__ */ new Map();
+  const activeOrderEmails = /* @__PURE__ */ new Set();
+  const allCustomerEmails = /* @__PURE__ */ new Set();
+  for (const doc of ordersSnap.docs) {
+    const order = doc.data();
+    const email = (order.customerEmail || "").trim().toLowerCase();
+    if (!email || !email.includes("@")) continue;
+    if (!nameByEmail.has(email) && order.customerName) {
+      const first = order.customerName.trim().split(/\s+/)[0] || "";
+      if (first) nameByEmail.set(email, first);
+    }
+    if (order.status !== "Cancelled") {
+      allCustomerEmails.add(email);
+    }
+    if (order.status === "New" || order.status === "Paid" || order.status === "Packed") {
+      activeOrderEmails.add(email);
+    }
+  }
+  for (const doc of subscribersSnap.docs) {
+    const sub = doc.data();
+    const email = (sub.email || "").trim().toLowerCase();
+    if (!email || !email.includes("@")) continue;
+    allCustomerEmails.add(email);
+    if (!nameByEmail.has(email) && sub.name) {
+      const first = sub.name.trim().split(/\s+/)[0] || "";
+      if (first) nameByEmail.set(email, first);
+    }
+  }
+  let rawEmails = [];
+  if (params.audienceType === "all") {
+    rawEmails = Array.from(allCustomerEmails);
+  } else if (params.audienceType === "active_orders") {
+    rawEmails = Array.from(activeOrderEmails);
+  } else {
+    const unique = /* @__PURE__ */ new Set();
+    for (const raw of params.customEmails || []) {
+      const clean = String(raw || "").trim().toLowerCase();
+      if (clean && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+        unique.add(clean);
+      }
+    }
+    rawEmails = Array.from(unique);
+  }
+  let excludedUnsubscribed = 0;
+  const recipients = [];
+  for (const email of rawEmails) {
+    if (unsubscribed.has(email)) {
+      excludedUnsubscribed++;
+      continue;
+    }
+    recipients.push({
+      email,
+      firstName: nameByEmail.get(email) || "there"
+    });
+  }
+  return { recipients, excludedUnsubscribed };
+}
+async function sendOrderConfirmationEmail(order) {
+  if (!isResendConfigured()) return;
+  const email = (order.customerEmail || "").trim().toLowerCase();
+  if (!email || !email.includes("@")) return;
+  try {
+    const settings = await getPublicSettings();
+    const storeName = settings.storeName || "Silv Wears";
+    const firstName = order.customerName.trim().split(/\s+/)[0] || "there";
+    const lines = order.items.map((item) => {
+      const opts = [item.size, item.color].filter(Boolean).join(", ");
+      return `\u2022 ${item.qty} \xD7 ${item.name}${opts ? ` (${opts})` : ""} \u2014 ${formatMoney(item.priceCents * item.qty, order.currency)}`;
+    });
+    const discountLines = (order.discountCents || 0) > 0 ? [
+      `Subtotal: ${formatMoney(order.subtotalCents ?? order.totalCents, order.currency)}`,
+      `Discount${order.promotionTitle ? ` (${order.promotionTitle})` : ""}: -${formatMoney(order.discountCents || 0, order.currency)}`
+    ] : [];
+    const deliveryLine = formatDeliveryAddressForEmail(order);
+    const textBody = [
+      `Hi ${firstName},`,
+      "",
+      `Payment confirmed! Thank you for shopping with ${storeName}. Order ${order.orderNo} is now confirmed and being prepared.`,
+      "",
+      "Order Summary:",
+      ...lines,
+      "",
+      ...discountLines,
+      `Total Paid: ${formatMoney(order.totalCents, order.currency)} (${order.paymentMethod})`,
+      deliveryLine ? `Delivery: ${deliveryLine}` : "",
+      "",
+      `Need sizing or delivery help? Reply to this email or contact ${SUPPORT_EMAIL}.`,
+      PUBLIC_ORIGIN
+    ].filter((l) => l !== void 0).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+    const ordersSender = buildMailAddress("orders");
+    const subject = `${storeName} Order ${order.orderNo} Confirmed`;
+    const fromHeader = `${storeName} <${ordersSender}>`;
+    const html = buildOrderConfirmationEmailHtml(order, storeName);
+    const sent = await sendResendEmail({
+      from: fromHeader,
+      to: [email],
+      replyTo: SUPPORT_EMAIL,
+      subject,
+      text: textBody,
+      html,
+      tags: [
+        { name: "kind", value: "order_confirmation" },
+        { name: "order_no", value: order.orderNo }
+      ]
+    });
+    const now = Date.now();
+    await recordSentEmail({
+      resendEmailId: sent.id,
+      from: ordersSender,
+      to: [email],
+      subject,
+      snippet: `Order ${order.orderNo} confirmed (${formatMoney(order.totalCents, order.currency)})`,
+      kind: "order_confirmation",
+      orderNo: order.orderNo,
+      status: "sent",
+      openCount: 0,
+      createdAt: now,
+      updatedAt: now
+    });
+  } catch {
+  }
+}
+async function sendOrderReviewFollowUpEmail(order, sentByEmail) {
+  const email = (order.customerEmail || "").trim().toLowerCase();
+  if (!email || !email.includes("@")) {
+    throw new Error("This order does not have a customer email address.");
+  }
+  if (!isResendConfigured()) {
+    throw new Error(
+      "RESEND_API_KEY is not configured in environment variables."
+    );
+  }
+  const settings = await getPublicSettings();
+  const storeName = settings.storeName || "Silv Wears";
+  const firstName = order.customerName.trim().split(/\s+/)[0] || "there";
+  const reviewUrl = buildOrderReviewUrl({
+    orderId: order.id,
+    orderNo: order.orderNo,
+    email
+  });
+  const textBody = [
+    `Hi ${firstName},`,
+    "",
+    `Your ${storeName} order ${order.orderNo} has been delivered!`,
+    "",
+    "We hope you love your pieces. Could you spare 10 seconds to leave a 1\u20135 star rating?",
+    reviewUrl,
+    "",
+    `If anything needs attention, simply reply to this email (${SUPPORT_EMAIL}).`
+  ].join("\n");
+  const subject = `How was your ${storeName} order ${order.orderNo}? \u2605`;
+  const fromHeader = `${storeName} <${SUPPORT_EMAIL}>`;
+  const html = buildOrderReviewFollowUpHtml(order, storeName);
+  const sent = await sendResendEmail({
+    from: fromHeader,
+    to: [email],
+    replyTo: SUPPORT_EMAIL,
+    subject,
+    text: textBody,
+    html,
+    tags: [
+      { name: "kind", value: "review_followup" },
+      { name: "order_no", value: order.orderNo }
+    ]
+  });
+  const now = Date.now();
+  await recordSentEmail({
+    resendEmailId: sent.id,
+    from: SUPPORT_EMAIL,
+    to: [email],
+    subject,
+    snippet: `Delivery follow-up & star rating invite for ${order.orderNo}`,
+    kind: "review_followup",
+    orderNo: order.orderNo,
+    status: "sent",
+    openCount: 0,
+    ...sentByEmail ? { sentByEmail } : {},
+    createdAt: now,
+    updatedAt: now
+  });
+  return { sentId: sent.id, to: email };
+}
+async function sendSubscriberWelcomeEmail(email, name) {
+  if (!isResendConfigured()) return;
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes("@")) return;
+  try {
+    const settings = await getPublicSettings();
+    const storeName = settings.storeName || "Silv Wears";
+    const firstName = name?.trim().split(/\s+/)[0] || "there";
+    const helloSender = buildMailAddress("hello");
+    const unsubUrl = buildUnsubscribeUrl(cleanEmail);
+    const bodyText = [
+      `Hi ${firstName},`,
+      "",
+      `You're on the ${storeName} list. Expect early alerts on new drops, restocks, and private member offers.`,
+      "",
+      `Need styling or sizing help anytime? Write to ${SUPPORT_EMAIL} or reply directly to this email.`
+    ].join("\n");
+    const html = buildBrandedEmailHtml({
+      storeName,
+      heading: `Welcome to ${storeName}`,
+      bodyText,
+      ctaLabel: "Browse Latest Drops",
+      ctaUrl: PUBLIC_ORIGIN,
+      unsubscribeUrl: unsubUrl
+    });
+    const sent = await sendResendEmail({
+      from: `${storeName} <${helloSender}>`,
+      to: [cleanEmail],
+      replyTo: SUPPORT_EMAIL,
+      subject: `Welcome to ${storeName} alerts`,
+      text: `${bodyText}
+
+Unsubscribe: ${unsubUrl}`,
+      html,
+      headers: {
+        "List-Unsubscribe": `<${unsubUrl}>`,
+        "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"
+      },
+      tags: [{ name: "kind", value: "welcome" }]
+    });
+    const now = Date.now();
+    await recordSentEmail({
+      resendEmailId: sent.id,
+      from: helloSender,
+      to: [cleanEmail],
+      subject: `Welcome to ${storeName} alerts`,
+      snippet: "Footer notification subscription welcome email",
+      kind: "welcome",
+      status: "sent",
+      openCount: 0,
+      createdAt: now,
+      updatedAt: now
+    });
+  } catch {
   }
 }
 
@@ -1483,6 +2698,8 @@ async function markOrderVerifiedPaid(orderRef, verified, source) {
       `payment.verified.${source}`,
       `${result.order.orderNo} verified PAID via Korapay (${formatMoney(result.order.totalCents, result.order.currency)}, ref: ${verified.reference})`
     );
+    sendOrderConfirmationEmail(result.order).catch(() => {
+    });
   }
   return result;
 }
@@ -1579,18 +2796,18 @@ function getReservationExpiry() {
   return Date.now() + THIRTY_MINUTES_MS;
 }
 function getSiteUrl(reqOrigin) {
-  const envUrl = process.env.SITE_URL?.trim() || process.env.VITE_SITE_URL?.trim() || process.env.APP_URL?.trim();
+  const envUrl = process.env.PUBLIC_ORIGIN?.trim() || process.env.SITE_URL?.trim() || process.env.VITE_SITE_URL?.trim() || process.env.APP_URL?.trim();
   if (envUrl && envUrl !== "MY_APP_URL") {
     return envUrl.replace(/\/+$/, "");
   }
-  if (reqOrigin) {
+  if (reqOrigin && detectHostMode(reqOrigin) === "store") {
     return reqOrigin.replace(/\/+$/, "");
   }
   const vercelHost = process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim() || process.env.VERCEL_URL?.trim();
-  if (vercelHost) {
+  if (vercelHost && detectHostMode(vercelHost) === "store") {
     return `https://${vercelHost.replace(/^https?:\/\//, "").replace(/\/+$/, "")}`;
   }
-  return "http://localhost:3000";
+  return PUBLIC_ORIGIN;
 }
 
 // server/ogMeta.ts
@@ -1787,8 +3004,121 @@ function renderFallbackOgHtml(meta) {
   );
 }
 
+// server/pwaManifest.ts
+function resolveRequestHost(req) {
+  const forwarded = req.headers["x-forwarded-host"]?.split(",")[0]?.trim();
+  return forwarded || req.get("host") || "";
+}
+function getHostPwaConfig(hostOrMode) {
+  const mode = hostOrMode === "admin" || hostOrMode === "webmail" || hostOrMode === "store" ? hostOrMode : detectHostMode(hostOrMode);
+  if (mode === "admin") {
+    return {
+      mode: "admin",
+      id: "/?pwa=admin",
+      name: "Silv Wears Admin",
+      shortName: "SW Admin",
+      description: "Orders, catalog, expenses, analytics, and team management for Silv Wears.",
+      themeColor: "#0E1017",
+      backgroundColor: "#0E1017",
+      appleTouchIcon: "/pwa/admin-apple-touch-icon.png?v=1",
+      icon192: "/pwa/admin-192.png?v=1",
+      icon512: "/pwa/admin-512.png?v=1",
+      iconMaskable512: "/pwa/admin-maskable-512.png?v=1",
+      origin: ADMIN_ORIGIN
+    };
+  }
+  if (mode === "webmail") {
+    return {
+      mode: "webmail",
+      id: "/?pwa=webmail",
+      name: "Silv Wears Mail",
+      shortName: "SW Mail",
+      description: "Support inbox, threaded replies, team assignments, and broadcasts for Silv Wears.",
+      themeColor: "#0B1120",
+      backgroundColor: "#0B1120",
+      appleTouchIcon: "/pwa/mail-apple-touch-icon.png?v=1",
+      icon192: "/pwa/mail-192.png?v=1",
+      icon512: "/pwa/mail-512.png?v=1",
+      iconMaskable512: "/pwa/mail-maskable-512.png?v=1",
+      origin: WEBMAIL_ORIGIN
+    };
+  }
+  return {
+    mode: "store",
+    id: "/",
+    name: "Silv Wears",
+    shortName: "Silv Wears",
+    description: "Clothing and accessories for women, men, and kids. Shop online with Korapay or order via WhatsApp.",
+    themeColor: "#111522",
+    backgroundColor: "#111522",
+    appleTouchIcon: "/pwa/store-apple-touch-icon.png?v=1",
+    icon192: "/pwa/store-192.png?v=1",
+    icon512: "/pwa/store-512.png?v=1",
+    iconMaskable512: "/pwa/store-maskable-512.png?v=1",
+    origin: PUBLIC_ORIGIN
+  };
+}
+function buildManifestJson(host) {
+  const cfg = getHostPwaConfig(host);
+  return {
+    id: cfg.id,
+    name: cfg.name,
+    short_name: cfg.shortName,
+    description: cfg.description,
+    start_url: "/",
+    scope: "/",
+    display: "standalone",
+    orientation: "portrait-primary",
+    background_color: cfg.backgroundColor,
+    theme_color: cfg.themeColor,
+    categories: cfg.mode === "store" ? ["shopping", "lifestyle"] : ["business", "productivity"],
+    icons: [
+      {
+        src: cfg.icon192,
+        sizes: "192x192",
+        type: "image/png",
+        purpose: "any"
+      },
+      {
+        src: cfg.icon512,
+        sizes: "512x512",
+        type: "image/png",
+        purpose: "any"
+      },
+      {
+        src: cfg.iconMaskable512,
+        sizes: "512x512",
+        type: "image/png",
+        purpose: "maskable"
+      }
+    ]
+  };
+}
+function injectHostPwaTagsIntoHtml(html, host) {
+  const cfg = getHostPwaConfig(host);
+  const pwaMeta = [
+    `<link rel="manifest" href="/manifest.webmanifest" />`,
+    `<meta name="theme-color" content="${cfg.themeColor}" />`,
+    `<meta name="apple-mobile-web-app-capable" content="yes" />`,
+    `<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />`,
+    `<meta name="apple-mobile-web-app-title" content="${cfg.shortName}" />`,
+    `<meta name="mobile-web-app-capable" content="yes" />`,
+    `<link rel="apple-touch-icon" sizes="180x180" href="${cfg.appleTouchIcon}" />`,
+    ...cfg.mode !== "store" ? [`<meta name="robots" content="noindex, nofollow, noarchive" />`] : []
+  ].join("\n    ");
+  let out = html.replace(/<link[^>]+rel=["']manifest["'][^>]*>\s*/gi, "").replace(/<meta[^>]+name=["']theme-color["'][^>]*>\s*/gi, "").replace(/<meta[^>]+name=["']apple-mobile-web-app-[^"']+["'][^>]*>\s*/gi, "").replace(/<meta[^>]+name=["']mobile-web-app-capable["'][^>]*>\s*/gi, "").replace(/<link[^>]+rel=["']apple-touch-icon["'][^>]*>\s*/gi, "");
+  if (cfg.mode !== "store") {
+    out = out.replace(/<title>[\s\S]*?<\/title>/i, `<title>${cfg.name}</title>`).replace(/<meta[^>]+name=["']robots["'][^>]*>\s*/gi, "");
+  }
+  if (out.includes("</head>")) {
+    out = out.replace("</head>", `    ${pwaMeta}
+  </head>`);
+  }
+  return out;
+}
+
 // server/routes/adminRoutes.ts
-var import_crypto3 = __toESM(require("crypto"), 1);
+var import_crypto6 = __toESM(require("crypto"), 1);
 var import_fs3 = __toESM(require("fs"), 1);
 var import_path3 = __toESM(require("path"), 1);
 var import_express = require("express");
@@ -2419,7 +3749,7 @@ async function searchDuckDuckGoImages(query) {
     return [];
   }
 }
-function decodeHtmlEntities(raw) {
+function decodeHtmlEntities2(raw) {
   return String(raw || "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\s+/g, " ").trim();
 }
 function isUsableCoverUrl(rawUrl) {
@@ -2464,7 +3794,7 @@ async function searchYandexReverseImages(coverImageUrl) {
     const seenTitles = /* @__PURE__ */ new Set();
     const pushTitle = (raw) => {
       if (!raw) return;
-      const clean = decodeHtmlEntities(raw).slice(0, 120);
+      const clean = decodeHtmlEntities2(raw).slice(0, 120);
       if (clean.length < 4) return;
       const key = clean.toLowerCase();
       if (!seenTitles.has(key)) {
@@ -3062,7 +4392,7 @@ adminRouter.post("/products", async (req, res) => {
   }
   try {
     const now = Date.now();
-    const id = `sw-${import_crypto3.default.randomBytes(5).toString("hex")}`;
+    const id = `sw-${import_crypto6.default.randomBytes(5).toString("hex")}`;
     const [existing, settings] = await Promise.all([
       listProducts(),
       getPublicSettings()
@@ -3153,7 +4483,7 @@ adminRouter.post("/products/bulk", async (req, res) => {
     const createdProducts = [];
     const batch = adminDb.batch();
     for (const item of parsed.data.products) {
-      const id = `sw-${import_crypto3.default.randomBytes(5).toString("hex")}`;
+      const id = `sw-${import_crypto6.default.randomBytes(5).toString("hex")}`;
       const normalizedSizes = normalizeNigerianSizes(
         item.sizes,
         item.sizeType
@@ -3618,7 +4948,7 @@ adminRouter.post("/promotions", async (req, res) => {
   }
   try {
     const now = Date.now();
-    const id = `promo-${import_crypto3.default.randomBytes(5).toString("hex")}`;
+    const id = `promo-${import_crypto6.default.randomBytes(5).toString("hex")}`;
     const promo = {
       id,
       title: d.title,
@@ -3753,7 +5083,7 @@ adminRouter.post("/orders", async (req, res) => {
       const counterSnap = await tx.get(counterRef);
       const nextNum = (counterSnap.data()?.value || 0) + 1;
       const orderNo = `SW-${String(nextNum).padStart(4, "0")}`;
-      const reference = `${orderNo}-MAN-${import_crypto3.default.randomBytes(3).toString("hex").toUpperCase()}`;
+      const reference = `${orderNo}-MAN-${import_crypto6.default.randomBytes(3).toString("hex").toUpperCase()}`;
       const qtyByPid = /* @__PURE__ */ new Map();
       for (const it of input.items) {
         qtyByPid.set(it.productId, (qtyByPid.get(it.productId) || 0) + it.qty);
@@ -3927,6 +5257,10 @@ adminRouter.patch("/orders/:id/status", async (req, res) => {
         "order.status_changed",
         `${updatedOrder.orderNo}: ${prevStatus} \u2192 ${newStatus}${newStatus === "Cancelled" ? " (stock restocked)" : ""}`
       );
+      if (prevStatus === "New" && newStatus === "Paid" && !updatedOrder.paymentVerified && updatedOrder.customerEmail) {
+        sendOrderConfirmationEmail(updatedOrder).catch(() => {
+        });
+      }
     }
     res.json({ order: updatedOrder });
   } catch (err) {
@@ -3964,7 +5298,7 @@ adminRouter.post("/orders/:id/refund", async (req, res) => {
         throw new Error("Refund amount exceeds remaining order total.");
       }
       const refund = {
-        id: `ref-${import_crypto3.default.randomBytes(4).toString("hex")}`,
+        id: `ref-${import_crypto6.default.randomBytes(4).toString("hex")}`,
         amountCents: parsed.data.amountCents,
         reason: parsed.data.reason,
         ts: Date.now(),
@@ -3987,6 +5321,55 @@ adminRouter.post("/orders/:id/refund", async (req, res) => {
       return;
     }
     handleServerError(res, err, "Could not record refund.");
+  }
+});
+adminRouter.post("/orders/:id/follow-up", async (req, res) => {
+  const orderId = String(req.params.id || "").trim();
+  if (!/^[a-zA-Z0-9_\-]{1,64}$/.test(orderId)) {
+    res.status(400).json({ error: "Invalid order ID." });
+    return;
+  }
+  try {
+    const orderRef = adminDb.collection("orders").doc(orderId);
+    const snap = await orderRef.get();
+    if (!snap.exists) {
+      res.status(404).json({ error: "Order not found." });
+      return;
+    }
+    const order = { ...snap.data(), id: snap.id };
+    if (!order.customerEmail || !order.customerEmail.includes("@")) {
+      res.status(400).json({
+        error: "This order does not have a customer email address."
+      });
+      return;
+    }
+    await sendOrderReviewFollowUpEmail(order, req.adminEmail);
+    const now = Date.now();
+    await orderRef.update({
+      reviewFollowUpSentAt: now,
+      updatedAt: now
+    });
+    const updatedOrder = {
+      ...order,
+      reviewFollowUpSentAt: now,
+      updatedAt: now
+    };
+    await recordActivity(
+      req.adminEmail,
+      "order.review_followup_sent",
+      `Sent delivery follow-up & star rating invite for ${order.orderNo} to ${order.customerEmail}`
+    );
+    res.json({
+      ok: true,
+      order: updatedOrder,
+      message: `Review follow-up email sent to ${order.customerEmail}.`
+    });
+  } catch (err) {
+    handleServerError(
+      res,
+      err,
+      "Could not send delivery follow-up email."
+    );
   }
 });
 adminRouter.post("/orders/release-expired", async (req, res) => {
@@ -5296,11 +6679,1653 @@ adminRouter.delete("/item-requests/:id", async (req, res) => {
   }
 });
 
-// server/routes/publicRoutes.ts
-var import_crypto4 = __toESM(require("crypto"), 1);
+// server/routes/mailAdminRoutes.ts
+var import_crypto7 = __toESM(require("crypto"), 1);
 var import_express2 = require("express");
 var import_zod2 = require("zod");
-var publicRouter = (0, import_express2.Router)();
+
+// server/mail/mimeMagic.ts
+var MIME_TO_EXT = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/jpg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+  "image/svg+xml": "svg",
+  "image/bmp": "bmp",
+  "image/tiff": "tiff",
+  "image/avif": "avif",
+  "image/heic": "heic",
+  "application/pdf": "pdf",
+  "application/zip": "zip",
+  "application/x-zip-compressed": "zip",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+  "application/msword": "doc",
+  "application/vnd.ms-excel": "xls",
+  "application/json": "json",
+  "text/plain": "txt",
+  "text/csv": "csv",
+  "text/html": "html",
+  "text/calendar": "ics",
+  "audio/mpeg": "mp3",
+  "video/mp4": "mp4",
+  "application/gzip": "gz"
+};
+function matchesPrefix(buf, bytes, offset = 0) {
+  if (buf.length < offset + bytes.length) return false;
+  for (let i = 0; i < bytes.length; i++) {
+    if (buf[offset + i] !== bytes[i]) return false;
+  }
+  return true;
+}
+function matchesAscii(buf, str, offset = 0) {
+  if (buf.length < offset + str.length) return false;
+  return buf.subarray(offset, offset + str.length).toString("ascii") === str;
+}
+function detectMagicFileType(buffer, declaredMime, filename) {
+  if (matchesPrefix(buffer, [137, 80, 78, 71, 13, 10, 26, 10])) {
+    return { mimeType: "image/png", extension: "png", isImage: true };
+  }
+  if (matchesPrefix(buffer, [255, 216, 255])) {
+    return { mimeType: "image/jpeg", extension: "jpg", isImage: true };
+  }
+  if (matchesAscii(buffer, "GIF87a") || matchesAscii(buffer, "GIF89a")) {
+    return { mimeType: "image/gif", extension: "gif", isImage: true };
+  }
+  if (matchesAscii(buffer, "RIFF", 0) && matchesAscii(buffer, "WEBP", 8)) {
+    return { mimeType: "image/webp", extension: "webp", isImage: true };
+  }
+  if (matchesAscii(buffer, "BM", 0)) {
+    return { mimeType: "image/bmp", extension: "bmp", isImage: true };
+  }
+  if (matchesAscii(buffer, "%PDF-", 0)) {
+    return { mimeType: "application/pdf", extension: "pdf", isImage: false };
+  }
+  if (matchesPrefix(buffer, [31, 139])) {
+    return { mimeType: "application/gzip", extension: "gz", isImage: false };
+  }
+  if (matchesPrefix(buffer, [80, 75, 3, 4])) {
+    const sample = buffer.subarray(0, Math.min(buffer.length, 4096)).toString("latin1");
+    const lowerName = (filename || "").toLowerCase();
+    if (sample.includes("word/") || lowerName.endsWith(".docx")) {
+      return {
+        mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        extension: "docx",
+        isImage: false
+      };
+    }
+    if (sample.includes("xl/") || lowerName.endsWith(".xlsx")) {
+      return {
+        mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        extension: "xlsx",
+        isImage: false
+      };
+    }
+    if (sample.includes("ppt/") || lowerName.endsWith(".pptx")) {
+      return {
+        mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        extension: "pptx",
+        isImage: false
+      };
+    }
+    return { mimeType: "application/zip", extension: "zip", isImage: false };
+  }
+  if (matchesAscii(buffer, "ftyp", 4)) {
+    const brand = buffer.subarray(8, 12).toString("ascii").toLowerCase();
+    if (["heic", "heix", "hevc", "mif1"].includes(brand)) {
+      return { mimeType: "image/heic", extension: "heic", isImage: true };
+    }
+    if (brand === "avif") {
+      return { mimeType: "image/avif", extension: "avif", isImage: true };
+    }
+    return { mimeType: "video/mp4", extension: "mp4", isImage: false };
+  }
+  if (matchesAscii(buffer, "ID3", 0) || matchesPrefix(buffer, [255, 251])) {
+    return { mimeType: "audio/mpeg", extension: "mp3", isImage: false };
+  }
+  const headText = buffer.subarray(0, Math.min(buffer.length, 512)).toString("utf8").trimStart();
+  if (headText.startsWith("BEGIN:VCALENDAR")) {
+    return { mimeType: "text/calendar", extension: "ics", isImage: false };
+  }
+  if (/^<\?xml/i.test(headText) && /<svg\b/i.test(headText)) {
+    return { mimeType: "image/svg+xml", extension: "svg", isImage: true };
+  }
+  if (/^<svg\b/i.test(headText)) {
+    return { mimeType: "image/svg+xml", extension: "svg", isImage: true };
+  }
+  const cleanDeclared = (declaredMime || "").split(";")[0]?.trim().toLowerCase() || "";
+  if (cleanDeclared && cleanDeclared !== "application/octet-stream") {
+    const ext = MIME_TO_EXT[cleanDeclared] || extensionFromFilename(filename) || "bin";
+    return {
+      mimeType: cleanDeclared,
+      extension: ext,
+      isImage: cleanDeclared.startsWith("image/")
+    };
+  }
+  const fnExt = extensionFromFilename(filename);
+  if (fnExt) {
+    const matchedMime = Object.entries(MIME_TO_EXT).find(([, e]) => e === fnExt)?.[0] || "application/octet-stream";
+    return {
+      mimeType: matchedMime,
+      extension: fnExt,
+      isImage: matchedMime.startsWith("image/")
+    };
+  }
+  if (buffer.length > 0 && isLikelyPrintableText(buffer.subarray(0, 512))) {
+    return { mimeType: "text/plain", extension: "txt", isImage: false };
+  }
+  return { mimeType: "application/octet-stream", extension: "bin", isImage: false };
+}
+function isLikelyPrintableText(slice) {
+  for (let i = 0; i < slice.length; i++) {
+    const b = slice[i];
+    if (b === 0) return false;
+    if (b < 9) return false;
+    if (b > 13 && b < 32) return false;
+  }
+  return true;
+}
+function extensionFromFilename(filename) {
+  if (!filename) return "";
+  const clean = filename.trim().split("/").pop()?.split("\\").pop() || "";
+  const dot = clean.lastIndexOf(".");
+  if (dot <= 0 || dot === clean.length - 1) return "";
+  return clean.slice(dot + 1).toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 10);
+}
+function resolveSafeAttachmentFilename(rawFilename, detected, fallbackIndex = 1) {
+  const sanitized = String(rawFilename || "").replace(/[\r\n/\\<>:"|?*]+/g, "_").trim().slice(0, 120);
+  const ext = detected.extension || "bin";
+  if (!sanitized || /^attachment(\.bin)?$/i.test(sanitized)) {
+    const label = detected.isImage ? `image-${fallbackIndex}` : ext === "pdf" ? `document-${fallbackIndex}` : `file-${fallbackIndex}`;
+    return `${label}.${ext}`;
+  }
+  const currentExt = extensionFromFilename(sanitized);
+  if (!currentExt || currentExt === "bin" && ext !== "bin") {
+    const base = sanitized.replace(/\.bin$/i, "");
+    return `${base}.${ext}`;
+  }
+  return sanitized;
+}
+
+// server/routes/mailAdminRoutes.ts
+var mailAdminRouter = (0, import_express2.Router)();
+mailAdminRouter.use(requireTeamOrAdmin);
+var attachmentUploadSchema = import_zod2.z.object({
+  filename: import_zod2.z.string().trim().min(1).max(160),
+  contentType: import_zod2.z.string().trim().max(120).optional().default("application/octet-stream"),
+  base64: import_zod2.z.string().trim().min(1).max(65e5, "Attachment is too large (max ~4.5 MB encoded).")
+});
+function buildFromHeader(storeName, prefix) {
+  const safePrefix = ALLOWED_FROM_PREFIXES.includes(
+    (prefix || "").toLowerCase()
+  ) ? (prefix || "support").toLowerCase() : "support";
+  const address = buildMailAddress(safePrefix);
+  const cleanBrand = (storeName || "Silv Wears").replace(/[<>"]/g, "").trim() || "Silv Wears";
+  return {
+    header: `${cleanBrand} <${address}>`,
+    address
+  };
+}
+function parseOutboundAttachments(rawList) {
+  const resendAttachments = [];
+  const metaList = [];
+  for (let i = 0; i < rawList.length; i++) {
+    const item = rawList[i];
+    const cleanB64 = item.base64.replace(/^data:[^;]+;base64,/, "").trim();
+    const buf = Buffer.from(cleanB64, "base64");
+    const detected = detectMagicFileType(buf, item.contentType, item.filename);
+    const safeFilename = resolveSafeAttachmentFilename(item.filename, detected, i + 1);
+    resendAttachments.push({
+      filename: safeFilename,
+      content: buf.toString("base64"),
+      content_type: detected.mimeType
+    });
+    metaList.push({
+      id: `att-${import_crypto7.default.randomBytes(4).toString("hex")}`,
+      filename: safeFilename,
+      contentType: detected.mimeType,
+      sizeBytes: buf.length,
+      ...buf.length <= 220 * 1024 ? {
+        inlineDataUrl: `data:${detected.mimeType};base64,${buf.toString("base64")}`
+      } : {},
+      isImage: detected.isImage
+    });
+  }
+  return { resendAttachments, metaList };
+}
+function sleep2(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+mailAdminRouter.get("/me", async (req, res) => {
+  try {
+    const [teamSnap, settings] = await Promise.all([
+      adminDb.collection("mail_team_members").get(),
+      getPublicSettings().catch(() => null)
+    ]);
+    const teamMembers = teamSnap.docs.map((d) => ({ ...d.data(), id: d.id })).sort((a, b) => a.email.localeCompare(b.email));
+    res.json({
+      authenticated: true,
+      email: req.adminEmail,
+      uid: req.adminUid,
+      name: req.adminName || req.adminEmail,
+      isOwner: Boolean(req.isOwner),
+      role: req.userRole || "team",
+      storeName: settings?.storeName || "Silv Wears",
+      mailDomain: MAIL_DOMAIN,
+      supportEmail: SUPPORT_EMAIL,
+      fromPrefixes: [...ALLOWED_FROM_PREFIXES],
+      vapidPublicKey: getPublicVapidKey(),
+      teamMembers
+    });
+  } catch (err) {
+    handleServerError(res, err, "Could not load webmail session.");
+  }
+});
+mailAdminRouter.get("/threads", async (req, res) => {
+  try {
+    const filter = String(req.query.filter || "all").trim().toLowerCase() || "all";
+    const q = String(req.query.q || "").trim().toLowerCase();
+    const myEmail = (req.adminEmail || "").toLowerCase();
+    const now = Date.now();
+    const [threadSnap, teamSnap, cannedSnap] = await Promise.all([
+      adminDb.collection("mail_threads").orderBy("lastMessageAt", "desc").limit(300).get(),
+      adminDb.collection("mail_team_members").get(),
+      adminDb.collection("mail_canned_replies").orderBy("updatedAt", "desc").get()
+    ]);
+    let threads = threadSnap.docs.map((d) => {
+      const t = { ...d.data(), id: d.id };
+      return {
+        ...t,
+        stale: computeIsThreadStale(t, now)
+      };
+    });
+    if (!req.isOwner) {
+      threads = threads.filter(
+        (t) => t.assignedToEmail && t.assignedToEmail.toLowerCase() === myEmail || !t.assignedToEmail && t.status === "open"
+      );
+    }
+    const totalOpenCount = threads.filter((t) => t.status === "open").length;
+    const unreadCount = threads.filter((t) => t.unread).length;
+    const staleCount = threads.filter((t) => t.stale).length;
+    if (filter === "open") {
+      threads = threads.filter((t) => t.status === "open");
+    } else if (filter === "closed") {
+      threads = threads.filter((t) => t.status === "closed");
+    } else if (filter === "assigned_to_me") {
+      threads = threads.filter(
+        (t) => (t.assignedToEmail || "").toLowerCase() === myEmail
+      );
+    } else if (filter === "starred") {
+      threads = threads.filter((t) => t.starred);
+    }
+    if (q) {
+      threads = threads.filter(
+        (t) => `${t.subject} ${t.customerName || ""} ${t.customerEmail} ${t.snippet}`.toLowerCase().includes(q)
+      );
+    }
+    const teamMembers = teamSnap.docs.map((d) => ({ ...d.data(), id: d.id })).sort((a, b) => a.email.localeCompare(b.email));
+    const cannedReplies = cannedSnap.docs.map((d) => ({
+      ...d.data(),
+      id: d.id
+    }));
+    res.json({
+      threads,
+      counts: {
+        totalOpen: totalOpenCount,
+        unread: unreadCount,
+        stale: staleCount
+      },
+      teamMembers,
+      cannedReplies
+    });
+  } catch (err) {
+    handleServerError(res, err, "Could not load inbox threads.");
+  }
+});
+mailAdminRouter.get("/threads/:id", async (req, res) => {
+  const threadId = String(req.params.id || "").trim();
+  if (!/^[a-zA-Z0-9_-]{1,80}$/.test(threadId)) {
+    res.status(400).json({ error: "Invalid thread ID." });
+    return;
+  }
+  try {
+    const threadRef = adminDb.collection("mail_threads").doc(threadId);
+    const threadSnap = await threadRef.get();
+    if (!threadSnap.exists) {
+      res.status(404).json({ error: "Thread not found." });
+      return;
+    }
+    const thread = { ...threadSnap.data(), id: threadSnap.id };
+    const myEmail = (req.adminEmail || "").toLowerCase();
+    if (!req.isOwner && thread.assignedToEmail && thread.assignedToEmail.toLowerCase() !== myEmail) {
+      res.status(403).json({ error: "This thread is assigned to another team member." });
+      return;
+    }
+    const [msgsSnap, draftSnap] = await Promise.all([
+      adminDb.collection("mail_messages").where("threadId", "==", threadId).get(),
+      adminDb.collection("mail_drafts").doc(threadId).get()
+    ]);
+    const messages = msgsSnap.docs.map((d) => ({ ...d.data(), id: d.id })).sort((a, b) => a.createdAt - b.createdAt);
+    if (thread.unread) {
+      await threadRef.update({ unread: false, updatedAt: Date.now() }).catch(() => {
+      });
+      thread.unread = false;
+    }
+    thread.stale = computeIsThreadStale(thread);
+    const draft = draftSnap.exists ? { ...draftSnap.data(), id: draftSnap.id } : null;
+    res.json({ thread, messages, draft });
+  } catch (err) {
+    handleServerError(res, err, "Could not load conversation.");
+  }
+});
+var patchThreadSchema = import_zod2.z.object({
+  status: import_zod2.z.enum(["open", "closed"]).optional(),
+  unread: import_zod2.z.boolean().optional(),
+  starred: import_zod2.z.boolean().optional(),
+  assignedToEmail: import_zod2.z.string().trim().max(160).nullable().optional()
+});
+mailAdminRouter.patch("/threads/:id", async (req, res) => {
+  const threadId = String(req.params.id || "").trim();
+  if (!/^[a-zA-Z0-9_-]{1,80}$/.test(threadId)) {
+    res.status(400).json({ error: "Invalid thread ID." });
+    return;
+  }
+  const parsed = patchThreadSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid thread update." });
+    return;
+  }
+  try {
+    const threadRef = adminDb.collection("mail_threads").doc(threadId);
+    const snap = await threadRef.get();
+    if (!snap.exists) {
+      res.status(404).json({ error: "Thread not found." });
+      return;
+    }
+    const prev = { ...snap.data(), id: snap.id };
+    const now = Date.now();
+    const updates = { updatedAt: now };
+    if (parsed.data.status !== void 0) {
+      updates.status = parsed.data.status;
+    }
+    if (parsed.data.unread !== void 0) {
+      updates.unread = parsed.data.unread;
+    }
+    if (parsed.data.starred !== void 0) {
+      updates.starred = parsed.data.starred;
+    }
+    let newlyAssignedEmail = null;
+    if (parsed.data.assignedToEmail !== void 0) {
+      const nextEmail = parsed.data.assignedToEmail ? parsed.data.assignedToEmail.toLowerCase() : null;
+      if (!nextEmail) {
+        updates.assignedToEmail = null;
+        updates.assignedToName = null;
+      } else {
+        let assignedName = nextEmail.split("@")[0];
+        if (!getAdminAllowlist().includes(nextEmail)) {
+          const teamQ = await adminDb.collection("mail_team_members").where("email", "==", nextEmail).where("active", "==", true).limit(1).get();
+          if (teamQ.empty) {
+            res.status(400).json({ error: "Assignee must be an active team member or owner." });
+            return;
+          }
+          assignedName = teamQ.docs[0].data().name || assignedName;
+        }
+        updates.assignedToEmail = nextEmail;
+        updates.assignedToName = assignedName;
+        if (prev.assignedToEmail?.toLowerCase() !== nextEmail) {
+          newlyAssignedEmail = nextEmail;
+        }
+      }
+    }
+    await threadRef.update(updates);
+    const updated = {
+      ...prev,
+      ...updates,
+      stale: computeIsThreadStale({ ...prev, ...updates })
+    };
+    if (newlyAssignedEmail && newlyAssignedEmail !== req.adminEmail?.toLowerCase()) {
+      await sendPushNotificationToEmails([newlyAssignedEmail], {
+        title: `Thread assigned to you`,
+        body: `${updated.subject} (${updated.customerName || updated.customerEmail})`,
+        threadId,
+        url: `${WEBMAIL_ORIGIN}/?thread=${encodeURIComponent(threadId)}`,
+        tag: `assign-${threadId}`
+      }).catch(() => {
+      });
+    }
+    res.json({ thread: updated });
+  } catch (err) {
+    handleServerError(res, err, "Could not update thread.");
+  }
+});
+var replySchema = import_zod2.z.object({
+  body: import_zod2.z.string().trim().min(1, "Write a reply message.").max(4e4),
+  fromPrefix: import_zod2.z.string().trim().max(32).optional(),
+  attachments: import_zod2.z.array(attachmentUploadSchema).max(6).optional().default([])
+});
+mailAdminRouter.post("/threads/:id/reply", async (req, res) => {
+  const threadId = String(req.params.id || "").trim();
+  if (!/^[a-zA-Z0-9_-]{1,80}$/.test(threadId)) {
+    res.status(400).json({ error: "Invalid thread ID." });
+    return;
+  }
+  const parsed = replySchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid reply." });
+    return;
+  }
+  try {
+    const threadRef = adminDb.collection("mail_threads").doc(threadId);
+    const [threadSnap, settings] = await Promise.all([
+      threadRef.get(),
+      getPublicSettings()
+    ]);
+    if (!threadSnap.exists) {
+      res.status(404).json({ error: "Thread not found." });
+      return;
+    }
+    const thread = { ...threadSnap.data(), id: threadSnap.id };
+    const cleanBody = normalizeEmailPlainText(parsed.data.body);
+    const replySubject = /^re:/i.test(thread.subject) ? thread.subject : `Re: ${thread.subject}`;
+    const from = buildFromHeader(settings.storeName, parsed.data.fromPrefix || "support");
+    const { resendAttachments, metaList } = parseOutboundAttachments(
+      parsed.data.attachments
+    );
+    const existingRefs = Array.isArray(thread.rfcReferences) ? thread.rfcReferences : [];
+    const inReplyToId = thread.lastRfcMessageId || existingRefs[existingRefs.length - 1];
+    const headers = {};
+    if (inReplyToId) {
+      headers["In-Reply-To"] = `<${inReplyToId.replace(/^<|>$/g, "")}>`;
+      const refChain = Array.from(/* @__PURE__ */ new Set([...existingRefs, inReplyToId])).map((r) => `<${r.replace(/^<|>$/g, "")}>`).join(" ");
+      if (refChain) headers["References"] = refChain;
+    }
+    const html = buildBrandedEmailHtml({
+      storeName: settings.storeName,
+      bodyText: cleanBody
+    });
+    const sent = await sendResendEmail({
+      from: from.header,
+      to: [thread.customerEmail],
+      replyTo: from.address,
+      subject: replySubject,
+      text: cleanBody,
+      html,
+      headers,
+      attachments: resendAttachments,
+      tags: [
+        { name: "kind", value: "reply" },
+        { name: "thread_id", value: threadId }
+      ]
+    });
+    const now = Date.now();
+    const msgId = `msg-${import_crypto7.default.randomBytes(6).toString("hex")}`;
+    const snippet = makeEmailSnippet(cleanBody);
+    const outRfcId = `${sent.id}@${MAIL_DOMAIN}`;
+    const newMsg = {
+      id: msgId,
+      threadId,
+      direction: "outbound",
+      from: from.address,
+      fromName: settings.storeName,
+      to: [thread.customerEmail],
+      subject: replySubject,
+      textBody: cleanBody,
+      rfcMessageId: outRfcId,
+      ...inReplyToId ? { inReplyTo: inReplyToId } : {},
+      references: [...existingRefs, ...inReplyToId ? [inReplyToId] : []],
+      resendEmailId: sent.id,
+      attachments: metaList,
+      sentByEmail: req.adminEmail,
+      createdAt: now
+    };
+    const nextRefs = Array.from(/* @__PURE__ */ new Set([...existingRefs, outRfcId])).slice(-30);
+    const updatedThread = {
+      snippet,
+      unread: false,
+      stale: false,
+      messageCount: (thread.messageCount || 1) + 1,
+      lastDirection: "outbound",
+      lastMessageAt: now,
+      lastRfcMessageId: outRfcId,
+      rfcReferences: nextRefs,
+      updatedAt: now
+    };
+    const batch = adminDb.batch();
+    batch.set(adminDb.collection("mail_messages").doc(msgId), newMsg);
+    batch.update(threadRef, updatedThread);
+    batch.delete(adminDb.collection("mail_drafts").doc(threadId));
+    await batch.commit();
+    await recordSentEmail({
+      resendEmailId: sent.id,
+      from: from.address,
+      to: [thread.customerEmail],
+      subject: replySubject,
+      snippet,
+      kind: "reply",
+      threadId,
+      status: "sent",
+      openCount: 0,
+      sentByEmail: req.adminEmail,
+      createdAt: now,
+      updatedAt: now
+    });
+    await recordActivity(
+      req.adminEmail,
+      "mail.reply",
+      `Replied to ${thread.customerEmail} (${replySubject})`
+    );
+    res.status(201).json({
+      message: newMsg,
+      thread: { ...thread, ...updatedThread }
+    });
+  } catch (err) {
+    handleServerError(res, err, "Could not send reply.");
+  }
+});
+var composeSchema = import_zod2.z.object({
+  to: import_zod2.z.string().trim().email("Enter a valid recipient email.").max(160),
+  subject: import_zod2.z.string().trim().min(1, "Subject is required.").max(200),
+  body: import_zod2.z.string().trim().min(1, "Write a message body.").max(4e4),
+  fromPrefix: import_zod2.z.string().trim().max(32).optional(),
+  attachments: import_zod2.z.array(attachmentUploadSchema).max(6).optional().default([])
+});
+mailAdminRouter.post("/compose", async (req, res) => {
+  const parsed = composeSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid message." });
+    return;
+  }
+  try {
+    const settings = await getPublicSettings();
+    const toEmail = parsed.data.to.trim().toLowerCase();
+    const subject = parsed.data.subject.trim();
+    const cleanBody = normalizeEmailPlainText(parsed.data.body);
+    const from = buildFromHeader(settings.storeName, parsed.data.fromPrefix || "support");
+    const { resendAttachments, metaList } = parseOutboundAttachments(
+      parsed.data.attachments
+    );
+    const html = buildBrandedEmailHtml({
+      storeName: settings.storeName,
+      heading: subject,
+      bodyText: cleanBody
+    });
+    const sent = await sendResendEmail({
+      from: from.header,
+      to: [toEmail],
+      replyTo: from.address,
+      subject,
+      text: cleanBody,
+      html,
+      attachments: resendAttachments,
+      tags: [{ name: "kind", value: "compose" }]
+    });
+    const now = Date.now();
+    const threadId = `thr-${import_crypto7.default.randomBytes(6).toString("hex")}`;
+    const msgId = `msg-${import_crypto7.default.randomBytes(6).toString("hex")}`;
+    const outRfcId = `${sent.id}@${MAIL_DOMAIN}`;
+    const snippet = makeEmailSnippet(cleanBody);
+    const newThread = {
+      id: threadId,
+      subject,
+      snippet,
+      customerEmail: toEmail,
+      customerName: toEmail.split("@")[0],
+      status: "open",
+      unread: false,
+      starred: false,
+      assignedToEmail: req.isOwner ? null : req.adminEmail || null,
+      assignedToName: req.isOwner ? null : req.adminName || null,
+      messageCount: 1,
+      lastDirection: "outbound",
+      lastMessageAt: now,
+      lastRfcMessageId: outRfcId,
+      rfcReferences: [outRfcId],
+      stale: false,
+      createdAt: now,
+      updatedAt: now
+    };
+    const newMsg = {
+      id: msgId,
+      threadId,
+      direction: "outbound",
+      from: from.address,
+      fromName: settings.storeName,
+      to: [toEmail],
+      subject,
+      textBody: cleanBody,
+      rfcMessageId: outRfcId,
+      references: [outRfcId],
+      resendEmailId: sent.id,
+      attachments: metaList,
+      sentByEmail: req.adminEmail,
+      createdAt: now
+    };
+    const batch = adminDb.batch();
+    batch.set(adminDb.collection("mail_threads").doc(threadId), newThread);
+    batch.set(adminDb.collection("mail_messages").doc(msgId), newMsg);
+    batch.delete(adminDb.collection("mail_drafts").doc("__compose__"));
+    await batch.commit();
+    await recordSentEmail({
+      resendEmailId: sent.id,
+      from: from.address,
+      to: [toEmail],
+      subject,
+      snippet,
+      kind: "compose",
+      threadId,
+      status: "sent",
+      openCount: 0,
+      sentByEmail: req.adminEmail,
+      createdAt: now,
+      updatedAt: now
+    });
+    await recordActivity(
+      req.adminEmail,
+      "mail.compose",
+      `Sent email to ${toEmail}: "${subject}"`
+    );
+    res.status(201).json({ thread: newThread, message: newMsg });
+  } catch (err) {
+    handleServerError(res, err, "Could not send email.");
+  }
+});
+var draftSchema = import_zod2.z.object({
+  to: import_zod2.z.string().trim().max(160).optional().default(""),
+  subject: import_zod2.z.string().trim().max(200).optional().default(""),
+  fromPrefix: import_zod2.z.string().trim().max(32).optional().default("support"),
+  body: import_zod2.z.string().max(4e4)
+});
+mailAdminRouter.get("/drafts/:key", async (req, res) => {
+  const key = String(req.params.key || "").trim();
+  if (!/^[a-zA-Z0-9_-]{1,80}$/.test(key)) {
+    res.status(400).json({ error: "Invalid draft key." });
+    return;
+  }
+  const snap = await adminDb.collection("mail_drafts").doc(key).get();
+  res.json({ draft: snap.exists ? snap.data() : null });
+});
+mailAdminRouter.put("/drafts/:key", async (req, res) => {
+  const key = String(req.params.key || "").trim();
+  if (!/^[a-zA-Z0-9_-]{1,80}$/.test(key)) {
+    res.status(400).json({ error: "Invalid draft key." });
+    return;
+  }
+  const parsed = draftSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid draft payload." });
+    return;
+  }
+  try {
+    const draft = {
+      id: key,
+      threadId: key,
+      to: parsed.data.to,
+      subject: parsed.data.subject,
+      fromPrefix: parsed.data.fromPrefix,
+      body: parsed.data.body,
+      updatedBy: req.adminEmail || "team",
+      updatedAt: Date.now()
+    };
+    await adminDb.collection("mail_drafts").doc(key).set(draft);
+    res.json({ draft });
+  } catch (err) {
+    handleServerError(res, err, "Could not save draft.");
+  }
+});
+mailAdminRouter.delete("/drafts/:key", async (req, res) => {
+  const key = String(req.params.key || "").trim();
+  if (!/^[a-zA-Z0-9_-]{1,80}$/.test(key)) {
+    res.status(400).json({ error: "Invalid draft key." });
+    return;
+  }
+  await adminDb.collection("mail_drafts").doc(key).delete().catch(() => {
+  });
+  res.json({ ok: true });
+});
+mailAdminRouter.get(
+  "/attachments/:msgId/:attId",
+  async (req, res) => {
+    const msgId = String(req.params.msgId || "").trim();
+    const attId = String(req.params.attId || "").trim();
+    const disposition = String(req.query.disposition || "inline").toLowerCase() === "attachment" ? "attachment" : "inline";
+    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(msgId) || !/^[a-zA-Z0-9_-]{1,120}$/.test(attId)) {
+      res.status(400).json({ error: "Invalid attachment reference." });
+      return;
+    }
+    try {
+      const msgSnap = await adminDb.collection("mail_messages").doc(msgId).get();
+      if (!msgSnap.exists) {
+        res.status(404).json({ error: "Message not found." });
+        return;
+      }
+      const msg = msgSnap.data();
+      const att = (msg.attachments || []).find((a) => a.id === attId);
+      if (!att) {
+        res.status(404).json({ error: "Attachment not found." });
+        return;
+      }
+      let fileBuf = null;
+      if (att.inlineDataUrl && att.inlineDataUrl.startsWith("data:")) {
+        const b64 = att.inlineDataUrl.split(",")[1] || "";
+        fileBuf = Buffer.from(b64, "base64");
+      } else if (msg.resendEmailId && att.resendAttachmentId) {
+        const list = await fetchResendReceivedAttachments(msg.resendEmailId);
+        const match = list.find((a) => a.id === att.resendAttachmentId);
+        const url = match?.download_url || att.downloadUrl;
+        if (url && url.startsWith("https://")) {
+          const fetched = await fetch(url);
+          if (fetched.ok) {
+            fileBuf = Buffer.from(new Uint8Array(await fetched.arrayBuffer()));
+          }
+        }
+      } else if (att.downloadUrl && att.downloadUrl.startsWith("https://")) {
+        const fetched = await fetch(att.downloadUrl);
+        if (fetched.ok) {
+          fileBuf = Buffer.from(new Uint8Array(await fetched.arrayBuffer()));
+        }
+      }
+      if (!fileBuf) {
+        res.status(404).json({ error: "Attachment file could not be retrieved." });
+        return;
+      }
+      const detected = detectMagicFileType(fileBuf, att.contentType, att.filename);
+      const safeName = resolveSafeAttachmentFilename(att.filename, detected, 1);
+      const safeDisposition = detected.mimeType === "image/svg+xml" || detected.mimeType === "text/html" ? "attachment" : disposition;
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Type", detected.mimeType);
+      res.setHeader("Content-Length", String(fileBuf.length));
+      res.setHeader(
+        "Content-Disposition",
+        `${safeDisposition}; filename="${safeName.replace(/"/g, "")}"`
+      );
+      res.send(fileBuf);
+    } catch (err) {
+      handleServerError(res, err, "Could not load attachment.");
+    }
+  }
+);
+var cannedSchema = import_zod2.z.object({
+  title: import_zod2.z.string().trim().min(1, "Title is required").max(80),
+  shortcut: import_zod2.z.string().trim().max(24).optional().default(""),
+  body: import_zod2.z.string().trim().min(1, "Reply body is required").max(1e4)
+});
+mailAdminRouter.get("/canned", async (_req, res) => {
+  try {
+    const snap = await adminDb.collection("mail_canned_replies").orderBy("updatedAt", "desc").get();
+    res.json({
+      cannedReplies: snap.docs.map((d) => ({ ...d.data(), id: d.id }))
+    });
+  } catch (err) {
+    handleServerError(res, err, "Could not load canned replies.");
+  }
+});
+mailAdminRouter.post("/canned", async (req, res) => {
+  const parsed = cannedSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid canned reply." });
+    return;
+  }
+  try {
+    const now = Date.now();
+    const id = `can-${import_crypto7.default.randomBytes(4).toString("hex")}`;
+    const item = {
+      id,
+      title: parsed.data.title,
+      ...parsed.data.shortcut ? { shortcut: parsed.data.shortcut } : {},
+      body: parsed.data.body,
+      createdBy: req.adminEmail || "team",
+      createdAt: now,
+      updatedAt: now
+    };
+    await adminDb.collection("mail_canned_replies").doc(id).set(item);
+    res.status(201).json({ cannedReply: item });
+  } catch (err) {
+    handleServerError(res, err, "Could not save canned reply.");
+  }
+});
+mailAdminRouter.put("/canned/:id", async (req, res) => {
+  const id = String(req.params.id || "").trim();
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
+    res.status(400).json({ error: "Invalid canned reply ID." });
+    return;
+  }
+  const parsed = cannedSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid canned reply." });
+    return;
+  }
+  try {
+    const ref = adminDb.collection("mail_canned_replies").doc(id);
+    const snap = await ref.get();
+    if (!snap.exists) {
+      res.status(404).json({ error: "Canned reply not found." });
+      return;
+    }
+    const prev = snap.data();
+    const next = {
+      ...prev,
+      title: parsed.data.title,
+      shortcut: parsed.data.shortcut || void 0,
+      body: parsed.data.body,
+      updatedAt: Date.now()
+    };
+    await ref.set(next);
+    res.json({ cannedReply: next });
+  } catch (err) {
+    handleServerError(res, err, "Could not update canned reply.");
+  }
+});
+mailAdminRouter.delete("/canned/:id", async (req, res) => {
+  const id = String(req.params.id || "").trim();
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
+    res.status(400).json({ error: "Invalid canned reply ID." });
+    return;
+  }
+  await adminDb.collection("mail_canned_replies").doc(id).delete();
+  res.json({ ok: true });
+});
+mailAdminRouter.get("/sent", async (req, res) => {
+  try {
+    const snap = await adminDb.collection("mail_sent").orderBy("createdAt", "desc").limit(200).get();
+    let items = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+    if (!req.isOwner) {
+      items = items.filter((item) => item.sentByEmail === req.adminEmail);
+    }
+    res.json({ sent: items });
+  } catch (err) {
+    handleServerError(res, err, "Could not load sent emails.");
+  }
+});
+mailAdminRouter.delete("/sent/:id", async (req, res) => {
+  const id = String(req.params.id || "").trim();
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
+    res.status(400).json({ error: "Invalid sent item ID." });
+    return;
+  }
+  try {
+    const ref = adminDb.collection("mail_sent").doc(id);
+    const snap = await ref.get();
+    if (!snap.exists) {
+      res.status(404).json({ error: "Sent entry not found." });
+      return;
+    }
+    const item = snap.data();
+    if (!req.isOwner && item.sentByEmail !== req.adminEmail) {
+      res.status(403).json({ error: "Only owners or the sender can remove this entry." });
+      return;
+    }
+    await ref.delete();
+    res.json({ ok: true });
+  } catch (err) {
+    handleServerError(res, err, "Could not remove sent entry.");
+  }
+});
+var pushSubSchema = import_zod2.z.object({
+  endpoint: import_zod2.z.string().trim().url().max(1e3),
+  keys: import_zod2.z.object({
+    p256dh: import_zod2.z.string().trim().min(10).max(500),
+    auth: import_zod2.z.string().trim().min(6).max(200)
+  })
+});
+mailAdminRouter.post("/push/subscribe", async (req, res) => {
+  const parsed = pushSubSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid push subscription payload." });
+    return;
+  }
+  try {
+    const record = await savePushSubscription({
+      email: req.adminEmail,
+      endpoint: parsed.data.endpoint,
+      keys: parsed.data.keys,
+      userAgent: req.get("user-agent"),
+      host: req.get("host")
+    });
+    res.status(201).json({ ok: true, id: record.id });
+  } catch (err) {
+    handleServerError(res, err, "Could not save push notification subscription.");
+  }
+});
+mailAdminRouter.post("/push/unsubscribe", async (req, res) => {
+  const endpoint = String(req.body?.endpoint || "").trim();
+  if (endpoint) {
+    await removePushSubscription(endpoint);
+  }
+  res.json({ ok: true });
+});
+var inviteTeamSchema = import_zod2.z.object({
+  email: import_zod2.z.string().trim().email("Enter a valid email address.").max(160),
+  name: import_zod2.z.string().trim().min(1, "Enter team member name.").max(80)
+});
+mailAdminRouter.get("/team", requireAdmin, async (_req, res) => {
+  try {
+    const snap = await adminDb.collection("mail_team_members").get();
+    const team = snap.docs.map((d) => ({ ...d.data(), id: d.id })).sort((a, b) => a.email.localeCompare(b.email));
+    res.json({ team });
+  } catch (err) {
+    handleServerError(res, err, "Could not load team members.");
+  }
+});
+mailAdminRouter.post("/team/invite", requireAdmin, async (req, res) => {
+  const parsed = inviteTeamSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid team member." });
+    return;
+  }
+  try {
+    const email = parsed.data.email.toLowerCase();
+    if (getAdminAllowlist().includes(email)) {
+      res.status(409).json({ error: "This email is already a store owner." });
+      return;
+    }
+    const existing = await adminDb.collection("mail_team_members").where("email", "==", email).limit(1).get();
+    const now = Date.now();
+    if (!existing.empty) {
+      const ref = existing.docs[0].ref;
+      await ref.update({
+        name: parsed.data.name,
+        active: true,
+        updatedAt: now
+      });
+      const updated = { ...existing.docs[0].data(), id: ref.id, name: parsed.data.name, active: true, updatedAt: now };
+      res.json({ member: updated });
+      return;
+    }
+    const id = `tm-${import_crypto7.default.randomBytes(4).toString("hex")}`;
+    const member = {
+      id,
+      email,
+      name: parsed.data.name,
+      role: "team",
+      active: true,
+      invitedBy: req.adminEmail,
+      createdAt: now,
+      updatedAt: now
+    };
+    await adminDb.collection("mail_team_members").doc(id).set(member);
+    await recordActivity(req.adminEmail, "mail.team_invite", `Granted webmail access to ${email}`);
+    res.status(201).json({ member });
+  } catch (err) {
+    handleServerError(res, err, "Could not invite team member.");
+  }
+});
+mailAdminRouter.patch("/team/:id", requireAdmin, async (req, res) => {
+  const id = String(req.params.id || "").trim();
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
+    res.status(400).json({ error: "Invalid team member ID." });
+    return;
+  }
+  const active = typeof req.body?.active === "boolean" ? req.body.active : void 0;
+  if (active === void 0) {
+    res.status(400).json({ error: "Specify active status." });
+    return;
+  }
+  try {
+    const ref = adminDb.collection("mail_team_members").doc(id);
+    const snap = await ref.get();
+    if (!snap.exists) {
+      res.status(404).json({ error: "Team member not found." });
+      return;
+    }
+    const prev = snap.data();
+    const now = Date.now();
+    await ref.update({ active, updatedAt: now });
+    await recordActivity(
+      req.adminEmail,
+      "mail.team_toggle",
+      `${active ? "Activated" : "Paused"} webmail access for ${prev.email}`
+    );
+    res.json({ member: { ...prev, id, active, updatedAt: now } });
+  } catch (err) {
+    handleServerError(res, err, "Could not update team member.");
+  }
+});
+mailAdminRouter.delete("/team/:id", requireAdmin, async (req, res) => {
+  const id = String(req.params.id || "").trim();
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
+    res.status(400).json({ error: "Invalid team member ID." });
+    return;
+  }
+  try {
+    const ref = adminDb.collection("mail_team_members").doc(id);
+    const snap = await ref.get();
+    if (!snap.exists) {
+      res.status(404).json({ error: "Team member not found." });
+      return;
+    }
+    const prev = snap.data();
+    await ref.delete();
+    await recordActivity(req.adminEmail, "mail.team_revoke", `Revoked webmail access for ${prev.email}`);
+    res.json({ ok: true });
+  } catch (err) {
+    handleServerError(res, err, "Could not revoke team member.");
+  }
+});
+var broadcastCountSchema = import_zod2.z.object({
+  audienceType: import_zod2.z.enum(["all", "active_orders", "custom"]),
+  customEmails: import_zod2.z.array(import_zod2.z.string().trim().max(160)).max(2e3).optional().default([])
+});
+mailAdminRouter.post(
+  "/broadcast/count",
+  requireAdmin,
+  async (req, res) => {
+    const parsed = broadcastCountSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid audience selection." });
+      return;
+    }
+    try {
+      const result = await resolveBroadcastRecipients(parsed.data);
+      res.json({
+        count: result.recipients.length,
+        excludedUnsubscribed: result.excludedUnsubscribed,
+        sample: result.recipients.slice(0, 5)
+      });
+    } catch (err) {
+      handleServerError(res, err, "Could not calculate audience count.");
+    }
+  }
+);
+var broadcastSendSchema = import_zod2.z.object({
+  subject: import_zod2.z.string().trim().min(1, "Subject is required.").max(200),
+  bodyText: import_zod2.z.string().trim().min(1, "Email body is required.").max(4e4),
+  fromPrefix: import_zod2.z.string().trim().max(32).optional().default("hello"),
+  audienceType: import_zod2.z.enum(["all", "active_orders", "custom"]).optional().default("all"),
+  customEmails: import_zod2.z.array(import_zod2.z.string().trim().max(160)).max(2e3).optional().default([]),
+  attachments: import_zod2.z.array(attachmentUploadSchema).max(4).optional().default([])
+});
+function personalizeBody(template, firstName) {
+  const cleanName = firstName && firstName !== "there" ? firstName : "there";
+  if (/\{\{\s*firstName\s*\}\}|\{\s*firstName\s*\}/i.test(template)) {
+    return template.replace(/\{\{\s*firstName\s*\}\}|\{\s*firstName\s*\}/gi, cleanName);
+  }
+  return `Hi ${cleanName},
+
+${template}`;
+}
+mailAdminRouter.post(
+  "/broadcast/test",
+  requireAdmin,
+  async (req, res) => {
+    const parsed = broadcastSendSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid broadcast." });
+      return;
+    }
+    try {
+      const settings = await getPublicSettings();
+      const targetEmail = req.adminEmail;
+      const from = buildFromHeader(settings.storeName, parsed.data.fromPrefix);
+      const { resendAttachments } = parseOutboundAttachments(parsed.data.attachments);
+      const firstName = req.adminName?.split(/\s+/)[0] || "there";
+      const personalized = personalizeBody(parsed.data.bodyText, firstName);
+      const unsubUrl = buildUnsubscribeUrl(targetEmail);
+      const textWithFooter = `${personalized}
+
+---
+Unsubscribe: ${unsubUrl}`;
+      const html = buildBrandedEmailHtml({
+        storeName: settings.storeName,
+        heading: parsed.data.subject,
+        bodyText: personalized,
+        unsubscribeUrl: unsubUrl
+      });
+      const sent = await sendResendEmail({
+        from: from.header,
+        to: [targetEmail],
+        replyTo: SUPPORT_EMAIL,
+        subject: `[TEST] ${parsed.data.subject}`,
+        text: textWithFooter,
+        html,
+        headers: {
+          "List-Unsubscribe": `<${unsubUrl}>`,
+          "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"
+        },
+        attachments: resendAttachments,
+        tags: [{ name: "kind", value: "broadcast_test" }]
+      });
+      res.json({ ok: true, sentTo: targetEmail, resendId: sent.id });
+    } catch (err) {
+      handleServerError(res, err, "Could not send test broadcast.");
+    }
+  }
+);
+mailAdminRouter.post(
+  "/broadcast/send",
+  requireAdmin,
+  async (req, res) => {
+    const parsed = broadcastSendSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid broadcast." });
+      return;
+    }
+    try {
+      const [{ recipients }, settings] = await Promise.all([
+        resolveBroadcastRecipients({
+          audienceType: parsed.data.audienceType,
+          customEmails: parsed.data.customEmails
+        }),
+        getPublicSettings()
+      ]);
+      if (recipients.length === 0) {
+        res.status(400).json({ error: "No eligible subscribed recipients in this audience." });
+        return;
+      }
+      const broadcastId = `bc-${import_crypto7.default.randomBytes(5).toString("hex")}`;
+      const from = buildFromHeader(settings.storeName, parsed.data.fromPrefix);
+      const { resendAttachments, metaList } = parseOutboundAttachments(
+        parsed.data.attachments
+      );
+      let sentCount = 0;
+      let failedCount = 0;
+      const batchSize = 5;
+      for (let i = 0; i < recipients.length; i += batchSize) {
+        const chunk = recipients.slice(i, i + batchSize);
+        await Promise.all(
+          chunk.map(async (recipient) => {
+            try {
+              const personalized = personalizeBody(
+                parsed.data.bodyText,
+                recipient.firstName
+              );
+              const unsubUrl = buildUnsubscribeUrl(recipient.email);
+              const html = buildBrandedEmailHtml({
+                storeName: settings.storeName,
+                heading: parsed.data.subject,
+                bodyText: personalized,
+                unsubscribeUrl: unsubUrl
+              });
+              const sent = await sendResendEmail({
+                from: from.header,
+                to: [recipient.email],
+                replyTo: SUPPORT_EMAIL,
+                subject: parsed.data.subject,
+                text: `${personalized}
+
+---
+Unsubscribe: ${unsubUrl}`,
+                html,
+                headers: {
+                  "List-Unsubscribe": `<${unsubUrl}>`,
+                  "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"
+                },
+                attachments: resendAttachments,
+                tags: [
+                  { name: "kind", value: "broadcast" },
+                  { name: "broadcast_id", value: broadcastId }
+                ]
+              });
+              sentCount++;
+              const ts = Date.now();
+              await recordSentEmail({
+                resendEmailId: sent.id,
+                from: from.address,
+                to: [recipient.email],
+                subject: parsed.data.subject,
+                snippet: makeEmailSnippet(personalized),
+                kind: "broadcast",
+                broadcastId,
+                status: "sent",
+                openCount: 0,
+                sentByEmail: req.adminEmail,
+                createdAt: ts,
+                updatedAt: ts
+              });
+            } catch {
+              failedCount++;
+            }
+          })
+        );
+        if (i + batchSize < recipients.length) {
+          await sleep2(450);
+        }
+      }
+      const now = Date.now();
+      const broadcastDoc = {
+        id: broadcastId,
+        subject: parsed.data.subject,
+        bodyText: parsed.data.bodyText,
+        audienceType: parsed.data.audienceType,
+        fromAddress: from.address,
+        attachmentNames: metaList.map((m) => m.filename),
+        recipientCount: recipients.length,
+        sentCount,
+        failedCount,
+        openedCount: 0,
+        status: sentCount === 0 ? "failed" : failedCount > 0 ? "partial" : "completed",
+        createdBy: req.adminEmail,
+        createdAt: now,
+        updatedAt: now
+      };
+      await adminDb.collection("mail_broadcasts").doc(broadcastId).set(broadcastDoc);
+      await recordActivity(
+        req.adminEmail,
+        "mail.broadcast",
+        `Sent broadcast "${parsed.data.subject}" to ${sentCount}/${recipients.length} recipient(s)`
+      );
+      res.status(201).json({ broadcast: broadcastDoc });
+    } catch (err) {
+      handleServerError(res, err, "Could not send broadcast.");
+    }
+  }
+);
+mailAdminRouter.get(
+  "/broadcast/history",
+  requireAdmin,
+  async (_req, res) => {
+    try {
+      const snap = await adminDb.collection("mail_broadcasts").orderBy("createdAt", "desc").limit(100).get();
+      const broadcasts = snap.docs.map((d) => ({
+        ...d.data(),
+        id: d.id
+      }));
+      res.json({ broadcasts });
+    } catch (err) {
+      handleServerError(res, err, "Could not load broadcast history.");
+    }
+  }
+);
+
+// server/routes/mailWebhookRoutes.ts
+var import_crypto8 = __toESM(require("crypto"), 1);
+var import_firestore3 = require("firebase-admin/firestore");
+var import_express3 = require("express");
+var mailWebhookRouter = (0, import_express3.Router)();
+var unsubscribeLimiter = createRateLimiter({
+  windowMs: 5 * 60 * 1e3,
+  max: 30,
+  keyPrefix: "mail-unsub"
+});
+function getRawBodyText(req) {
+  const raw = req.rawBody;
+  if (raw) return raw.toString("utf8");
+  return JSON.stringify(req.body || {});
+}
+async function resolveInboundAttachments(emailId, metaList) {
+  if (!Array.isArray(metaList) || metaList.length === 0) return [];
+  const detailed = await fetchResendReceivedAttachments(emailId).catch(() => []);
+  const byId = new Map(detailed.map((d) => [d.id, d]));
+  const out = [];
+  for (let i = 0; i < metaList.length; i++) {
+    const item = metaList[i];
+    const info = byId.get(item.id);
+    const rawFilename = info?.filename || item.filename || "";
+    const declaredMime = info?.content_type || item.content_type || "application/octet-stream";
+    const downloadUrl = info?.download_url;
+    let sizeBytes = Number(info?.size || item.size || 0);
+    let bufferForMagic = null;
+    let inlineDataUrl;
+    if (downloadUrl && downloadUrl.startsWith("https://")) {
+      try {
+        const res = await fetch(downloadUrl);
+        if (res.ok) {
+          const arr = new Uint8Array(await res.arrayBuffer());
+          const buf = Buffer.from(arr);
+          sizeBytes = buf.length;
+          bufferForMagic = buf.subarray(0, 8192);
+          if (buf.length > 0 && buf.length <= 220 * 1024) {
+            const detectedSmall = detectMagicFileType(buf, declaredMime, rawFilename);
+            inlineDataUrl = `data:${detectedSmall.mimeType};base64,${buf.toString("base64")}`;
+          }
+        }
+      } catch {
+      }
+    }
+    const detected = bufferForMagic ? detectMagicFileType(bufferForMagic, declaredMime, rawFilename) : detectMagicFileType(Buffer.alloc(0), declaredMime, rawFilename);
+    const filename = resolveSafeAttachmentFilename(rawFilename, detected, i + 1);
+    out.push({
+      id: item.id || `att-${import_crypto8.default.randomBytes(4).toString("hex")}`,
+      filename,
+      contentType: detected.mimeType,
+      sizeBytes: Math.max(0, sizeBytes),
+      resendAttachmentId: item.id,
+      ...downloadUrl ? { downloadUrl } : {},
+      ...item.content_id || info?.content_id ? { contentId: item.content_id || info?.content_id } : {},
+      ...inlineDataUrl ? { inlineDataUrl } : {},
+      isImage: detected.isImage
+    });
+  }
+  return out;
+}
+mailWebhookRouter.post("/inbound-email", async (req, res) => {
+  try {
+    const rawBody = getRawBodyText(req);
+    const svixId = req.headers["svix-id"];
+    const svixTimestamp = req.headers["svix-timestamp"];
+    const svixSignature = req.headers["svix-signature"];
+    if (!verifySvixWebhookSignature({
+      rawBody,
+      svixId,
+      svixTimestamp,
+      svixSignature
+    })) {
+      res.status(401).json({ error: "Invalid webhook signature." });
+      return;
+    }
+    let payload;
+    try {
+      payload = JSON.parse(rawBody);
+    } catch {
+      res.status(400).json({ error: "Invalid webhook JSON." });
+      return;
+    }
+    if (payload.type !== "email.received" || !payload.data?.email_id) {
+      res.status(200).json({ received: true, ignored: true });
+      return;
+    }
+    const emailId = String(payload.data.email_id).trim();
+    const dedupeKey = `inbound_${svixId || emailId}`.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 120);
+    const dedupeRef = adminDb.collection("mail_webhook_events").doc(dedupeKey);
+    const emailDedupeRef = adminDb.collection("mail_webhook_events").doc(`email_${emailId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 100)}`);
+    const [svixDup, emailDup] = await Promise.all([
+      dedupeRef.get(),
+      emailDedupeRef.get()
+    ]);
+    if (svixDup.exists || emailDup.exists) {
+      res.status(200).json({ received: true, duplicate: true });
+      return;
+    }
+    const fullEmail = await fetchResendReceivedEmail(emailId);
+    const rawFrom = fullEmail?.from || payload.data.from || "";
+    const sender = parseEmailHeaderAddress(rawFrom);
+    if (sender.email === SUPPORT_EMAIL.toLowerCase()) {
+      await emailDedupeRef.set({ emailId, processedAt: Date.now(), type: "self_ignored" });
+      res.status(200).json({ received: true, ignored: "self_sender" });
+      return;
+    }
+    const headersLower = {};
+    for (const [k, v] of Object.entries(fullEmail?.headers || {})) {
+      headersLower[k.toLowerCase()] = String(v);
+    }
+    const rfcMessageId = normalizeMessageIdHeader(
+      fullEmail?.message_id || payload.data.message_id || headersLower["message-id"]
+    );
+    if (rfcMessageId) {
+      const existingRfc = await adminDb.collection("mail_messages").where("rfcMessageId", "==", rfcMessageId).limit(1).get();
+      if (!existingRfc.empty) {
+        await emailDedupeRef.set({ emailId, processedAt: Date.now(), type: "rfc_dup" });
+        res.status(200).json({ received: true, duplicate: true });
+        return;
+      }
+    }
+    const inReplyTo = normalizeMessageIdHeader(headersLower["in-reply-to"]);
+    const references = parseReferencesHeader(headersLower["references"]);
+    const subject = decodeHtmlEntities(fullEmail?.subject || payload.data.subject || "").trim() || "(No subject)";
+    const textBody = extractEmailDisplayText(fullEmail?.text, fullEmail?.html);
+    const snippet = makeEmailSnippet(fullEmail?.text, fullEmail?.html) || "(No preview)";
+    const createdAt = payload.created_at ? Date.parse(payload.created_at) || Date.now() : Date.now();
+    const attachments = await resolveInboundAttachments(
+      emailId,
+      fullEmail?.attachments || payload.data.attachments || []
+    );
+    const { threadId, existingThread } = await findOrCreateInboundThread({
+      customerEmail: sender.email,
+      customerName: sender.name,
+      subject,
+      snippet,
+      inReplyTo,
+      references,
+      rfcMessageId,
+      createdAt
+    });
+    const msgId = `msg-${import_crypto8.default.randomBytes(6).toString("hex")}`;
+    const toList = Array.isArray(fullEmail?.to) ? fullEmail.to : Array.isArray(payload.data.to) ? payload.data.to : [SUPPORT_EMAIL];
+    const messageDoc = {
+      id: msgId,
+      threadId,
+      direction: "inbound",
+      from: sender.email,
+      fromName: sender.name,
+      to: toList.map((a) => parseEmailHeaderAddress(a).email),
+      ...Array.isArray(fullEmail?.cc) && fullEmail.cc.length > 0 ? { cc: fullEmail.cc.map((a) => parseEmailHeaderAddress(a).email) } : {},
+      subject,
+      textBody,
+      ...fullEmail?.html ? { htmlBody: fullEmail.html } : {},
+      ...rfcMessageId ? { rfcMessageId } : {},
+      ...inReplyTo ? { inReplyTo } : {},
+      ...references.length > 0 ? { references } : {},
+      resendEmailId: emailId,
+      attachments,
+      createdAt
+    };
+    const nextRefs = Array.from(
+      /* @__PURE__ */ new Set([
+        ...existingThread?.rfcReferences || [],
+        ...references,
+        ...inReplyTo ? [inReplyTo] : [],
+        ...rfcMessageId ? [rfcMessageId] : []
+      ])
+    ).slice(-30);
+    const now = Date.now();
+    const threadDoc = existingThread ? {
+      ...existingThread,
+      snippet,
+      status: "open",
+      unread: true,
+      messageCount: (existingThread.messageCount || 1) + 1,
+      lastDirection: "inbound",
+      lastCustomerMessageAt: createdAt,
+      lastMessageAt: Math.max(existingThread.lastMessageAt || 0, createdAt),
+      ...rfcMessageId ? { lastRfcMessageId: rfcMessageId } : {},
+      rfcReferences: nextRefs,
+      stale: false,
+      updatedAt: now
+    } : {
+      id: threadId,
+      subject,
+      snippet,
+      customerEmail: sender.email,
+      customerName: sender.name,
+      status: "open",
+      unread: true,
+      starred: false,
+      assignedToEmail: null,
+      assignedToName: null,
+      messageCount: 1,
+      lastDirection: "inbound",
+      lastCustomerMessageAt: createdAt,
+      lastMessageAt: createdAt,
+      ...rfcMessageId ? { lastRfcMessageId: rfcMessageId } : {},
+      rfcReferences: nextRefs,
+      stale: false,
+      createdAt,
+      updatedAt: now
+    };
+    const batch = adminDb.batch();
+    batch.set(adminDb.collection("mail_threads").doc(threadId), threadDoc);
+    batch.set(adminDb.collection("mail_messages").doc(msgId), messageDoc);
+    batch.set(dedupeRef, { emailId, threadId, processedAt: now, type: "inbound" });
+    batch.set(emailDedupeRef, { emailId, threadId, processedAt: now, type: "inbound" });
+    await batch.commit();
+    await notifyInboundMailTargets({
+      threadId,
+      assignedToEmail: threadDoc.assignedToEmail,
+      fromDisplay: sender.name || sender.email,
+      subject,
+      snippet
+    });
+    await recordActivity(
+      sender.email,
+      "mail.inbound",
+      `Received email "${subject}" (${attachments.length} attachment(s))`
+    );
+    res.status(200).json({ received: true, threadId, messageId: msgId });
+  } catch (err) {
+    handleServerError(res, err, "Could not process inbound email webhook.");
+  }
+});
+mailWebhookRouter.post("/webhooks/resend", async (req, res) => {
+  try {
+    const rawBody = getRawBodyText(req);
+    const svixId = req.headers["svix-id"];
+    const svixTimestamp = req.headers["svix-timestamp"];
+    const svixSignature = req.headers["svix-signature"];
+    if (!verifySvixWebhookSignature({
+      rawBody,
+      svixId,
+      svixTimestamp,
+      svixSignature
+    })) {
+      res.status(401).json({ error: "Invalid Resend webhook signature." });
+      return;
+    }
+    let payload;
+    try {
+      payload = JSON.parse(rawBody);
+    } catch {
+      res.status(400).json({ error: "Invalid webhook JSON." });
+      return;
+    }
+    const eventType = String(payload.type || "");
+    const emailId = String(payload.data?.email_id || "").trim();
+    if (!eventType || !emailId) {
+      res.status(200).json({ received: true });
+      return;
+    }
+    const dedupeId = `ev_${svixId || `${eventType}_${emailId}`}`.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 120);
+    const dedupeRef = adminDb.collection("mail_webhook_events").doc(dedupeId);
+    if ((await dedupeRef.get()).exists) {
+      res.status(200).json({ received: true, duplicate: true });
+      return;
+    }
+    const sentSnap = await adminDb.collection("mail_sent").where("resendEmailId", "==", emailId).limit(1).get();
+    const now = Date.now();
+    const eventTs = payload.created_at ? Date.parse(payload.created_at) || now : now;
+    if (!sentSnap.empty) {
+      const sentDoc = sentSnap.docs[0];
+      const sentData = sentDoc.data();
+      const update = { updatedAt: now };
+      if (eventType === "email.sent" && sentData.status !== "delivered" && sentData.status !== "opened") {
+        update.status = "sent";
+      } else if (eventType === "email.delivered") {
+        update.deliveredAt = sentData.deliveredAt || eventTs;
+        if (sentData.status !== "opened") {
+          update.status = "delivered";
+        }
+      } else if (eventType === "email.opened") {
+        const isFirstOpen = (sentData.openCount || 0) === 0;
+        update.status = "opened";
+        update.openedAt = sentData.openedAt || eventTs;
+        await sentDoc.ref.update({
+          ...update,
+          openCount: import_firestore3.FieldValue.increment(1)
+        });
+        if (isFirstOpen && sentData.broadcastId) {
+          await adminDb.collection("mail_broadcasts").doc(sentData.broadcastId).update({
+            openedCount: import_firestore3.FieldValue.increment(1),
+            updatedAt: now
+          }).catch(() => {
+          });
+        }
+        await dedupeRef.set({ emailId, eventType, processedAt: now });
+        res.status(200).json({ received: true, updated: true });
+        return;
+      } else if (eventType === "email.bounced") {
+        update.status = "bounced";
+      } else if (eventType === "email.complained") {
+        update.status = "complained";
+      }
+      await sentDoc.ref.update(update);
+    }
+    await dedupeRef.set({ emailId, eventType, processedAt: now });
+    res.status(200).json({ received: true });
+  } catch (err) {
+    handleServerError(res, err, "Could not process Resend event webhook.");
+  }
+});
+function renderUnsubscribeHtml(title, message, ok) {
+  const safeTitle = title.replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const safeMsg = message.replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#111522" />
+    <title>${safeTitle} \u2014 Silv Wears</title>
+  </head>
+  <body style="margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:#111522;color:#EEF0F5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+    <main style="max-width:440px;width:100%;background:#1B2133;border:1px solid #2E364C;border-radius:20px;padding:28px;text-align:center;">
+      <div style="display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;border-radius:12px;background:${ok ? "rgba(46,158,107,0.16)" : "rgba(214,69,61,0.16)"};color:${ok ? "#2E9E6B" : "#E05D56"};font-weight:800;font-size:20px;margin-bottom:14px;">
+        ${ok ? "\u2713" : "!"}
+      </div>
+      <h1 style="margin:0 0 10px;font-size:22px;line-height:1.2;">${safeTitle}</h1>
+      <p style="margin:0 0 22px;font-size:14px;line-height:1.6;color:#A3ABBE;">${safeMsg}</p>
+      <a href="${PUBLIC_ORIGIN}" style="display:inline-block;padding:11px 22px;border-radius:10px;background:#8D9BFF;color:#111522;font-weight:700;font-size:14px;text-decoration:none;">
+        Return to Silv Wears
+      </a>
+    </main>
+  </body>
+</html>`;
+}
+mailWebhookRouter.get("/unsubscribe", unsubscribeLimiter, async (req, res) => {
+  const token = String(req.query.token || "").trim();
+  const email = verifyUnsubscribeToken(token);
+  if (!email) {
+    res.status(400).setHeader("Content-Type", "text/html; charset=utf-8").send(
+      renderUnsubscribeHtml(
+        "Invalid unsubscribe link",
+        "This unsubscribe link is expired or invalid.",
+        false
+      )
+    );
+    return;
+  }
+  try {
+    const docId = email.replace(/[^a-zA-Z0-9._@-]/g, "_").slice(0, 120);
+    await adminDb.collection("mail_unsubscribes").doc(docId).set(
+      {
+        email,
+        unsubscribedAt: Date.now(),
+        source: "one_click_link"
+      },
+      { merge: true }
+    );
+    res.status(200).setHeader("Content-Type", "text/html; charset=utf-8").send(
+      renderUnsubscribeHtml(
+        "You are unsubscribed",
+        `${email} has been removed from broadcast emails. You will still receive essential order receipts.`,
+        true
+      )
+    );
+  } catch {
+    res.status(500).setHeader("Content-Type", "text/html; charset=utf-8").send(
+      renderUnsubscribeHtml(
+        "Could not process request",
+        "Please try the link again in a moment.",
+        false
+      )
+    );
+  }
+});
+mailWebhookRouter.post("/unsubscribe", unsubscribeLimiter, async (req, res) => {
+  const token = String(req.query.token || req.body?.token || "").trim();
+  const email = verifyUnsubscribeToken(token);
+  if (!email) {
+    res.status(400).json({ error: "Invalid unsubscribe token." });
+    return;
+  }
+  const docId = email.replace(/[^a-zA-Z0-9._@-]/g, "_").slice(0, 120);
+  await adminDb.collection("mail_unsubscribes").doc(docId).set(
+    {
+      email,
+      unsubscribedAt: Date.now(),
+      source: "rfc8058_one_click"
+    },
+    { merge: true }
+  );
+  res.status(200).json({ ok: true, unsubscribed: true });
+});
+
+// server/routes/publicRoutes.ts
+var import_crypto9 = __toESM(require("crypto"), 1);
+var import_fs4 = __toESM(require("fs"), 1);
+var import_path4 = __toESM(require("path"), 1);
+var import_express4 = require("express");
+var import_zod3 = require("zod");
+var publicRouter = (0, import_express4.Router)();
 var orderRateLimit = createRateLimiter({
   windowMs: 10 * 60 * 1e3,
   max: 15,
@@ -5316,36 +8341,36 @@ var itemRequestRateLimit = createRateLimiter({
   max: 25,
   keyPrefix: "item-requests"
 });
-var requestImageSchema = import_zod2.z.string().trim().min(10).max(28e4, "Image is too large").refine(
+var requestImageSchema = import_zod3.z.string().trim().min(10).max(28e4, "Image is too large").refine(
   (u) => u.startsWith("https://") || u.startsWith("http://") || /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(u),
   "Invalid image format"
 );
-var createItemRequestSchema = import_zod2.z.object({
-  id: import_zod2.z.string().trim().regex(/^req-[a-f0-9]{8}$/, "Invalid request ID format").optional(),
-  message: import_zod2.z.string().trim().max(1e3).optional().default(""),
-  searchQuery: import_zod2.z.string().trim().max(160).optional().default(""),
-  images: import_zod2.z.array(requestImageSchema).max(4, "Maximum 4 images allowed").optional().default([])
+var createItemRequestSchema = import_zod3.z.object({
+  id: import_zod3.z.string().trim().regex(/^req-[a-f0-9]{8}$/, "Invalid request ID format").optional(),
+  message: import_zod3.z.string().trim().max(1e3).optional().default(""),
+  searchQuery: import_zod3.z.string().trim().max(160).optional().default(""),
+  images: import_zod3.z.array(requestImageSchema).max(4, "Maximum 4 images allowed").optional().default([])
 });
-var deliveryAddressSchema = import_zod2.z.object({
-  state: import_zod2.z.string().trim().min(2, "Please select your delivery state").max(60),
-  lga: import_zod2.z.string().trim().min(2, "Please select or enter your LGA").max(80),
-  city: import_zod2.z.string().trim().min(2, "Please enter your town or city").max(80),
-  street: import_zod2.z.string().trim().min(4, "Please enter your street address").max(200),
-  landmark: import_zod2.z.string().trim().max(160).optional().default("")
+var deliveryAddressSchema = import_zod3.z.object({
+  state: import_zod3.z.string().trim().min(2, "Please select your delivery state").max(60),
+  lga: import_zod3.z.string().trim().min(2, "Please select or enter your LGA").max(80),
+  city: import_zod3.z.string().trim().min(2, "Please enter your town or city").max(80),
+  street: import_zod3.z.string().trim().min(4, "Please enter your street address").max(200),
+  landmark: import_zod3.z.string().trim().max(160).optional().default("")
 });
-var createOrderSchema = import_zod2.z.object({
-  channel: import_zod2.z.enum(["korapay", "whatsapp"]),
-  customerName: import_zod2.z.string().trim().min(2, "Please enter your name").max(120),
-  customerEmail: import_zod2.z.string().trim().email("Please enter a valid email address").max(160),
-  customerPhone: import_zod2.z.string().trim().min(7, "Please enter a valid phone number").max(32),
+var createOrderSchema = import_zod3.z.object({
+  channel: import_zod3.z.enum(["korapay", "whatsapp"]),
+  customerName: import_zod3.z.string().trim().min(2, "Please enter your name").max(120),
+  customerEmail: import_zod3.z.string().trim().email("Please enter a valid email address").max(160),
+  customerPhone: import_zod3.z.string().trim().min(7, "Please enter a valid phone number").max(32),
   deliveryAddress: deliveryAddressSchema.optional(),
-  note: import_zod2.z.string().trim().max(500).optional().default(""),
-  items: import_zod2.z.array(
-    import_zod2.z.object({
-      productId: import_zod2.z.string().trim().min(1).max(64),
-      size: import_zod2.z.string().trim().max(32).optional(),
-      color: import_zod2.z.string().trim().max(40).optional(),
-      qty: import_zod2.z.number().int().min(1).max(50)
+  note: import_zod3.z.string().trim().max(500).optional().default(""),
+  items: import_zod3.z.array(
+    import_zod3.z.object({
+      productId: import_zod3.z.string().trim().min(1).max(64),
+      size: import_zod3.z.string().trim().max(32).optional(),
+      color: import_zod3.z.string().trim().max(40).optional(),
+      qty: import_zod3.z.number().int().min(1).max(50)
     })
   ).min(1, "Your cart is empty").max(50)
 });
@@ -5546,7 +8571,7 @@ publicRouter.post("/orders", orderRateLimit, async (req, res) => {
       const counterSnap = await tx.get(counterRef);
       const nextNum = (counterSnap.data()?.value || 0) + 1;
       const orderNo = `SW-${String(nextNum).padStart(4, "0")}`;
-      const reference = `${orderNo}-${import_crypto4.default.randomBytes(4).toString("hex").toUpperCase()}`;
+      const reference = `${orderNo}-${import_crypto9.default.randomBytes(4).toString("hex").toUpperCase()}`;
       const productRefs = uniqueProductIds.map(
         (pid) => adminDb.collection("products").doc(pid)
       );
@@ -6016,9 +9041,9 @@ var adminClaimRateLimit = createRateLimiter({
   max: 5,
   keyPrefix: "admin-claim"
 });
-var adminClaimSchema = import_zod2.z.object({
-  email: import_zod2.z.string().trim().email("Enter a valid admin email address.").max(160),
-  password: import_zod2.z.string().min(6, "Password must be at least 6 characters.").max(128, "Password is too long.")
+var adminClaimSchema = import_zod3.z.object({
+  email: import_zod3.z.string().trim().email("Enter a valid admin email address.").max(160),
+  password: import_zod3.z.string().min(6, "Password must be at least 6 characters.").max(128, "Password is too long.")
 });
 publicRouter.get("/admin-setup/status", async (_req, res) => {
   try {
@@ -6148,10 +9173,10 @@ publicRouter.post(
     }
     try {
       const now = Date.now();
-      let id = parsed.data.id || `req-${import_crypto4.default.randomBytes(4).toString("hex")}`;
+      let id = parsed.data.id || `req-${import_crypto9.default.randomBytes(4).toString("hex")}`;
       const existingSnap = await adminDb.collection("item_requests").doc(id).get();
       if (existingSnap.exists) {
-        id = `req-${import_crypto4.default.randomBytes(4).toString("hex")}`;
+        id = `req-${import_crypto9.default.randomBytes(4).toString("hex")}`;
       }
       const docData = {
         message: message || (searchQuery ? `Looking for "${searchQuery}"` : "Looking for this item"),
@@ -6221,24 +9246,291 @@ publicRouter.get("/item-requests/:id", async (req, res) => {
     handleServerError(res, err, "Could not load item request.");
   }
 });
+var subscribeRateLimit = createRateLimiter({
+  windowMs: 10 * 60 * 1e3,
+  max: 15,
+  keyPrefix: "subscribe"
+});
+var subscribeSchema = import_zod3.z.object({
+  email: import_zod3.z.string().trim().email("Please enter a valid email address.").max(160),
+  name: import_zod3.z.string().trim().max(80).optional().default("")
+});
+publicRouter.post(
+  "/subscribe",
+  subscribeRateLimit,
+  async (req, res) => {
+    const parsed = subscribeSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || "Please enter a valid email address."
+      });
+      return;
+    }
+    try {
+      const email = parsed.data.email.toLowerCase();
+      const name = parsed.data.name || "";
+      const docId = email.replace(/[^a-zA-Z0-9._@-]/g, "_").slice(0, 120);
+      const now = Date.now();
+      const subRef = adminDb.collection("mail_subscribers").doc(docId);
+      const existing = await subRef.get();
+      const prev = existing.exists ? existing.data() : null;
+      const record = {
+        id: docId,
+        email,
+        ...name ? { name } : prev?.name ? { name: prev.name } : {},
+        active: true,
+        source: prev?.source || "footer",
+        createdAt: prev?.createdAt || now,
+        updatedAt: now
+      };
+      await Promise.all([
+        subRef.set(record, { merge: true }),
+        adminDb.collection("mail_unsubscribes").doc(docId).delete().catch(() => {
+        })
+      ]);
+      await recordActivity(
+        email,
+        "mail.subscribed",
+        `Customer subscribed for drop & restock notifications (${email})`
+      );
+      if (!prev?.active) {
+        sendSubscriberWelcomeEmail(email, name).catch(() => {
+        });
+      }
+      res.status(201).json({
+        ok: true,
+        subscribed: true,
+        email,
+        message: "You're subscribed for drops, restocks & offers."
+      });
+    } catch (err) {
+      handleServerError(res, err, "Could not subscribe email address.");
+    }
+  }
+);
+var reviewRateLimit = createRateLimiter({
+  windowMs: 10 * 60 * 1e3,
+  max: 30,
+  keyPrefix: "order-review"
+});
+var submitReviewSchema = import_zod3.z.object({
+  token: import_zod3.z.string().trim().min(10).max(600),
+  rating: import_zod3.z.number().int().min(1).max(5),
+  comment: import_zod3.z.string().trim().max(1e3).optional().default("")
+});
+publicRouter.get(
+  "/orders/review",
+  reviewRateLimit,
+  async (req, res) => {
+    const token = String(req.query.token || "").trim();
+    const verified = verifyOrderReviewToken(token);
+    if (!verified) {
+      res.status(400).json({ error: "This review link is invalid or expired." });
+      return;
+    }
+    try {
+      const snap = await adminDb.collection("orders").doc(verified.orderId).get();
+      if (!snap.exists) {
+        res.status(404).json({ error: "Order not found." });
+        return;
+      }
+      const order = snap.data();
+      if (order.orderNo !== verified.orderNo) {
+        res.status(400).json({ error: "This review link does not match this order." });
+        return;
+      }
+      const firstName = (order.customerName || "").trim().split(/\s+/)[0] || "there";
+      const settings = await getPublicSettings().catch(() => null);
+      res.json({
+        storeName: settings?.storeName || "Silv Wears",
+        orderNo: order.orderNo,
+        customerFirstName: firstName,
+        items: (order.items || []).map((i) => ({
+          name: i.name,
+          ...i.size ? { size: i.size } : {},
+          ...i.color ? { color: i.color } : {},
+          qty: i.qty
+        })),
+        createdAt: order.createdAt,
+        rating: typeof order.rating === "number" ? order.rating : null,
+        reviewComment: order.reviewComment || "",
+        reviewedAt: order.reviewedAt || null
+      });
+    } catch (err) {
+      handleServerError(res, err, "Could not load order review details.");
+    }
+  }
+);
+publicRouter.post(
+  "/orders/review",
+  reviewRateLimit,
+  async (req, res) => {
+    const parsed = submitReviewSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || "Invalid rating submission."
+      });
+      return;
+    }
+    const verified = verifyOrderReviewToken(parsed.data.token);
+    if (!verified) {
+      res.status(400).json({ error: "This review link is invalid or expired." });
+      return;
+    }
+    try {
+      const orderRef = adminDb.collection("orders").doc(verified.orderId);
+      const snap = await orderRef.get();
+      if (!snap.exists) {
+        res.status(404).json({ error: "Order not found." });
+        return;
+      }
+      const order = snap.data();
+      if (order.orderNo !== verified.orderNo) {
+        res.status(400).json({ error: "Review link mismatch." });
+        return;
+      }
+      const now = Date.now();
+      const reviewComment = parsed.data.comment.trim();
+      await orderRef.update({
+        rating: parsed.data.rating,
+        reviewComment,
+        reviewedAt: now,
+        updatedAt: now
+      });
+      await recordActivity(
+        order.customerName || verified.email,
+        "order.reviewed",
+        `${order.orderNo} rated ${parsed.data.rating}/5 \u2605${reviewComment ? ` \u2014 "${reviewComment.slice(0, 120)}"` : ""}`
+      );
+      res.json({
+        ok: true,
+        orderNo: order.orderNo,
+        rating: parsed.data.rating,
+        reviewComment,
+        reviewedAt: now
+      });
+    } catch (err) {
+      handleServerError(res, err, "Could not save your rating.");
+    }
+  }
+);
+function foldVcardLine(line) {
+  if (line.length <= 75) return line;
+  const parts = [line.slice(0, 75)];
+  for (let i = 75; i < line.length; i += 74) {
+    parts.push(` ${line.slice(i, i + 74)}`);
+  }
+  return parts.join("\r\n");
+}
+function readBrandLogoBase64() {
+  const candidates = [
+    import_path4.default.resolve(process.cwd(), "public", "pwa", "store-192.png"),
+    import_path4.default.resolve(process.cwd(), "dist", "pwa", "store-192.png"),
+    import_path4.default.resolve(process.cwd(), "public", "favicon-192x192.png"),
+    import_path4.default.resolve(process.cwd(), "dist", "favicon-192x192.png")
+  ];
+  for (const filePath of candidates) {
+    try {
+      if (import_fs4.default.existsSync(filePath)) {
+        return import_fs4.default.readFileSync(filePath).toString("base64");
+      }
+    } catch {
+    }
+  }
+  return null;
+}
+publicRouter.get("/contact.vcf", async (_req, res) => {
+  try {
+    const settings = await getPublicSettings().catch(() => DEFAULT_SETTINGS);
+    const storeName = (settings.storeName || "Silv Wears").replace(/[\r\n;]/g, " ").trim();
+    const waDigits = sanitizeDigits(settings.whatsappNumber || "");
+    const logoB64 = readBrandLogoBase64();
+    const lines = [
+      "BEGIN:VCARD",
+      "VERSION:3.0",
+      `FN:${storeName} Support`,
+      `N:${storeName};Support;;;`,
+      `ORG:${storeName}`,
+      "TITLE:Customer Support",
+      `EMAIL;TYPE=INTERNET,WORK:${SUPPORT_EMAIL}`,
+      `URL:${PUBLIC_ORIGIN}`
+    ];
+    if (waDigits.length >= 7) {
+      lines.push(`TEL;TYPE=CELL:+${waDigits}`);
+    }
+    if (logoB64) {
+      lines.push(foldVcardLine(`PHOTO;ENCODING=b;TYPE=PNG:${logoB64}`));
+    }
+    lines.push(
+      `NOTE:Official ${storeName} customer support (${SUPPORT_EMAIL})`,
+      "END:VCARD"
+    );
+    const vcard = `${lines.join("\r\n")}\r
+`;
+    res.status(200).setHeader("Content-Type", "text/vcard; charset=utf-8").setHeader(
+      "Content-Disposition",
+      'attachment; filename="silv-wears-support.vcf"'
+    ).setHeader("Cache-Control", "public, max-age=300").send(vcard);
+  } catch (err) {
+    handleServerError(res, err, "Could not generate contact card.");
+  }
+});
 
 // server/app.ts
+var FALLBACK_BIMI_SVG = `<?xml version="1.0" encoding="UTF-8"?>
+<svg version="1.2" baseProfile="tiny-ps" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Silv Wears</title>
+  <rect width="64" height="64" fill="#1B2140"/>
+  <path d="M25 24V19a7 7 0 0 1 14 0V24" fill="none" stroke="#E6EAF5" stroke-width="4" stroke-linecap="round"/>
+  <path d="M14 23H50L53 54H11Z" fill="#F4F6FB" stroke="#F4F6FB" stroke-width="2" stroke-linejoin="round"/>
+  <g fill="none" stroke="#1B2140" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M29 33C29 29.500 19 29.500 19 34.500C19 39.500 29 38.500 29 43.500C29 48 19 48 19 44.500"/>
+    <path d="M32 31L36 47L39.500 36L43 47L47 31"/>
+  </g>
+</svg>
+`;
 function createApiApp() {
-  const app = (0, import_express3.default)();
+  const app = (0, import_express5.default)();
   app.set("trust proxy", 1);
   app.disable("x-powered-by");
   app.use(securityHeaders);
+  const captureRawBodyVerify = (req, _res, buf) => {
+    req.rawBody = buf;
+  };
   app.use(
-    "/api/webhooks/korapay",
-    import_express3.default.json({
-      limit: "1mb",
-      verify: (req, _res, buf) => {
-        req.rawBody = buf;
-      }
+    ["/api/webhooks/korapay", "/api/inbound-email", "/api/webhooks/resend"],
+    import_express5.default.json({
+      limit: "2mb",
+      verify: captureRawBodyVerify
     })
   );
-  app.use("/api/admin/synthesize", import_express3.default.json({ limit: "8mb" }));
-  app.use(import_express3.default.json({ limit: "1mb" }));
+  app.use(
+    ["/api/admin/synthesize", "/api/admin/mail"],
+    import_express5.default.json({ limit: "8mb" })
+  );
+  app.use(import_express5.default.json({ limit: "1mb" }));
+  app.get("/bimi-logo.svg", (_req, res) => {
+    const candidates = [
+      import_path5.default.resolve(process.cwd(), "public", "bimi-logo.svg"),
+      import_path5.default.resolve(process.cwd(), "dist", "bimi-logo.svg")
+    ];
+    let svgContent = FALLBACK_BIMI_SVG;
+    for (const filePath of candidates) {
+      try {
+        if (import_fs5.default.existsSync(filePath)) {
+          svgContent = import_fs5.default.readFileSync(filePath, "utf8");
+          break;
+        }
+      } catch {
+      }
+    }
+    res.status(200).setHeader("Content-Type", "image/svg+xml; charset=utf-8").setHeader("Access-Control-Allow-Origin", "*").setHeader("Cache-Control", "public, max-age=86400").send(svgContent);
+  });
+  app.get(["/manifest.webmanifest", "/api/manifest"], (req, res) => {
+    const host = resolveRequestHost(req);
+    const manifest = buildManifestJson(host);
+    res.status(200).setHeader("Content-Type", "application/manifest+json; charset=utf-8").setHeader("Cache-Control", "public, max-age=120").send(JSON.stringify(manifest, null, 2));
+  });
   app.get(
     ["/product/:slug", "/api/index", "/api/product-og"],
     async (req, res, next) => {
@@ -6255,10 +9547,12 @@ function createApiApp() {
         return;
       }
       try {
+        const host = resolveRequestHost(req);
         const origin = getPublicOrigin(req);
         const meta = await buildProductOgMeta(slug, origin);
         const template = readBaseHtmlTemplate();
-        const html = template ? injectOgMetaIntoHtml(template, meta) : renderFallbackOgHtml(meta);
+        const withOg = template ? injectOgMetaIntoHtml(template, meta) : renderFallbackOgHtml(meta);
+        const html = injectHostPwaTagsIntoHtml(withOg, host);
         res.status(200).setHeader("Content-Type", "text/html; charset=utf-8").setHeader(
           "Cache-Control",
           "public, max-age=60, s-maxage=300, stale-while-revalidate=600"
@@ -6277,10 +9571,27 @@ function createApiApp() {
       ...firebaseError ? { firebaseError } : {}
     });
   });
+  app.use("/api", mailWebhookRouter);
+  app.use("/api/admin/mail", mailAdminRouter);
   app.use("/api", publicRouter);
   app.use("/api/admin", adminRouter);
   app.use("/api", (_req, res) => {
     res.status(404).json({ error: "API endpoint not found." });
+  });
+  app.get("*", (req, res, next) => {
+    const isVercelOrProd = Boolean(process.env.VERCEL) || process.env.NODE_ENV === "production";
+    if (!isVercelOrProd) {
+      next();
+      return;
+    }
+    const template = readBaseHtmlTemplate();
+    if (!template) {
+      next();
+      return;
+    }
+    const host = resolveRequestHost(req);
+    const html = injectHostPwaTagsIntoHtml(template, host);
+    res.status(200).setHeader("Content-Type", "text/html; charset=utf-8").setHeader("Cache-Control", "no-cache, must-revalidate").send(html);
   });
   return app;
 }

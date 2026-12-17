@@ -132,6 +132,10 @@ export interface Order {
   stockReserved: boolean;
   stockReleased: boolean;
   expiresAt?: number | null;
+  reviewFollowUpSentAt?: number | null;
+  rating?: number | null;
+  reviewComment?: string | null;
+  reviewedAt?: number | null;
   createdAt: number;
   updatedAt: number;
 }

@@ -3,12 +3,15 @@ import {
   ExternalLink,
   Loader2,
   LogOut,
+  Monitor,
   Moon,
   RefreshCw,
+  Smartphone,
   Sun,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { PWAInstallButton } from '../../components/PWAInstallButton';
 import {
   adminCreateExpense,
   adminDeleteExpense,
@@ -25,6 +28,7 @@ import {
 } from '../../lib/firebaseClient';
 import { useTheme } from '../../lib/useTheme';
 import { EXPENSE_CATEGORIES } from '../../shared/defaults';
+import { PUBLIC_ORIGIN } from '../../shared/domains';
 import {
   formatMoney,
   majorToCents,
@@ -39,6 +43,7 @@ import { AdminProductsTab, type AdminToastTone } from './AdminProductsTab';
 import { AdminPromotionsTab } from './AdminPromotionsTab';
 import { AdminRequestsTab } from './AdminRequestsTab';
 import { AdminSettingsTab } from './AdminSettingsTab';
+import { WebmailView } from './WebmailView';
 
 interface AdminToast {
   id: number;
@@ -50,6 +55,8 @@ const ADMIN_TABS = [
   'Dashboard',
   'Orders',
   'Requests',
+  'Webmail',
+  'Broadcast',
   'Products',
   'Promotions',
   'Customers',
@@ -69,10 +76,35 @@ function tabFromSlug(slug: string | undefined): AdminTab {
   return match || 'Dashboard';
 }
 
-export function AdminPanelPage() {
+export function AdminPanelPage({
+  isDedicatedHost = false,
+}: {
+  isDedicatedHost?: boolean;
+}) {
   const { section } = useParams<{ section?: string }>();
   const navigate = useNavigate();
   const { theme, toggleTheme } = useTheme();
+  const [layoutMode, setLayoutMode] = useState<'mobile' | 'desktop'>(() => {
+    try {
+      const saved = localStorage.getItem('sw_admin_layout');
+      if (saved === 'mobile' || saved === 'desktop') return saved;
+    } catch {
+      // ignore
+    }
+    return typeof window !== 'undefined' && window.innerWidth >= 900
+      ? 'desktop'
+      : 'mobile';
+  });
+
+  const toggleLayoutMode = () => {
+    const next = layoutMode === 'desktop' ? 'mobile' : 'desktop';
+    setLayoutMode(next);
+    try {
+      localStorage.setItem('sw_admin_layout', next);
+    } catch {
+      // ignore
+    }
+  };
 
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
@@ -328,6 +360,18 @@ export function AdminPanelPage() {
         <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
+            onClick={toggleLayoutMode}
+            title={`Switch to ${layoutMode === 'desktop' ? 'mobile' : 'desktop'} layout`}
+            aria-label="Toggle layout view"
+            className="sw-admx px-2!"
+          >
+            {layoutMode === 'desktop' ? <Monitor size={14} /> : <Smartphone size={14} />}
+          </button>
+
+          <PWAInstallButton appName="Silv Wears Admin" variant="topbar" />
+
+          <button
+            type="button"
             onClick={toggleTheme}
             aria-label="Toggle color mode"
             className="sw-admx px-2!"
@@ -345,10 +389,22 @@ export function AdminPanelPage() {
             <span className="hidden sm:inline">Refresh</span>
           </button>
 
-          <Link to="/" className="sw-admx">
-            <span>Storefront</span>
-            <ExternalLink size={12} />
-          </Link>
+          {isDedicatedHost ? (
+            <a
+              href={PUBLIC_ORIGIN}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="sw-admx"
+            >
+              <span>Storefront</span>
+              <ExternalLink size={12} />
+            </a>
+          ) : (
+            <Link to="/" className="sw-admx">
+              <span>Storefront</span>
+              <ExternalLink size={12} />
+            </Link>
+          )}
 
           <button
             type="button"
@@ -369,12 +425,15 @@ export function AdminPanelPage() {
               ? data.itemRequests.filter((r) => (r.status || 'new') === 'new')
                   .length
               : 0;
+          const targetPath = isDedicatedHost
+            ? `/${t.toLowerCase()}`
+            : `/admin/${t.toLowerCase()}`;
           return (
             <button
               key={t}
               type="button"
               aria-pressed={activeTab === t}
-              onClick={() => navigate(`/admin/${t.toLowerCase()}`)}
+              onClick={() => navigate(targetPath)}
               className="sw-achip"
             >
               {newReqCount > 0 ? `${t} (${newReqCount})` : t}
@@ -387,7 +446,11 @@ export function AdminPanelPage() {
         {statusMessage}
       </p>
 
-      <main className="sw-admbody">
+      <main
+        className={`sw-admbody ${
+          layoutMode === 'desktop' ? 'sw-admbody-desktop' : 'sw-admbody-mobile'
+        }`}
+      >
         {loadError && (
           <div
             role="alert"
@@ -436,6 +499,22 @@ export function AdminPanelPage() {
               <AdminRequestsTab
                 requests={data.itemRequests ?? []}
                 onRefresh={loadBootstrap}
+                onToast={showToast}
+              />
+            )}
+
+            {activeTab === 'Webmail' && (
+              <WebmailView
+                initialSection="inbox"
+                layoutMode={layoutMode}
+                onToast={showToast}
+              />
+            )}
+
+            {activeTab === 'Broadcast' && (
+              <WebmailView
+                initialSection="broadcast"
+                layoutMode={layoutMode}
                 onToast={showToast}
               />
             )}

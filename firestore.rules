@@ -43,5 +43,49 @@ service cloud.firestore {
     match /item_requests/{requestId} {
       allow read, write: if false;
     }
+
+    match /mail_threads/{threadId} {
+      allow read, write: if false;
+    }
+
+    match /mail_messages/{messageId} {
+      allow read, write: if false;
+    }
+
+    match /mail_canned_replies/{cannedId} {
+      allow read, write: if false;
+    }
+
+    match /mail_drafts/{draftId} {
+      allow read, write: if false;
+    }
+
+    match /mail_sent/{sentId} {
+      allow read, write: if false;
+    }
+
+    match /mail_team_members/{memberId} {
+      allow read, write: if false;
+    }
+
+    match /mail_broadcasts/{broadcastId} {
+      allow read, write: if false;
+    }
+
+    match /mail_unsubscribes/{unsubId} {
+      allow read, write: if false;
+    }
+
+    match /mail_subscribers/{subId} {
+      allow read, write: if false;
+    }
+
+    match /mail_webhook_events/{eventId} {
+      allow read, write: if false;
+    }
+
+    match /push_subscriptions/{subId} {
+      allow read, write: if false;
+    }
   }
 }

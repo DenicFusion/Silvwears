@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg version="1.2" baseProfile="tiny-ps" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Silv Wears</title>
+  <rect width="64" height="64" fill="#1B2140"/>
+  <path d="M25 24V19a7 7 0 0 1 14 0V24" fill="none" stroke="#E6EAF5" stroke-width="4" stroke-linecap="round"/>
+  <path d="M14 23H50L53 54H11Z" fill="#F4F6FB" stroke="#F4F6FB" stroke-width="2" stroke-linejoin="round"/>
+  <g fill="none" stroke="#1B2140" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M29 33C29 29.500 19 29.500 19 34.500C19 39.500 29 38.500 29 43.500C29 48 19 48 19 44.500"/>
+    <path d="M32 31L36 47L39.500 36L43 47L47 31"/>
+  </g>
+</svg>

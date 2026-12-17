@@ -8,6 +8,7 @@ import {
   type SocialLinks,
 } from '../shared/types';
 import { BrandMark, SocialIconsRow, WhatsAppIcon } from './BrandMark';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface StoreHeaderProps {
   storeName: string;
@@ -260,6 +261,12 @@ export function StoreHeader({
             </div>
           </div>
         )}
+
+        <PWAInstallButton
+          appName={storeName}
+          variant="menu"
+          onAfterAction={() => setMenuOpen(false)}
+        />
 
         <a
           href={waHref}

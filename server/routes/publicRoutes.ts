@@ -1,4 +1,6 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import {
@@ -6,6 +8,7 @@ import {
   DEFAULT_SETTINGS,
   getProductSizes,
 } from '../../src/shared/defaults.js';
+import { PUBLIC_ORIGIN, SUPPORT_EMAIL } from '../../src/shared/domains.js';
 import { calculateOrderPricing } from '../../src/shared/promotions.js';
 import {
   formatMoney,
@@ -24,11 +27,14 @@ import {
   isVercelMissingCredentialsError,
 } from '../firebaseAdmin.js';
 import { initializeKorapayCharge, verifyKorapayCharge } from '../korapay.js';
+import { sendSubscriberWelcomeEmail } from '../mail/mailService.js';
+import { verifyOrderReviewToken } from '../mail/resendClient.js';
 import {
   createRateLimiter,
   getAdminAllowlist,
   handleServerError,
 } from '../middleware.js';
+import type { MailSubscriber } from '../../src/shared/mailTypes.js';
 import {
   getDecryptedKorapaySecret,
   getPublicSettings,
@@ -1167,5 +1173,276 @@ publicRouter.get('/item-requests/:id', async (req: Request, res: Response) => {
     });
   } catch (err) {
     handleServerError(res, err, 'Could not load item request.');
+  }
+});
+
+// ---------------- NOTIFICATION SUBSCRIPTION ----------------
+
+const subscribeRateLimit = createRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  max: 15,
+  keyPrefix: 'subscribe',
+});
+
+const subscribeSchema = z.object({
+  email: z.string().trim().email('Please enter a valid email address.').max(160),
+  name: z.string().trim().max(80).optional().default(''),
+});
+
+publicRouter.post(
+  '/subscribe',
+  subscribeRateLimit,
+  async (req: Request, res: Response) => {
+    const parsed = subscribeSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error:
+          parsed.error.issues[0]?.message ||
+          'Please enter a valid email address.',
+      });
+      return;
+    }
+
+    try {
+      const email = parsed.data.email.toLowerCase();
+      const name = parsed.data.name || '';
+      const docId = email.replace(/[^a-zA-Z0-9._@-]/g, '_').slice(0, 120);
+      const now = Date.now();
+
+      const subRef = adminDb.collection('mail_subscribers').doc(docId);
+      const existing = await subRef.get();
+      const prev = existing.exists ? (existing.data() as MailSubscriber) : null;
+
+      const record: MailSubscriber = {
+        id: docId,
+        email,
+        ...(name ? { name } : prev?.name ? { name: prev.name } : {}),
+        active: true,
+        source: prev?.source || 'footer',
+        createdAt: prev?.createdAt || now,
+        updatedAt: now,
+      };
+
+      await Promise.all([
+        subRef.set(record, { merge: true }),
+        adminDb.collection('mail_unsubscribes').doc(docId).delete().catch(() => {}),
+      ]);
+
+      await recordActivity(
+        email,
+        'mail.subscribed',
+        `Customer subscribed for drop & restock notifications (${email})`
+      );
+
+      if (!prev?.active) {
+        sendSubscriberWelcomeEmail(email, name).catch(() => {});
+      }
+
+      res.status(201).json({
+        ok: true,
+        subscribed: true,
+        email,
+        message: "You're subscribed for drops, restocks & offers.",
+      });
+    } catch (err) {
+      handleServerError(res, err, 'Could not subscribe email address.');
+    }
+  }
+);
+
+// ---------------- SIGNED ORDER STAR RATING / REVIEW ----------------
+
+const reviewRateLimit = createRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  max: 30,
+  keyPrefix: 'order-review',
+});
+
+const submitReviewSchema = z.object({
+  token: z.string().trim().min(10).max(600),
+  rating: z.number().int().min(1).max(5),
+  comment: z.string().trim().max(1000).optional().default(''),
+});
+
+publicRouter.get(
+  '/orders/review',
+  reviewRateLimit,
+  async (req: Request, res: Response) => {
+    const token = String(req.query.token || '').trim();
+    const verified = verifyOrderReviewToken(token);
+    if (!verified) {
+      res.status(400).json({ error: 'This review link is invalid or expired.' });
+      return;
+    }
+
+    try {
+      const snap = await adminDb.collection('orders').doc(verified.orderId).get();
+      if (!snap.exists) {
+        res.status(404).json({ error: 'Order not found.' });
+        return;
+      }
+      const order = snap.data() as Order;
+      if (order.orderNo !== verified.orderNo) {
+        res.status(400).json({ error: 'This review link does not match this order.' });
+        return;
+      }
+
+      const firstName =
+        (order.customerName || '').trim().split(/\s+/)[0] || 'there';
+      const settings = await getPublicSettings().catch(() => null);
+
+      res.json({
+        storeName: settings?.storeName || 'Silv Wears',
+        orderNo: order.orderNo,
+        customerFirstName: firstName,
+        items: (order.items || []).map((i) => ({
+          name: i.name,
+          ...(i.size ? { size: i.size } : {}),
+          ...(i.color ? { color: i.color } : {}),
+          qty: i.qty,
+        })),
+        createdAt: order.createdAt,
+        rating: typeof order.rating === 'number' ? order.rating : null,
+        reviewComment: order.reviewComment || '',
+        reviewedAt: order.reviewedAt || null,
+      });
+    } catch (err) {
+      handleServerError(res, err, 'Could not load order review details.');
+    }
+  }
+);
+
+publicRouter.post(
+  '/orders/review',
+  reviewRateLimit,
+  async (req: Request, res: Response) => {
+    const parsed = submitReviewSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Invalid rating submission.',
+      });
+      return;
+    }
+
+    const verified = verifyOrderReviewToken(parsed.data.token);
+    if (!verified) {
+      res.status(400).json({ error: 'This review link is invalid or expired.' });
+      return;
+    }
+
+    try {
+      const orderRef = adminDb.collection('orders').doc(verified.orderId);
+      const snap = await orderRef.get();
+      if (!snap.exists) {
+        res.status(404).json({ error: 'Order not found.' });
+        return;
+      }
+      const order = snap.data() as Order;
+      if (order.orderNo !== verified.orderNo) {
+        res.status(400).json({ error: 'Review link mismatch.' });
+        return;
+      }
+
+      const now = Date.now();
+      const reviewComment = parsed.data.comment.trim();
+      await orderRef.update({
+        rating: parsed.data.rating,
+        reviewComment,
+        reviewedAt: now,
+        updatedAt: now,
+      });
+
+      await recordActivity(
+        order.customerName || verified.email,
+        'order.reviewed',
+        `${order.orderNo} rated ${parsed.data.rating}/5 ★${reviewComment ? ` — "${reviewComment.slice(0, 120)}"` : ''}`
+      );
+
+      res.json({
+        ok: true,
+        orderNo: order.orderNo,
+        rating: parsed.data.rating,
+        reviewComment,
+        reviewedAt: now,
+      });
+    } catch (err) {
+      handleServerError(res, err, 'Could not save your rating.');
+    }
+  }
+);
+
+// ---------------- BRANDED VCARD CONTACT CARD ----------------
+
+function foldVcardLine(line: string): string {
+  if (line.length <= 75) return line;
+  const parts: string[] = [line.slice(0, 75)];
+  for (let i = 75; i < line.length; i += 74) {
+    parts.push(` ${line.slice(i, i + 74)}`);
+  }
+  return parts.join('\r\n');
+}
+
+function readBrandLogoBase64(): string | null {
+  const candidates = [
+    path.resolve(process.cwd(), 'public', 'pwa', 'store-192.png'),
+    path.resolve(process.cwd(), 'dist', 'pwa', 'store-192.png'),
+    path.resolve(process.cwd(), 'public', 'favicon-192x192.png'),
+    path.resolve(process.cwd(), 'dist', 'favicon-192x192.png'),
+  ];
+  for (const filePath of candidates) {
+    try {
+      if (fs.existsSync(filePath)) {
+        return fs.readFileSync(filePath).toString('base64');
+      }
+    } catch {
+      // try next
+    }
+  }
+  return null;
+}
+
+publicRouter.get('/contact.vcf', async (_req: Request, res: Response) => {
+  try {
+    const settings = await getPublicSettings().catch(() => DEFAULT_SETTINGS);
+    const storeName = (settings.storeName || 'Silv Wears').replace(/[\r\n;]/g, ' ').trim();
+    const waDigits = sanitizeDigits(settings.whatsappNumber || '');
+    const logoB64 = readBrandLogoBase64();
+
+    const lines = [
+      'BEGIN:VCARD',
+      'VERSION:3.0',
+      `FN:${storeName} Support`,
+      `N:${storeName};Support;;;`,
+      `ORG:${storeName}`,
+      'TITLE:Customer Support',
+      `EMAIL;TYPE=INTERNET,WORK:${SUPPORT_EMAIL}`,
+      `URL:${PUBLIC_ORIGIN}`,
+    ];
+
+    if (waDigits.length >= 7) {
+      lines.push(`TEL;TYPE=CELL:+${waDigits}`);
+    }
+
+    if (logoB64) {
+      lines.push(foldVcardLine(`PHOTO;ENCODING=b;TYPE=PNG:${logoB64}`));
+    }
+
+    lines.push(
+      `NOTE:Official ${storeName} customer support (${SUPPORT_EMAIL})`,
+      'END:VCARD'
+    );
+
+    const vcard = `${lines.join('\r\n')}\r\n`;
+    res
+      .status(200)
+      .setHeader('Content-Type', 'text/vcard; charset=utf-8')
+      .setHeader(
+        'Content-Disposition',
+        'attachment; filename="silv-wears-support.vcf"'
+      )
+      .setHeader('Cache-Control', 'public, max-age=300')
+      .send(vcard);
+  } catch (err) {
+    handleServerError(res, err, 'Could not generate contact card.');
   }
 });

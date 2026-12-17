@@ -10,16 +10,27 @@ import {
 
 interface AdminLoginViewProps {
   externalError?: string | null;
+  title?: string;
+  subtitle?: string;
+  defaultEmail?: string;
+  hideClaimNotice?: boolean;
 }
 
-export function AdminLoginView({ externalError }: AdminLoginViewProps) {
-  const [email, setEmail] = useState('admin@silvwears.com');
+export function AdminLoginView({
+  externalError,
+  title = 'Silv Wears Admin',
+  subtitle = 'Authorized store administrators only',
+  defaultEmail = 'admin@silvwears.com',
+  hideClaimNotice = false,
+}: AdminLoginViewProps) {
+  const [email, setEmail] = useState(defaultEmail);
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState<'password' | 'google' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [canClaim, setCanClaim] = useState(false);
 
   useEffect(() => {
+    if (hideClaimNotice) return;
     let active = true;
     fetchAdminSetupStatus()
       .then((status) => {
@@ -37,7 +48,7 @@ export function AdminLoginView({ externalError }: AdminLoginViewProps) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [hideClaimNotice]);
 
   const mapAuthError = (err: unknown): string => {
     const code = (err as { code?: string })?.code || '';
@@ -46,7 +57,7 @@ export function AdminLoginView({ externalError }: AdminLoginViewProps) {
       code === 'auth/wrong-password' ||
       code === 'auth/user-not-found'
     ) {
-      return 'Invalid email or password. Make sure the admin account exists in Firebase Authentication.';
+      return 'Invalid email or password. Make sure this account exists in Firebase Authentication.';
     }
     if (code === 'auth/operation-not-allowed') {
       return 'Email/Password sign-in is not enabled yet in Firebase Console → Authentication → Sign-in method.';
@@ -67,12 +78,12 @@ export function AdminLoginView({ externalError }: AdminLoginViewProps) {
     e.preventDefault();
     setError(null);
     if (!email.trim() || !password) {
-      setError('Enter your admin email and password.');
+      setError('Enter your email and password.');
       return;
     }
     setLoading('password');
     try {
-      if (canClaim) {
+      if (canClaim && !hideClaimNotice) {
         try {
           await claimAdminAccount(email.trim(), password);
           setCanClaim(false);
@@ -115,16 +126,12 @@ export function AdminLoginView({ externalError }: AdminLoginViewProps) {
             <Lock size={20} />
           </div>
           <div>
-            <h1 className="font-display text-2xl font-extrabold">
-              Silv Wears Admin
-            </h1>
-            <p className="text-xs text-[var(--muted)]">
-              Authorized store administrators only
-            </p>
+            <h1 className="font-display text-2xl font-extrabold">{title}</h1>
+            <p className="text-xs text-[var(--muted)]">{subtitle}</p>
           </div>
         </div>
 
-        {canClaim && !displayError && (
+        {canClaim && !hideClaimNotice && !displayError && (
           <div className="mb-4 flex items-start gap-2.5 rounded-2xl border border-[#2D8A56]/40 bg-[#2D8A56]/10 p-3.5 text-sm text-[#2D8A56]">
             <CheckCircle2 size={18} className="mt-0.5 shrink-0" />
             <span>

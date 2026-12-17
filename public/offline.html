@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#111522" />
+    <title>Offline — Silv Wears</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        padding: calc(env(safe-area-inset-top, 0px) + 24px) 20px calc(env(safe-area-inset-bottom, 0px) + 24px);
+        background: #0e1017;
+        color: #eef0f5;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      }
+      .card {
+        width: 100%;
+        max-width: 400px;
+        background: #171c2b;
+        border: 1px solid #2a3248;
+        border-radius: 22px;
+        padding: 28px 24px;
+        text-align: center;
+      }
+      .badge {
+        width: 52px;
+        height: 52px;
+        border-radius: 14px;
+        margin: 0 auto 16px;
+        background: rgba(141, 155, 255, 0.14);
+        border: 1px solid rgba(141, 155, 255, 0.3);
+        display: grid;
+        place-items: center;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 22px;
+        line-height: 1.15;
+        letter-spacing: -0.02em;
+      }
+      p {
+        margin: 0 0 22px;
+        font-size: 14px;
+        line-height: 1.55;
+        color: #a3abbe;
+      }
+      button {
+        width: 100%;
+        height: 46px;
+        border: 0;
+        border-radius: 12px;
+        background: #8d9bff;
+        color: #0e1017;
+        font-size: 15px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <div class="badge" aria-hidden="true">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#8D9BFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M2 2l20 20" />
+          <path d="M8.5 16.5a5 5 0 0 1 7 0" />
+          <path d="M5 13a10 10 0 0 1 5.17-2.69" />
+          <path d="M15.66 10.67A10 10 0 0 1 19 13" />
+          <path d="M2 8.82a15 15 0 0 1 4.17-2.65" />
+          <path d="M10.66 5c4.01-.36 8.14.9 11.34 3.76" />
+        </svg>
+      </div>
+      <h1>You&rsquo;re offline</h1>
+      <p>Check your internet connection to load live inventory, inbox threads, and orders.</p>
+      <button type="button" onclick="window.location.reload()">Try again</button>
+    </main>
+  </body>
+</html>

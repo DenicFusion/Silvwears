@@ -1,8 +1,9 @@
-import { CheckCircle2, Plus, RefreshCw, RotateCcw } from 'lucide-react';
+import { CheckCircle2, Mail, Plus, RefreshCw, RotateCcw, Star } from 'lucide-react';
 import { useState } from 'react';
 import {
   adminCreateManualOrder,
   adminRecordRefund,
+  adminSendOrderFollowUp,
   adminUpdateOrderStatus,
   adminVerifyOrderKorapay,
 } from '../../lib/api';
@@ -98,6 +99,7 @@ export function AdminOrdersTab({
   const [refundAmountMajor, setRefundAmountMajor] = useState('');
   const [refundReason, setRefundReason] = useState('');
   const [verifyingOrderId, setVerifyingOrderId] = useState<string | null>(null);
+  const [sendingFollowUpId, setSendingFollowUpId] = useState<string | null>(null);
 
   const selectedProduct = products.find(
     (p) => p.id === (selectedProdId || products[0]?.id)
@@ -188,9 +190,20 @@ export function AdminOrdersTab({
   const handleStatusChange = async (orderId: string, status: OrderStatus) => {
     try {
       const { order } = await adminUpdateOrderStatus(orderId, status);
-      onMessage(
-        `${order.orderNo} updated to ${status}${status === 'Cancelled' ? ' (stock restocked)' : ''}.`
-      );
+      if (
+        status === 'Delivered' &&
+        order.customerEmail &&
+        !order.reviewFollowUpSentAt &&
+        !order.rating
+      ) {
+        onMessage(
+          `${order.orderNo} marked Delivered — tap "Follow up ★" below to request a star rating.`
+        );
+      } else {
+        onMessage(
+          `${order.orderNo} updated to ${status}${status === 'Cancelled' ? ' (stock restocked)' : ''}.`
+        );
+      }
       await onRefresh();
     } catch (err) {
       onMessage(err instanceof Error ? err.message : 'Could not update status.');
@@ -227,6 +240,21 @@ export function AdminOrdersTab({
       );
     } finally {
       setVerifyingOrderId(null);
+    }
+  };
+
+  const handleSendFollowUp = async (order: Order) => {
+    setSendingFollowUpId(order.id);
+    try {
+      const res = await adminSendOrderFollowUp(order.id);
+      onMessage(res.message);
+      await onRefresh();
+    } catch (err) {
+      onMessage(
+        err instanceof Error ? err.message : 'Could not send follow-up email.'
+      );
+    } finally {
+      setSendingFollowUpId(null);
     }
   };
 
@@ -435,6 +463,15 @@ export function AdminOrdersTab({
         .includes(q)
   );
 
+  const ratedOrders = orders.filter((o) => typeof o.rating === 'number' && o.rating >= 1);
+  const avgRating =
+    ratedOrders.length > 0
+      ? (
+          ratedOrders.reduce((sum, o) => sum + (o.rating || 0), 0) /
+          ratedOrders.length
+        ).toFixed(1)
+      : null;
+
   return (
     <div>
       <div className="grid grid-cols-2 items-center gap-2.5">
@@ -458,17 +495,26 @@ export function AdminOrdersTab({
         />
       </div>
 
-      <div className="sw-subtabs">
-        {(['All', ...ORDER_STATUSES] as const).map((st) => (
-          <button
-            key={st}
-            type="button"
-            aria-pressed={statusFilter === st}
-            onClick={() => setStatusFilter(st)}
-          >
-            {st}
-          </button>
-        ))}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="sw-subtabs">
+          {(['All', ...ORDER_STATUSES] as const).map((st) => (
+            <button
+              key={st}
+              type="button"
+              aria-pressed={statusFilter === st}
+              onClick={() => setStatusFilter(st)}
+            >
+              {st}
+            </button>
+          ))}
+        </div>
+        {avgRating && (
+          <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--muted)] tabular-nums">
+            <Star size={13} className="fill-amber-400 text-amber-400" />
+            <b className="text-[var(--ink)]">{avgRating}</b>
+            <span>· {ratedOrders.length} review{ratedOrders.length === 1 ? '' : 's'}</span>
+          </div>
+        )}
       </div>
 
       {filtered.length === 0 ? (
@@ -536,6 +582,41 @@ export function AdminOrdersTab({
                 <div className="text-xs text-[var(--muted)]">{o.note}</div>
               )}
 
+              {typeof o.rating === 'number' && o.rating >= 1 ? (
+                <div className="rounded-lg border border-[var(--line)] bg-[var(--bg)] px-2.5 py-2 text-xs">
+                  <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-0.5" aria-label={`${o.rating} out of 5 stars`}>
+                      {[1, 2, 3, 4, 5].map((star) => (
+                        <Star
+                          key={star}
+                          size={12}
+                          className={
+                            star <= (o.rating || 0)
+                              ? 'fill-amber-400 text-amber-400'
+                              : 'text-[var(--line)]'
+                          }
+                        />
+                      ))}
+                    </div>
+                    <b className="tabular-nums text-[var(--ink)]">{o.rating}/5</b>
+                    {o.reviewedAt && (
+                      <span className="text-[var(--muted)]">
+                        · {formatDate(o.reviewedAt)}
+                      </span>
+                    )}
+                  </div>
+                  {o.reviewComment && (
+                    <p className="mt-1 mb-0 text-[var(--ink)]">
+                      &ldquo;{o.reviewComment}&rdquo;
+                    </p>
+                  )}
+                </div>
+              ) : o.reviewFollowUpSentAt ? (
+                <div className="text-xs text-[var(--muted)]">
+                  Review follow-up sent · {formatDate(o.reviewFollowUpSentAt)}
+                </div>
+              ) : null}
+
               {refundedCents > 0 && (
                 <div className="rounded-lg bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[#D6453D]">
                   <b>Refunded: {formatMoney(refundedCents, o.currency)}</b> (
@@ -571,6 +652,24 @@ export function AdminOrdersTab({
                   <span className="flex items-center justify-center text-xs text-[var(--muted)]">
                     No phone
                   </span>
+                )}
+
+                {o.status === 'Delivered' && o.customerEmail && (
+                  <button
+                    type="button"
+                    disabled={sendingFollowUpId === o.id}
+                    onClick={() => handleSendFollowUp(o)}
+                    className="sw-admx"
+                  >
+                    <Mail size={12} />
+                    <span>
+                      {sendingFollowUpId === o.id
+                        ? 'Sending…'
+                        : o.reviewFollowUpSentAt
+                          ? 'Resend follow-up ★'
+                          : 'Follow up ★'}
+                    </span>
+                  </button>
                 )}
 
                 {refundedCents < o.totalCents && o.status !== 'Cancelled' ? (

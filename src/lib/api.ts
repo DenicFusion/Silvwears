@@ -225,6 +225,58 @@ export async function fetchItemRequest(
   return parseResponse<{ request: ItemRequest }>(res);
 }
 
+export async function subscribeEmailNotifications(payload: {
+  email: string;
+  name?: string;
+}): Promise<{ ok: boolean; subscribed: boolean; email: string; message: string }> {
+  const res = await fetch('/api/subscribe', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseResponse(res);
+}
+
+export interface PublicOrderReviewData {
+  storeName: string;
+  orderNo: string;
+  customerFirstName: string;
+  items: Array<{ name: string; size?: string; color?: string; qty: number }>;
+  createdAt: number;
+  rating: number | null;
+  reviewComment: string;
+  reviewedAt: number | null;
+}
+
+export async function fetchPublicOrderReview(
+  token: string
+): Promise<PublicOrderReviewData> {
+  const res = await fetch(
+    `/api/orders/review?token=${encodeURIComponent(token)}`,
+    { cache: 'no-store' }
+  );
+  return parseResponse<PublicOrderReviewData>(res);
+}
+
+export async function submitPublicOrderReview(payload: {
+  token: string;
+  rating: number;
+  comment: string;
+}): Promise<{
+  ok: boolean;
+  orderNo: string;
+  rating: number;
+  reviewComment: string;
+  reviewedAt: number;
+}> {
+  const res = await fetch('/api/orders/review', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseResponse(res);
+}
+
 // -------- Admin API --------
 
 export async function fetchAdminSetupStatus(): Promise<{
@@ -433,6 +485,16 @@ export async function adminVerifyOrderKorapay(id: string): Promise<{
   message: string;
 }> {
   return adminFetch(`/api/admin/orders/${encodeURIComponent(id)}/verify-korapay`, {
+    method: 'POST',
+  });
+}
+
+export async function adminSendOrderFollowUp(id: string): Promise<{
+  ok: boolean;
+  order: Order;
+  message: string;
+}> {
+  return adminFetch(`/api/admin/orders/${encodeURIComponent(id)}/follow-up`, {
     method: 'POST',
   });
 }

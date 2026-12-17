@@ -1,9 +1,13 @@
+import { CheckCircle2, Mail } from 'lucide-react';
+import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
+import { subscribeEmailNotifications } from '../lib/api';
 import {
   DEFAULT_DELIVERY_NOTE,
   DEFAULT_MAP_URL,
   DEFAULT_STORE_ADDRESS,
 } from '../shared/defaults';
+import { SUPPORT_EMAIL } from '../shared/domains';
 import {
   safeHttpUrl,
   sanitizeDigits,
@@ -48,6 +52,13 @@ export function StoreFooter({
   decorHeaderFooter = false,
   seasonalEnabled = true,
 }: StoreFooterProps) {
+  const [email, setEmail] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [subMessage, setSubMessage] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+
   const parts = storeName.trim().split(/\s+/);
   const firstWord = parts[0] || 'Silv';
   const restWords = parts.slice(1).join(' ') || 'Wears';
@@ -69,6 +80,39 @@ export function StoreFooter({
       ? SEASON_FOOTER_ROW[effectiveTheme]
       : undefined;
 
+  const handleSubscribe = async (e: FormEvent) => {
+    e.preventDefault();
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setSubMessage({
+        type: 'err',
+        text: 'Enter a valid email address.',
+      });
+      return;
+    }
+
+    setSubmitting(true);
+    setSubMessage(null);
+    try {
+      const res = await subscribeEmailNotifications({ email: cleanEmail });
+      setEmail('');
+      setSubMessage({
+        type: 'ok',
+        text: res.message || "You're subscribed for drops and restock alerts.",
+      });
+    } catch (err) {
+      setSubMessage({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Could not subscribe right now. Please try again.',
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   return (
     <footer
       id="contact"
@@ -84,7 +128,7 @@ export function StoreFooter({
       )}
 
       <div className="sw-footer-wrap">
-        <div className="sw-fcol">
+        <div className="sw-fcol min-w-0">
           <div className="sw-fbrand">
             <BrandMark
               seasonalTheme={seasonalEnabled ? seasonalTheme : 'off'}
@@ -99,19 +143,80 @@ export function StoreFooter({
             Clothing and accessories for women, men and kids.
           </p>
           <SocialIconsRow whatsappNumber={whatsappNumber} social={social} />
+
+          <div className="mt-5 max-w-sm">
+            <p className="mb-1.5 text-xs font-semibold text-[var(--ink)]">
+              Get drop &amp; restock notifications
+            </p>
+            <form
+              onSubmit={handleSubscribe}
+              className="flex flex-col gap-2 sm:flex-row sm:items-center"
+            >
+              <label htmlFor="sw-footer-subscribe-email" className="sr-only">
+                Email address for drop and restock notifications
+              </label>
+              <input
+                id="sw-footer-subscribe-email"
+                type="email"
+                inputMode="email"
+                autoComplete="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@example.com"
+                className="sw-input min-h-[44px] w-full flex-1 px-4 text-sm"
+              />
+              <button
+                type="submit"
+                disabled={submitting}
+                className="sw-btn-primary min-h-[44px] shrink-0 whitespace-nowrap px-5"
+              >
+                {submitting ? 'Saving…' : 'Subscribe'}
+              </button>
+            </form>
+            {subMessage && (
+              <p
+                role="status"
+                className={`mt-2 flex items-center gap-1.5 text-xs font-medium ${
+                  subMessage.type === 'ok'
+                    ? 'text-[#2E9E6B]'
+                    : 'text-[#D6453D]'
+                }`}
+              >
+                {subMessage.type === 'ok' && (
+                  <CheckCircle2 size={14} className="shrink-0" />
+                )}
+                <span>{subMessage.text}</span>
+              </p>
+            )}
+          </div>
         </div>
 
-        <div className="sw-fcol">
-          <h4>Quick links</h4>
+        <div className="sw-fcol min-w-0">
+          <h4>Quick links &amp; support</h4>
           <Link to="/#top">Home</Link>
           <Link to="/#about">About</Link>
           <Link to="/#shop">Shop</Link>
           <a href={waHref} target="_blank" rel="noopener noreferrer">
             WhatsApp
           </a>
+          <a
+            href={`mailto:${SUPPORT_EMAIL}`}
+            className="inline-flex! items-center gap-1.5 break-all text-[var(--ink)] underline-offset-4 hover:underline"
+          >
+            <Mail size={14} className="shrink-0 text-[var(--accent)]" />
+            <span>{SUPPORT_EMAIL}</span>
+          </a>
+          <a
+            href="/api/contact.vcf"
+            download="silv-wears-support.vcf"
+            className="text-xs text-[var(--ink-soft)] underline-offset-4 hover:text-[var(--ink)] hover:underline"
+          >
+            Save support contact card (.vcf)
+          </a>
         </div>
 
-        <div className="sw-fcol">
+        <div className="sw-fcol min-w-0">
           <h4>Visit and delivery</h4>
           {addressLines.length > 0 && (
             <p>

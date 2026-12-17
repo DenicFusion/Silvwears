@@ -40,6 +40,8 @@
 
 html {
   height: 100%;
+  max-width: 100%;
+  overflow-x: clip;
   scroll-padding-top: calc(env(safe-area-inset-top, 0px) + 64px);
   scroll-behavior: smooth;
 }
@@ -47,6 +49,8 @@ html {
 body {
   margin: 0;
   min-height: 100%;
+  max-width: 100%;
+  overflow-x: clip;
   background: var(--bg);
   color: var(--ink);
   font: 400 16px / 1.5 "DM Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -933,11 +937,30 @@ h3,
 }
 
 .sw-admbody {
-  max-width: 900px;
+  max-width: 960px;
   width: 100%;
   margin: 0 auto;
-  padding: 14px 16px 40px;
+  padding: 14px 14px calc(env(safe-area-inset-bottom, 0px) + 40px);
   overflow-x: clip;
+}
+
+.sw-admbody-desktop {
+  max-width: 1280px;
+}
+
+.sw-admbody-mobile {
+  max-width: 520px;
+}
+
+@media (max-width: 480px) {
+  .sw-admbar {
+    padding: calc(env(safe-area-inset-top, 0px) + 10px) 12px 10px;
+  }
+  .sw-admp,
+  .sw-admx {
+    min-height: 38px;
+    padding: 7px 10px;
+  }
 }
 
 .sw-admbody h3 {

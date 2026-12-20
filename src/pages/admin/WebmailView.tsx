@@ -1,4 +1,5 @@
 import {
+  AlertCircle,
   ArrowLeft,
   Bell,
   BellOff,
@@ -41,6 +42,7 @@ import {
   saveMailDraft,
   savePushSubscriptionApi,
   sendMailReply,
+  syncInboundMailMessage,
   type MailAttachmentUpload,
   type MailSessionInfo,
 } from '../../lib/mailApi';
@@ -113,6 +115,7 @@ export function WebmailView({
   const [activeThread, setActiveThread] = useState<MailThread | null>(null);
   const [messages, setMessages] = useState<MailMessage[]>([]);
   const [loadingDetail, setLoadingDetail] = useState(false);
+  const [syncingMsgId, setSyncingMsgId] = useState<string | null>(null);
 
   // Reply state
   const [replyFromPrefix, setReplyFromPrefix] = useState('support');
@@ -311,6 +314,40 @@ export function WebmailView({
         err instanceof Error ? err.message : 'Could not update conversation.',
         'err'
       );
+    }
+  };
+
+  const handleSyncMessageBody = async (msgId: string) => {
+    setSyncingMsgId(msgId);
+    try {
+      const res = await syncInboundMailMessage(msgId);
+      setMessages((prev) =>
+        prev.map((item) => (item.id === msgId ? res.message : item))
+      );
+      if (res.thread) {
+        setActiveThread((prev) => (prev ? { ...prev, ...res.thread } : res.thread!));
+        setThreads((prev) =>
+          prev.map((t) => (t.id === res.thread!.id ? { ...t, ...res.thread } : t))
+        );
+      }
+      if (res.message.textBody || res.message.htmlBody) {
+        onToast('Message content loaded from Resend.', 'ok');
+      } else {
+        onToast('Synced with Resend, but this message has no body content.', 'info');
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Could not reload message body from Resend.';
+      setMessages((prev) =>
+        prev.map((item) =>
+          item.id === msgId ? { ...item, bodyFetchError: msg } : item
+        )
+      );
+      onToast(msg, 'err');
+    } finally {
+      setSyncingMsgId(null);
     }
   };
 
@@ -835,7 +872,7 @@ export function WebmailView({
                 </div>
 
                 {/* Messages History */}
-                <div className="max-h-[46vh] space-y-3 overflow-y-auto p-3.5 sm:p-4">
+                <div className="max-h-[54vh] space-y-3 overflow-y-auto p-3.5 sm:p-4">
                   {messages.map((m) => {
                     const isOutbound = m.direction === 'outbound';
                     return (
@@ -884,6 +921,32 @@ export function WebmailView({
                           textBody={m.textBody}
                           htmlBody={m.htmlBody}
                         />
+                        {!isOutbound && m.resendEmailId && !m.textBody && !m.htmlBody && (
+                          <div className="mt-3 flex flex-col gap-2 rounded-lg border border-[#E69E3B]/35 bg-[#E69E3B]/10 p-3 text-xs text-[#F3D19B] sm:flex-row sm:items-center sm:justify-between">
+                            <div className="flex min-w-0 items-start gap-2">
+                              <AlertCircle size={15} className="mt-0.5 shrink-0 text-[#F6BD68]" />
+                              <p className="m-0 leading-relaxed break-words">
+                                {m.bodyFetchError ||
+                                  'Message content could not be read from Resend yet. Make sure your Resend API key has Full access in Admin → API Keys, then reload.'}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={syncingMsgId === m.id}
+                              onClick={() => handleSyncMessageBody(m.id)}
+                              className="inline-flex min-h-[38px] shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[#D8B467]/50 bg-[#1B1E28] px-3 py-1.5 text-xs font-bold text-[#D8B467] hover:bg-[#232734] disabled:opacity-60"
+                            >
+                              {syncingMsgId === m.id ? (
+                                <Loader2 size={13} className="animate-spin" />
+                              ) : (
+                                <RefreshCw size={13} />
+                              )}
+                              <span>
+                                {syncingMsgId === m.id ? 'Reloading…' : 'Reload message'}
+                              </span>
+                            </button>
+                          </div>
+                        )}
                         <AttachmentCards
                           messageId={m.id}
                           attachments={m.attachments || []}

@@ -8,7 +8,6 @@ import {
   decodeHtmlEntities,
 } from '../../src/shared/emailText.js';
 import type {
-  MailAttachmentMeta,
   MailMessage,
   MailSentRecord,
   MailThread,
@@ -21,13 +20,9 @@ import {
   parseEmailHeaderAddress,
   parseReferencesHeader,
 } from '../mail/mailService.js';
+import { resolveInboundAttachments } from '../mail/inboundHydrator.js';
 import {
-  detectMagicFileType,
-  resolveSafeAttachmentFilename,
-} from '../mail/mimeMagic.js';
-import {
-  fetchResendReceivedAttachments,
-  fetchResendReceivedEmail,
+  fetchResendReceivedEmailDetailed,
   verifySvixWebhookSignatureAsync,
   verifyUnsubscribeTokenAsync,
 } from '../mail/resendClient.js';
@@ -48,76 +43,6 @@ function getRawBodyText(req: Request): string {
   return JSON.stringify(req.body || {});
 }
 
-async function resolveInboundAttachments(
-  emailId: string,
-  metaList: Array<{
-    id: string;
-    filename?: string;
-    content_type?: string;
-    content_id?: string;
-    size?: number;
-  }>
-): Promise<MailAttachmentMeta[]> {
-  if (!Array.isArray(metaList) || metaList.length === 0) return [];
-
-  const detailed = await fetchResendReceivedAttachments(emailId).catch(() => []);
-  const byId = new Map(detailed.map((d) => [d.id, d]));
-
-  const out: MailAttachmentMeta[] = [];
-
-  for (let i = 0; i < metaList.length; i++) {
-    const item = metaList[i];
-    const info = byId.get(item.id);
-    const rawFilename = info?.filename || item.filename || '';
-    const declaredMime = info?.content_type || item.content_type || 'application/octet-stream';
-    const downloadUrl = info?.download_url;
-    let sizeBytes = Number(info?.size || item.size || 0);
-    let bufferForMagic: Buffer | null = null;
-    let inlineDataUrl: string | undefined;
-
-    if (downloadUrl && downloadUrl.startsWith('https://')) {
-      try {
-        const res = await fetch(downloadUrl);
-        if (res.ok) {
-          const arr = new Uint8Array(await res.arrayBuffer());
-          const buf = Buffer.from(arr);
-          sizeBytes = buf.length;
-          bufferForMagic = buf.subarray(0, 8192);
-          // Cache compact thumbnails/small files directly so preview works instantly offline/after signed URL expiry
-          if (buf.length > 0 && buf.length <= 220 * 1024) {
-            const detectedSmall = detectMagicFileType(buf, declaredMime, rawFilename);
-            inlineDataUrl = `data:${detectedSmall.mimeType};base64,${buf.toString('base64')}`;
-          }
-        }
-      } catch {
-        // Fallback safely to declared metadata
-      }
-    }
-
-    const detected = bufferForMagic
-      ? detectMagicFileType(bufferForMagic, declaredMime, rawFilename)
-      : detectMagicFileType(Buffer.alloc(0), declaredMime, rawFilename);
-
-    const filename = resolveSafeAttachmentFilename(rawFilename, detected, i + 1);
-
-    out.push({
-      id: item.id || `att-${crypto.randomBytes(4).toString('hex')}`,
-      filename,
-      contentType: detected.mimeType,
-      sizeBytes: Math.max(0, sizeBytes),
-      resendAttachmentId: item.id,
-      ...(downloadUrl ? { downloadUrl } : {}),
-      ...(item.content_id || info?.content_id
-        ? { contentId: item.content_id || info?.content_id }
-        : {}),
-      ...(inlineDataUrl ? { inlineDataUrl } : {}),
-      isImage: detected.isImage,
-    });
-  }
-
-  return out;
-}
-
 interface ResendWebhookPayload {
   type?: string;
   created_at?: string;
@@ -128,6 +53,8 @@ interface ResendWebhookPayload {
     cc?: string[];
     subject?: string;
     message_id?: string;
+    text?: string;
+    html?: string;
     tags?: Record<string, string> | Array<{ name: string; value: string }>;
     attachments?: Array<{
       id: string;
@@ -168,7 +95,8 @@ async function processInboundReceivedEvent(
   }
 
   // Fetch full inbound message content from Resend Receiving API
-  const fullEmail = await fetchResendReceivedEmail(emailId);
+  const fetchResult = await fetchResendReceivedEmailDetailed(emailId);
+  const fullEmail = fetchResult.email;
   const rawFrom = fullEmail?.from || payload.data?.from || '';
   const sender = parseEmailHeaderAddress(rawFrom);
 
@@ -207,8 +135,14 @@ async function processInboundReceivedEvent(
     decodeHtmlEntities(fullEmail?.subject || payload.data?.subject || '').trim() ||
     '(No subject)';
 
-  const textBody = extractEmailDisplayText(fullEmail?.text, fullEmail?.html);
-  const snippet = makeEmailSnippet(fullEmail?.text, fullEmail?.html) || '(No preview)';
+  const rawText = fullEmail?.text || payload.data?.text || undefined;
+  const rawHtml = fullEmail?.html || payload.data?.html || undefined;
+  const textBody = extractEmailDisplayText(rawText, rawHtml);
+  const bodyFetchError = !fullEmail
+    ? fetchResult.errorMessage ||
+      `Could not load message body from Resend (HTTP ${fetchResult.status}).`
+    : undefined;
+  const snippet = makeEmailSnippet(rawText, rawHtml) || '(No preview)';
   const createdAt = payload.created_at
     ? Date.parse(payload.created_at) || Date.now()
     : Date.now();
@@ -248,7 +182,8 @@ async function processInboundReceivedEvent(
       : {}),
     subject,
     textBody,
-    ...(fullEmail?.html ? { htmlBody: fullEmail.html } : {}),
+    ...(rawHtml ? { htmlBody: rawHtml } : {}),
+    ...(bodyFetchError ? { bodyFetchError } : {}),
     ...(rfcMessageId ? { rfcMessageId } : {}),
     ...(inReplyTo ? { inReplyTo } : {}),
     ...(references.length > 0 ? { references } : {}),
@@ -321,13 +256,21 @@ async function processInboundReceivedEvent(
 
   await recordActivity(
     sender.email,
-    'mail.inbound',
-    `Received email "${subject}" (${attachments.length} attachment(s))`
+    bodyFetchError ? 'mail.inbound_body_error' : 'mail.inbound',
+    bodyFetchError
+      ? `Received "${subject}", but body fetch failed: ${bodyFetchError}`
+      : `Received email "${subject}" (${attachments.length} attachment(s))`
   );
 
   return {
     status: 200,
-    body: { received: true, event: 'email.received', threadId, messageId: msgId },
+    body: {
+      received: true,
+      event: 'email.received',
+      threadId,
+      messageId: msgId,
+      ...(bodyFetchError ? { warning: bodyFetchError } : {}),
+    },
   };
 }
 

@@ -29,6 +29,7 @@ export interface MailMessage {
   inReplyTo?: string;
   references?: string[];
   resendEmailId?: string;
+  bodyFetchError?: string;
   attachments: MailAttachmentMeta[];
   sentByEmail?: string;
   createdAt: number;

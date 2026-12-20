@@ -1875,18 +1875,43 @@ async function testResendConnection(overrideApiKey) {
     const mailDomainEntry = domains.find(
       (d) => (d.name || "").toLowerCase() === MAIL_DOMAIN.toLowerCase()
     );
+    let receivingNote = "";
+    try {
+      const rxRes = await fetch("https://api.resend.com/emails/receiving?limit=1", {
+        headers: { Authorization: `Bearer ${apiKey}` },
+        signal: AbortSignal.timeout(1e4)
+      });
+      const rxJson = await rxRes.json().catch(() => null);
+      if (rxRes.status === 401 || rxRes.status === 403) {
+        return {
+          ok: false,
+          message: 'Your Resend API key only has "Sending access" \u2014 it cannot read incoming email bodies.',
+          details: rxJson?.message ? `${rxJson.message}. Create a new Resend API key with Permission: "Full access", save it here, then tap Reload on empty inbox messages.` : 'Create a new Resend API key with Permission: "Full access", save it here, then tap Reload on empty inbox messages.'
+        };
+      }
+      if (rxRes.ok) {
+        receivingNote = "Inbound Receiving API: Full access verified.";
+      }
+    } catch {
+    }
     if (mailDomainEntry) {
       const status = String(mailDomainEntry.status || "unknown");
       return {
         ok: true,
         message: `Resend API connected (${MAIL_DOMAIN}: ${status}).`,
-        details: `${domains.length} domain(s) found on account.`
+        details: [
+          `${domains.length} domain(s) found on account.`,
+          receivingNote
+        ].filter(Boolean).join(" ")
       };
     }
     return {
       ok: true,
       message: "Resend API key verified.",
-      details: domains.length > 0 ? `Domains found: ${domains.map((d) => d.name).filter(Boolean).join(", ")} (add ${MAIL_DOMAIN} in Resend \u2192 Domains if not added yet).` : `No domains added yet \u2014 add ${MAIL_DOMAIN} in Resend \u2192 Domains.`
+      details: [
+        domains.length > 0 ? `Domains found: ${domains.map((d) => d.name).filter(Boolean).join(", ")} (add ${MAIL_DOMAIN} in Resend \u2192 Domains if not added yet).` : `No domains added yet \u2014 add ${MAIL_DOMAIN} in Resend \u2192 Domains.`,
+        receivingNote
+      ].filter(Boolean).join(" ")
     };
   } catch {
     return {
@@ -1984,18 +2009,152 @@ async function sendResendEmail(options) {
   }
   return { id: data.id };
 }
-async function fetchResendReceivedEmail(emailId) {
-  const apiKey = await getResendApiKeyAsync();
-  if (!apiKey) return null;
-  const res = await fetch(
-    `https://api.resend.com/emails/receiving/${encodeURIComponent(emailId)}`,
-    {
-      headers: { Authorization: `Bearer ${apiKey}` }
+function decodeQuotedPrintable(input) {
+  const unfolded = input.replace(/=\r?\n/g, "");
+  const bytes = [];
+  for (let i = 0; i < unfolded.length; i++) {
+    const ch = unfolded[i];
+    if (ch === "=" && i + 2 < unfolded.length && /^[0-9a-fA-F]{2}$/.test(unfolded.slice(i + 1, i + 3))) {
+      bytes.push(Number.parseInt(unfolded.slice(i + 1, i + 3), 16));
+      i += 2;
+    } else {
+      const encoded = Buffer.from(ch, "utf8");
+      for (const b of encoded) bytes.push(b);
     }
-  );
-  if (!res.ok) return null;
-  const data = await res.json().catch(() => null);
-  return data;
+  }
+  return Buffer.from(bytes).toString("utf8");
+}
+function decodeMimeTransferEncoding(body, encoding) {
+  const enc = encoding.trim().toLowerCase();
+  if (enc === "base64") {
+    try {
+      return Buffer.from(body.replace(/\s+/g, ""), "base64").toString("utf8");
+    } catch {
+      return body;
+    }
+  }
+  if (enc === "quoted-printable") {
+    return decodeQuotedPrintable(body);
+  }
+  return body;
+}
+function extractBodyFromRawMime(rawEml, depth = 0) {
+  if (!rawEml || depth > 5) return {};
+  const sepMatch = rawEml.match(/\r?\n\r?\n/);
+  if (!sepMatch || sepMatch.index === void 0) return {};
+  const rawHeaders = rawEml.slice(0, sepMatch.index);
+  const rawBody = rawEml.slice(sepMatch.index + sepMatch[0].length);
+  const unfoldedHeaders = rawHeaders.replace(/\r?\n[ \t]+/g, " ");
+  const ctMatch = unfoldedHeaders.match(/^Content-Type:\s*([^\r\n]+)/im);
+  const contentType = ctMatch ? ctMatch[1] : "text/plain";
+  const cteMatch = unfoldedHeaders.match(/^Content-Transfer-Encoding:\s*([^\r\n]+)/im);
+  const transferEncoding = cteMatch ? cteMatch[1].trim() : "";
+  const dispMatch = unfoldedHeaders.match(/^Content-Disposition:\s*([^\r\n]+)/im);
+  const disposition = dispMatch ? dispMatch[1].trim().toLowerCase() : "";
+  if (disposition.startsWith("attachment")) {
+    return {};
+  }
+  const boundaryMatch = contentType.match(/boundary\s*=\s*(?:"([^"]+)"|([^;\s]+))/i);
+  if (boundaryMatch && /multipart\//i.test(contentType)) {
+    const boundary = boundaryMatch[1] || boundaryMatch[2];
+    if (!boundary) return {};
+    const escaped = boundary.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const parts = rawBody.split(new RegExp(`--${escaped}(?:--)?\\s*(?:\\r?\\n|$)`));
+    let foundText;
+    let foundHtml;
+    for (const part of parts) {
+      if (!part.trim()) continue;
+      const sub = extractBodyFromRawMime(part, depth + 1);
+      if (sub.text && !foundText) foundText = sub.text;
+      if (sub.html && !foundHtml) foundHtml = sub.html;
+    }
+    return { text: foundText, html: foundHtml };
+  }
+  const decoded = decodeMimeTransferEncoding(rawBody, transferEncoding).trim();
+  if (!decoded) return {};
+  if (/text\/html/i.test(contentType)) {
+    return { html: decoded };
+  }
+  if (/text\/plain/i.test(contentType) || !ctMatch) {
+    return { text: decoded };
+  }
+  return {};
+}
+async function fetchResendReceivedEmailDetailed(emailId) {
+  const apiKey = await getResendApiKeyAsync();
+  if (!apiKey) {
+    return {
+      email: null,
+      status: 401,
+      errorMessage: "Resend API key is not configured. Save a Full access Resend API key in Admin \u2192 API Keys."
+    };
+  }
+  const url = `https://api.resend.com/emails/receiving/${encodeURIComponent(emailId)}`;
+  let res = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      res = await fetch(url, {
+        headers: { Authorization: `Bearer ${apiKey}` },
+        signal: AbortSignal.timeout(1e4)
+      });
+    } catch {
+      return {
+        email: null,
+        status: 502,
+        errorMessage: "Network error while fetching inbound email body from Resend."
+      };
+    }
+    if ((res.status === 404 || res.status === 429) && attempt === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 650));
+      continue;
+    }
+    break;
+  }
+  if (!res) {
+    return {
+      email: null,
+      status: 502,
+      errorMessage: "Could not reach Resend Receiving API."
+    };
+  }
+  const rawJson = await res.json().catch(() => null);
+  if (!res.ok) {
+    const rawMsg = rawJson?.message || rawJson?.error || `HTTP ${res.status}`;
+    const isRestricted = res.status === 401 || res.status === 403 || /restricted|send/i.test(rawMsg);
+    return {
+      email: null,
+      status: res.status,
+      errorMessage: isRestricted ? `Resend rejected reading inbound email (${rawMsg}). Your API key needs "Full access" permission in Resend \u2192 API Keys.` : `Resend Receiving API error (${rawMsg}).`
+    };
+  }
+  const payload = rawJson && rawJson.data && typeof rawJson.data === "object" && rawJson.text === void 0 && rawJson.html === void 0 ? rawJson.data : rawJson;
+  if (!payload) {
+    return {
+      email: null,
+      status: 502,
+      errorMessage: "Resend returned an empty response for this inbound email."
+    };
+  }
+  if (!payload.text && !payload.html && payload.raw?.download_url && payload.raw.download_url.startsWith("https://")) {
+    try {
+      const rawRes = await fetch(payload.raw.download_url, {
+        signal: AbortSignal.timeout(8e3)
+      });
+      if (rawRes.ok) {
+        const rawText = await rawRes.text();
+        if (rawText.length > 0 && rawText.length <= 1e6) {
+          const extracted = extractBodyFromRawMime(rawText);
+          if (extracted.text) payload.text = extracted.text;
+          if (extracted.html) payload.html = extracted.html;
+        }
+      }
+    } catch {
+    }
+  }
+  return {
+    email: payload,
+    status: res.status
+  };
 }
 async function fetchResendReceivedAttachments(emailId) {
   const apiKey = await getResendApiKeyAsync();
@@ -7484,7 +7643,7 @@ adminRouter.delete("/item-requests/:id", async (req, res) => {
 });
 
 // server/routes/mailAdminRoutes.ts
-var import_crypto8 = __toESM(require("crypto"), 1);
+var import_crypto9 = __toESM(require("crypto"), 1);
 var import_express2 = require("express");
 var import_zod2 = require("zod");
 
@@ -7653,6 +7812,124 @@ function resolveSafeAttachmentFilename(rawFilename, detected, fallbackIndex = 1)
   return sanitized;
 }
 
+// server/mail/inboundHydrator.ts
+var import_crypto8 = __toESM(require("crypto"), 1);
+var import_firestore3 = require("firebase-admin/firestore");
+async function resolveInboundAttachments(emailId, metaList) {
+  if (!Array.isArray(metaList) || metaList.length === 0) return [];
+  const detailed = await fetchResendReceivedAttachments(emailId).catch(() => []);
+  const byId = new Map(detailed.map((d) => [d.id, d]));
+  const out = [];
+  for (let i = 0; i < metaList.length; i++) {
+    const item = metaList[i];
+    const info = byId.get(item.id);
+    const rawFilename = info?.filename || item.filename || "";
+    const declaredMime = info?.content_type || item.content_type || "application/octet-stream";
+    const downloadUrl = info?.download_url;
+    let sizeBytes = Number(info?.size || item.size || 0);
+    let bufferForMagic = null;
+    let inlineDataUrl;
+    if (downloadUrl && downloadUrl.startsWith("https://")) {
+      try {
+        const res = await fetch(downloadUrl);
+        if (res.ok) {
+          const arr = new Uint8Array(await res.arrayBuffer());
+          const buf = Buffer.from(arr);
+          sizeBytes = buf.length;
+          bufferForMagic = buf.subarray(0, 8192);
+          if (buf.length > 0 && buf.length <= 220 * 1024) {
+            const detectedSmall = detectMagicFileType(buf, declaredMime, rawFilename);
+            inlineDataUrl = `data:${detectedSmall.mimeType};base64,${buf.toString("base64")}`;
+          }
+        }
+      } catch {
+      }
+    }
+    const detected = bufferForMagic ? detectMagicFileType(bufferForMagic, declaredMime, rawFilename) : detectMagicFileType(Buffer.alloc(0), declaredMime, rawFilename);
+    const filename = resolveSafeAttachmentFilename(rawFilename, detected, i + 1);
+    out.push({
+      id: item.id || `att-${import_crypto8.default.randomBytes(4).toString("hex")}`,
+      filename,
+      contentType: detected.mimeType,
+      sizeBytes: Math.max(0, sizeBytes),
+      resendAttachmentId: item.id,
+      ...downloadUrl ? { downloadUrl } : {},
+      ...item.content_id || info?.content_id ? { contentId: item.content_id || info?.content_id } : {},
+      ...inlineDataUrl ? { inlineDataUrl } : {},
+      isImage: detected.isImage
+    });
+  }
+  return out;
+}
+async function hydrateInboundMessageFromResend(msg) {
+  if (msg.direction !== "inbound" || !msg.resendEmailId) {
+    return {
+      ok: false,
+      status: 400,
+      message: msg,
+      errorMessage: "Only inbound Resend messages can be reloaded from Resend."
+    };
+  }
+  const fetchResult = await fetchResendReceivedEmailDetailed(msg.resendEmailId);
+  if (!fetchResult.email) {
+    const errText = fetchResult.errorMessage || `Could not fetch inbound message body (HTTP ${fetchResult.status}).`;
+    await adminDb.collection("mail_messages").doc(msg.id).update({ bodyFetchError: errText }).catch(() => {
+    });
+    return {
+      ok: false,
+      status: fetchResult.status,
+      message: { ...msg, bodyFetchError: errText },
+      errorMessage: errText
+    };
+  }
+  const fullEmail = fetchResult.email;
+  const textBody = extractEmailDisplayText(fullEmail.text, fullEmail.html);
+  const htmlBody = fullEmail.html || void 0;
+  const attachments = Array.isArray(msg.attachments) && msg.attachments.length > 0 ? msg.attachments : await resolveInboundAttachments(
+    msg.resendEmailId,
+    fullEmail.attachments || []
+  );
+  const snippet = makeEmailSnippet(fullEmail.text, fullEmail.html) || "(No preview)";
+  const msgUpdate = {
+    textBody,
+    attachments,
+    bodyFetchError: import_firestore3.FieldValue.delete()
+  };
+  if (htmlBody) {
+    msgUpdate.htmlBody = htmlBody;
+  }
+  await adminDb.collection("mail_messages").doc(msg.id).update(msgUpdate);
+  const nextMsg = {
+    ...msg,
+    textBody,
+    ...htmlBody ? { htmlBody } : {},
+    attachments
+  };
+  delete nextMsg.bodyFetchError;
+  let updatedThread = null;
+  if (msg.threadId) {
+    const threadRef = adminDb.collection("mail_threads").doc(msg.threadId);
+    const threadSnap = await threadRef.get();
+    if (threadSnap.exists) {
+      const thread = { ...threadSnap.data(), id: threadSnap.id };
+      if (thread.snippet === "(No preview)" || msg.createdAt >= (thread.lastMessageAt || 0) - 1e3) {
+        const now = Date.now();
+        await threadRef.update({ snippet, updatedAt: now }).catch(() => {
+        });
+        updatedThread = { ...thread, snippet, updatedAt: now };
+      } else {
+        updatedThread = thread;
+      }
+    }
+  }
+  return {
+    ok: true,
+    status: 200,
+    message: nextMsg,
+    thread: updatedThread
+  };
+}
+
 // server/routes/mailAdminRoutes.ts
 var mailAdminRouter = (0, import_express2.Router)();
 mailAdminRouter.use(requireTeamOrAdmin);
@@ -7687,7 +7964,7 @@ function parseOutboundAttachments(rawList) {
       content_type: detected.mimeType
     });
     metaList.push({
-      id: `att-${import_crypto8.default.randomBytes(4).toString("hex")}`,
+      id: `att-${import_crypto9.default.randomBytes(4).toString("hex")}`,
       filename: safeFilename,
       contentType: detected.mimeType,
       sizeBytes: buf.length,
@@ -7812,7 +8089,23 @@ mailAdminRouter.get("/threads/:id", async (req, res) => {
       adminDb.collection("mail_messages").where("threadId", "==", threadId).get(),
       adminDb.collection("mail_drafts").doc(threadId).get()
     ]);
-    const messages = msgsSnap.docs.map((d) => ({ ...d.data(), id: d.id })).sort((a, b) => a.createdAt - b.createdAt);
+    let messages = msgsSnap.docs.map((d) => ({ ...d.data(), id: d.id })).sort((a, b) => a.createdAt - b.createdAt);
+    const emptyInbound = messages.filter((m) => m.direction === "inbound" && m.resendEmailId && !m.textBody && !m.htmlBody).slice(0, 3);
+    if (emptyInbound.length > 0 && await isResendConfiguredAsync()) {
+      const hydratedMap = /* @__PURE__ */ new Map();
+      for (const m of emptyInbound) {
+        const resHydrate = await hydrateInboundMessageFromResend(m).catch(() => null);
+        if (resHydrate?.message) {
+          hydratedMap.set(m.id, resHydrate.message);
+          if (resHydrate.thread?.snippet) {
+            thread.snippet = resHydrate.thread.snippet;
+          }
+        }
+      }
+      if (hydratedMap.size > 0) {
+        messages = messages.map((m) => hydratedMap.get(m.id) || m);
+      }
+    }
     if (thread.unread) {
       await threadRef.update({ unread: false, updatedAt: Date.now() }).catch(() => {
       });
@@ -7823,6 +8116,47 @@ mailAdminRouter.get("/threads/:id", async (req, res) => {
     res.json({ thread, messages, draft });
   } catch (err) {
     handleServerError(res, err, "Could not load conversation.");
+  }
+});
+mailAdminRouter.post("/messages/:id/sync", async (req, res) => {
+  const msgId = String(req.params.id || "").trim();
+  if (!/^[a-zA-Z0-9_-]{1,80}$/.test(msgId)) {
+    res.status(400).json({ error: "Invalid message ID." });
+    return;
+  }
+  try {
+    const msgRef = adminDb.collection("mail_messages").doc(msgId);
+    const msgSnap = await msgRef.get();
+    if (!msgSnap.exists) {
+      res.status(404).json({ error: "Message not found." });
+      return;
+    }
+    const msg = { ...msgSnap.data(), id: msgSnap.id };
+    if (msg.threadId) {
+      const threadSnap = await adminDb.collection("mail_threads").doc(msg.threadId).get();
+      if (threadSnap.exists) {
+        const thread = threadSnap.data();
+        const myEmail = (req.adminEmail || "").toLowerCase();
+        if (!req.isOwner && thread.assignedToEmail && thread.assignedToEmail.toLowerCase() !== myEmail) {
+          res.status(403).json({ error: "This thread is assigned to another team member." });
+          return;
+        }
+      }
+    }
+    const hydrated = await hydrateInboundMessageFromResend(msg);
+    if (!hydrated.ok) {
+      res.status(hydrated.status >= 400 && hydrated.status < 500 ? hydrated.status : 502).json({
+        error: hydrated.errorMessage || "Could not fetch inbound email body from Resend.",
+        message: hydrated.message
+      });
+      return;
+    }
+    res.json({
+      message: hydrated.message,
+      thread: hydrated.thread || null
+    });
+  } catch (err) {
+    handleServerError(res, err, "Could not reload message from Resend.");
   }
 });
 var patchThreadSchema = import_zod2.z.object({
@@ -7965,7 +8299,7 @@ mailAdminRouter.post("/threads/:id/reply", async (req, res) => {
       ]
     });
     const now = Date.now();
-    const msgId = `msg-${import_crypto8.default.randomBytes(6).toString("hex")}`;
+    const msgId = `msg-${import_crypto9.default.randomBytes(6).toString("hex")}`;
     const snippet = makeEmailSnippet(cleanBody);
     const outRfcId = `${sent.id}@${MAIL_DOMAIN}`;
     const newMsg = {
@@ -8067,8 +8401,8 @@ mailAdminRouter.post("/compose", async (req, res) => {
       tags: [{ name: "kind", value: "compose" }]
     });
     const now = Date.now();
-    const threadId = `thr-${import_crypto8.default.randomBytes(6).toString("hex")}`;
-    const msgId = `msg-${import_crypto8.default.randomBytes(6).toString("hex")}`;
+    const threadId = `thr-${import_crypto9.default.randomBytes(6).toString("hex")}`;
+    const msgId = `msg-${import_crypto9.default.randomBytes(6).toString("hex")}`;
     const outRfcId = `${sent.id}@${MAIL_DOMAIN}`;
     const snippet = makeEmailSnippet(cleanBody);
     const newThread = {
@@ -8274,7 +8608,7 @@ mailAdminRouter.post("/canned", async (req, res) => {
   }
   try {
     const now = Date.now();
-    const id = `can-${import_crypto8.default.randomBytes(4).toString("hex")}`;
+    const id = `can-${import_crypto9.default.randomBytes(4).toString("hex")}`;
     const item = {
       id,
       title: parsed.data.title,
@@ -8438,7 +8772,7 @@ mailAdminRouter.post("/team/invite", requireAdmin, async (req, res) => {
       res.json({ member: updated });
       return;
     }
-    const id = `tm-${import_crypto8.default.randomBytes(4).toString("hex")}`;
+    const id = `tm-${import_crypto9.default.randomBytes(4).toString("hex")}`;
     const member = {
       id,
       email,
@@ -8618,7 +8952,7 @@ mailAdminRouter.post(
         res.status(400).json({ error: "No eligible subscribed recipients in this audience." });
         return;
       }
-      const broadcastId = `bc-${import_crypto8.default.randomBytes(5).toString("hex")}`;
+      const broadcastId = `bc-${import_crypto9.default.randomBytes(5).toString("hex")}`;
       const from = buildFromHeader(settings.storeName, parsed.data.fromPrefix);
       const { resendAttachments, metaList } = parseOutboundAttachments(
         parsed.data.attachments
@@ -8734,8 +9068,8 @@ mailAdminRouter.get(
 );
 
 // server/routes/mailWebhookRoutes.ts
-var import_crypto9 = __toESM(require("crypto"), 1);
-var import_firestore3 = require("firebase-admin/firestore");
+var import_crypto10 = __toESM(require("crypto"), 1);
+var import_firestore4 = require("firebase-admin/firestore");
 var import_express3 = require("express");
 var mailWebhookRouter = (0, import_express3.Router)();
 var unsubscribeLimiter = createRateLimiter({
@@ -8747,52 +9081,6 @@ function getRawBodyText(req) {
   const raw = req.rawBody;
   if (raw) return raw.toString("utf8");
   return JSON.stringify(req.body || {});
-}
-async function resolveInboundAttachments(emailId, metaList) {
-  if (!Array.isArray(metaList) || metaList.length === 0) return [];
-  const detailed = await fetchResendReceivedAttachments(emailId).catch(() => []);
-  const byId = new Map(detailed.map((d) => [d.id, d]));
-  const out = [];
-  for (let i = 0; i < metaList.length; i++) {
-    const item = metaList[i];
-    const info = byId.get(item.id);
-    const rawFilename = info?.filename || item.filename || "";
-    const declaredMime = info?.content_type || item.content_type || "application/octet-stream";
-    const downloadUrl = info?.download_url;
-    let sizeBytes = Number(info?.size || item.size || 0);
-    let bufferForMagic = null;
-    let inlineDataUrl;
-    if (downloadUrl && downloadUrl.startsWith("https://")) {
-      try {
-        const res = await fetch(downloadUrl);
-        if (res.ok) {
-          const arr = new Uint8Array(await res.arrayBuffer());
-          const buf = Buffer.from(arr);
-          sizeBytes = buf.length;
-          bufferForMagic = buf.subarray(0, 8192);
-          if (buf.length > 0 && buf.length <= 220 * 1024) {
-            const detectedSmall = detectMagicFileType(buf, declaredMime, rawFilename);
-            inlineDataUrl = `data:${detectedSmall.mimeType};base64,${buf.toString("base64")}`;
-          }
-        }
-      } catch {
-      }
-    }
-    const detected = bufferForMagic ? detectMagicFileType(bufferForMagic, declaredMime, rawFilename) : detectMagicFileType(Buffer.alloc(0), declaredMime, rawFilename);
-    const filename = resolveSafeAttachmentFilename(rawFilename, detected, i + 1);
-    out.push({
-      id: item.id || `att-${import_crypto9.default.randomBytes(4).toString("hex")}`,
-      filename,
-      contentType: detected.mimeType,
-      sizeBytes: Math.max(0, sizeBytes),
-      resendAttachmentId: item.id,
-      ...downloadUrl ? { downloadUrl } : {},
-      ...item.content_id || info?.content_id ? { contentId: item.content_id || info?.content_id } : {},
-      ...inlineDataUrl ? { inlineDataUrl } : {},
-      isImage: detected.isImage
-    });
-  }
-  return out;
 }
 async function processInboundReceivedEvent(payload, svixId) {
   const emailId = String(payload.data?.email_id || "").trim();
@@ -8809,7 +9097,8 @@ async function processInboundReceivedEvent(payload, svixId) {
   if (svixDup.exists || emailDup.exists) {
     return { status: 200, body: { received: true, duplicate: true } };
   }
-  const fullEmail = await fetchResendReceivedEmail(emailId);
+  const fetchResult = await fetchResendReceivedEmailDetailed(emailId);
+  const fullEmail = fetchResult.email;
   const rawFrom = fullEmail?.from || payload.data?.from || "";
   const sender = parseEmailHeaderAddress(rawFrom);
   if (sender.email === SUPPORT_EMAIL.toLowerCase()) {
@@ -8833,8 +9122,11 @@ async function processInboundReceivedEvent(payload, svixId) {
   const inReplyTo = normalizeMessageIdHeader(headersLower["in-reply-to"]);
   const references = parseReferencesHeader(headersLower["references"]);
   const subject = decodeHtmlEntities(fullEmail?.subject || payload.data?.subject || "").trim() || "(No subject)";
-  const textBody = extractEmailDisplayText(fullEmail?.text, fullEmail?.html);
-  const snippet = makeEmailSnippet(fullEmail?.text, fullEmail?.html) || "(No preview)";
+  const rawText = fullEmail?.text || payload.data?.text || void 0;
+  const rawHtml = fullEmail?.html || payload.data?.html || void 0;
+  const textBody = extractEmailDisplayText(rawText, rawHtml);
+  const bodyFetchError = !fullEmail ? fetchResult.errorMessage || `Could not load message body from Resend (HTTP ${fetchResult.status}).` : void 0;
+  const snippet = makeEmailSnippet(rawText, rawHtml) || "(No preview)";
   const createdAt = payload.created_at ? Date.parse(payload.created_at) || Date.now() : Date.now();
   const attachments = await resolveInboundAttachments(
     emailId,
@@ -8850,7 +9142,7 @@ async function processInboundReceivedEvent(payload, svixId) {
     rfcMessageId,
     createdAt
   });
-  const msgId = `msg-${import_crypto9.default.randomBytes(6).toString("hex")}`;
+  const msgId = `msg-${import_crypto10.default.randomBytes(6).toString("hex")}`;
   const toList = Array.isArray(fullEmail?.to) ? fullEmail.to : Array.isArray(payload.data?.to) ? payload.data.to : [SUPPORT_EMAIL];
   const messageDoc = {
     id: msgId,
@@ -8862,7 +9154,8 @@ async function processInboundReceivedEvent(payload, svixId) {
     ...Array.isArray(fullEmail?.cc) && fullEmail.cc.length > 0 ? { cc: fullEmail.cc.map((a) => parseEmailHeaderAddress(a).email) } : {},
     subject,
     textBody,
-    ...fullEmail?.html ? { htmlBody: fullEmail.html } : {},
+    ...rawHtml ? { htmlBody: rawHtml } : {},
+    ...bodyFetchError ? { bodyFetchError } : {},
     ...rfcMessageId ? { rfcMessageId } : {},
     ...inReplyTo ? { inReplyTo } : {},
     ...references.length > 0 ? { references } : {},
@@ -8928,12 +9221,18 @@ async function processInboundReceivedEvent(payload, svixId) {
   });
   await recordActivity(
     sender.email,
-    "mail.inbound",
-    `Received email "${subject}" (${attachments.length} attachment(s))`
+    bodyFetchError ? "mail.inbound_body_error" : "mail.inbound",
+    bodyFetchError ? `Received "${subject}", but body fetch failed: ${bodyFetchError}` : `Received email "${subject}" (${attachments.length} attachment(s))`
   );
   return {
     status: 200,
-    body: { received: true, event: "email.received", threadId, messageId: msgId }
+    body: {
+      received: true,
+      event: "email.received",
+      threadId,
+      messageId: msgId,
+      ...bodyFetchError ? { warning: bodyFetchError } : {}
+    }
   };
 }
 var TRACKED_OUTBOUND_EVENTS = /* @__PURE__ */ new Set([
@@ -8974,11 +9273,11 @@ async function processOutboundStatusEvent(payload, svixId) {
       update.openedAt = sentData.openedAt || eventTs;
       await sentDoc.ref.update({
         ...update,
-        openCount: import_firestore3.FieldValue.increment(1)
+        openCount: import_firestore4.FieldValue.increment(1)
       });
       if (isFirstOpen && sentData.broadcastId) {
         await adminDb.collection("mail_broadcasts").doc(sentData.broadcastId).update({
-          openedCount: import_firestore3.FieldValue.increment(1),
+          openedCount: import_firestore4.FieldValue.increment(1),
           updatedAt: now
         }).catch(() => {
         });
@@ -9113,7 +9412,7 @@ mailWebhookRouter.post("/unsubscribe", unsubscribeLimiter, async (req, res) => {
 });
 
 // server/routes/publicRoutes.ts
-var import_crypto10 = __toESM(require("crypto"), 1);
+var import_crypto11 = __toESM(require("crypto"), 1);
 var import_fs4 = __toESM(require("fs"), 1);
 var import_path4 = __toESM(require("path"), 1);
 var import_express4 = require("express");
@@ -9364,7 +9663,7 @@ publicRouter.post("/orders", orderRateLimit, async (req, res) => {
       const counterSnap = await tx.get(counterRef);
       const nextNum = (counterSnap.data()?.value || 0) + 1;
       const orderNo = `SW-${String(nextNum).padStart(4, "0")}`;
-      const reference = `${orderNo}-${import_crypto10.default.randomBytes(4).toString("hex").toUpperCase()}`;
+      const reference = `${orderNo}-${import_crypto11.default.randomBytes(4).toString("hex").toUpperCase()}`;
       const productRefs = uniqueProductIds.map(
         (pid) => adminDb.collection("products").doc(pid)
       );
@@ -9966,10 +10265,10 @@ publicRouter.post(
     }
     try {
       const now = Date.now();
-      let id = parsed.data.id || `req-${import_crypto10.default.randomBytes(4).toString("hex")}`;
+      let id = parsed.data.id || `req-${import_crypto11.default.randomBytes(4).toString("hex")}`;
       const existingSnap = await adminDb.collection("item_requests").doc(id).get();
       if (existingSnap.exists) {
-        id = `req-${import_crypto10.default.randomBytes(4).toString("hex")}`;
+        id = `req-${import_crypto11.default.randomBytes(4).toString("hex")}`;
       }
       const docData = {
         message: message || (searchQuery ? `Looking for "${searchQuery}"` : "Looking for this item"),

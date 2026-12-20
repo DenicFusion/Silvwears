@@ -33,6 +33,10 @@ export interface ReceivedEmailPayload {
   headers?: Record<string, string>;
   message_id?: string;
   created_at?: string;
+  raw?: {
+    download_url?: string;
+    expires_at?: string;
+  } | null;
   attachments?: Array<{
     id: string;
     filename?: string;
@@ -41,6 +45,12 @@ export interface ReceivedEmailPayload {
     content_id?: string;
     size?: number;
   }>;
+}
+
+export interface FetchReceivedEmailResult {
+  email: ReceivedEmailPayload | null;
+  status: number;
+  errorMessage?: string;
 }
 
 export interface ReceivedAttachmentInfo {
@@ -188,22 +198,62 @@ export async function testResendConnection(
     const mailDomainEntry = domains.find(
       (d) => (d.name || '').toLowerCase() === MAIL_DOMAIN.toLowerCase()
     );
+
+    // Also verify inbound Receiving API permission (catches "Sending access"-only keys!)
+    let receivingNote = '';
+    try {
+      const rxRes = await fetch('https://api.resend.com/emails/receiving?limit=1', {
+        headers: { Authorization: `Bearer ${apiKey}` },
+        signal: AbortSignal.timeout(10000),
+      });
+      const rxJson = (await rxRes.json().catch(() => null)) as {
+        message?: string;
+        name?: string;
+      } | null;
+
+      if (rxRes.status === 401 || rxRes.status === 403) {
+        return {
+          ok: false,
+          message:
+            'Your Resend API key only has "Sending access" — it cannot read incoming email bodies.',
+          details:
+            rxJson?.message
+              ? `${rxJson.message}. Create a new Resend API key with Permission: "Full access", save it here, then tap Reload on empty inbox messages.`
+              : 'Create a new Resend API key with Permission: "Full access", save it here, then tap Reload on empty inbox messages.',
+        };
+      }
+      if (rxRes.ok) {
+        receivingNote = 'Inbound Receiving API: Full access verified.';
+      }
+    } catch {
+      // Non-fatal if receiving probe times out after domains succeeded
+    }
+
     if (mailDomainEntry) {
       const status = String(mailDomainEntry.status || 'unknown');
       return {
         ok: true,
         message: `Resend API connected (${MAIL_DOMAIN}: ${status}).`,
-        details: `${domains.length} domain(s) found on account.`,
+        details: [
+          `${domains.length} domain(s) found on account.`,
+          receivingNote,
+        ]
+          .filter(Boolean)
+          .join(' '),
       };
     }
 
     return {
       ok: true,
       message: 'Resend API key verified.',
-      details:
+      details: [
         domains.length > 0
           ? `Domains found: ${domains.map((d) => d.name).filter(Boolean).join(', ')} (add ${MAIL_DOMAIN} in Resend → Domains if not added yet).`
           : `No domains added yet — add ${MAIL_DOMAIN} in Resend → Domains.`,
+        receivingNote,
+      ]
+        .filter(Boolean)
+        .join(' '),
     };
   } catch {
     return {
@@ -334,21 +384,210 @@ export async function sendResendEmail(
   return { id: data.id };
 }
 
+function decodeQuotedPrintable(input: string): string {
+  const unfolded = input.replace(/=\r?\n/g, '');
+  const bytes: number[] = [];
+  for (let i = 0; i < unfolded.length; i++) {
+    const ch = unfolded[i];
+    if (ch === '=' && i + 2 < unfolded.length && /^[0-9a-fA-F]{2}$/.test(unfolded.slice(i + 1, i + 3))) {
+      bytes.push(Number.parseInt(unfolded.slice(i + 1, i + 3), 16));
+      i += 2;
+    } else {
+      const encoded = Buffer.from(ch, 'utf8');
+      for (const b of encoded) bytes.push(b);
+    }
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
+function decodeMimeTransferEncoding(body: string, encoding: string): string {
+  const enc = encoding.trim().toLowerCase();
+  if (enc === 'base64') {
+    try {
+      return Buffer.from(body.replace(/\s+/g, ''), 'base64').toString('utf8');
+    } catch {
+      return body;
+    }
+  }
+  if (enc === 'quoted-printable') {
+    return decodeQuotedPrintable(body);
+  }
+  return body;
+}
+
+export function extractBodyFromRawMime(
+  rawEml: string,
+  depth: number = 0
+): { text?: string; html?: string } {
+  if (!rawEml || depth > 5) return {};
+  const sepMatch = rawEml.match(/\r?\n\r?\n/);
+  if (!sepMatch || sepMatch.index === undefined) return {};
+
+  const rawHeaders = rawEml.slice(0, sepMatch.index);
+  const rawBody = rawEml.slice(sepMatch.index + sepMatch[0].length);
+  const unfoldedHeaders = rawHeaders.replace(/\r?\n[ \t]+/g, ' ');
+
+  const ctMatch = unfoldedHeaders.match(/^Content-Type:\s*([^\r\n]+)/im);
+  const contentType = ctMatch ? ctMatch[1] : 'text/plain';
+  const cteMatch = unfoldedHeaders.match(/^Content-Transfer-Encoding:\s*([^\r\n]+)/im);
+  const transferEncoding = cteMatch ? cteMatch[1].trim() : '';
+  const dispMatch = unfoldedHeaders.match(/^Content-Disposition:\s*([^\r\n]+)/im);
+  const disposition = dispMatch ? dispMatch[1].trim().toLowerCase() : '';
+
+  if (disposition.startsWith('attachment')) {
+    return {};
+  }
+
+  const boundaryMatch = contentType.match(/boundary\s*=\s*(?:"([^"]+)"|([^;\s]+))/i);
+  if (boundaryMatch && /multipart\//i.test(contentType)) {
+    const boundary = boundaryMatch[1] || boundaryMatch[2];
+    if (!boundary) return {};
+    const escaped = boundary.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const parts = rawBody.split(new RegExp(`--${escaped}(?:--)?\\s*(?:\\r?\\n|$)`));
+    let foundText: string | undefined;
+    let foundHtml: string | undefined;
+    for (const part of parts) {
+      if (!part.trim()) continue;
+      const sub = extractBodyFromRawMime(part, depth + 1);
+      if (sub.text && !foundText) foundText = sub.text;
+      if (sub.html && !foundHtml) foundHtml = sub.html;
+    }
+    return { text: foundText, html: foundHtml };
+  }
+
+  const decoded = decodeMimeTransferEncoding(rawBody, transferEncoding).trim();
+  if (!decoded) return {};
+
+  if (/text\/html/i.test(contentType)) {
+    return { html: decoded };
+  }
+  if (/text\/plain/i.test(contentType) || !ctMatch) {
+    return { text: decoded };
+  }
+  return {};
+}
+
+export async function fetchResendReceivedEmailDetailed(
+  emailId: string
+): Promise<FetchReceivedEmailResult> {
+  const apiKey = await getResendApiKeyAsync();
+  if (!apiKey) {
+    return {
+      email: null,
+      status: 401,
+      errorMessage:
+        'Resend API key is not configured. Save a Full access Resend API key in Admin → API Keys.',
+    };
+  }
+
+  const url = `https://api.resend.com/emails/receiving/${encodeURIComponent(emailId)}`;
+  let res: Response | null = null;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      res = await fetch(url, {
+        headers: { Authorization: `Bearer ${apiKey}` },
+        signal: AbortSignal.timeout(10000),
+      });
+    } catch {
+      return {
+        email: null,
+        status: 502,
+        errorMessage: 'Network error while fetching inbound email body from Resend.',
+      };
+    }
+
+    // Resend can occasionally return 404 right when webhook fires before storage finishes indexing
+    if ((res.status === 404 || res.status === 429) && attempt === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 650));
+      continue;
+    }
+    break;
+  }
+
+  if (!res) {
+    return {
+      email: null,
+      status: 502,
+      errorMessage: 'Could not reach Resend Receiving API.',
+    };
+  }
+
+  const rawJson = (await res.json().catch(() => null)) as
+    | (ReceivedEmailPayload & {
+        data?: ReceivedEmailPayload;
+        message?: string;
+        error?: string;
+      })
+    | null;
+
+  if (!res.ok) {
+    const rawMsg = rawJson?.message || rawJson?.error || `HTTP ${res.status}`;
+    const isRestricted =
+      res.status === 401 ||
+      res.status === 403 ||
+      /restricted|send/i.test(rawMsg);
+    return {
+      email: null,
+      status: res.status,
+      errorMessage: isRestricted
+        ? `Resend rejected reading inbound email (${rawMsg}). Your API key needs "Full access" permission in Resend → API Keys.`
+        : `Resend Receiving API error (${rawMsg}).`,
+    };
+  }
+
+  const payload: ReceivedEmailPayload | null =
+    rawJson &&
+    rawJson.data &&
+    typeof rawJson.data === 'object' &&
+    rawJson.text === undefined &&
+    rawJson.html === undefined
+      ? rawJson.data
+      : rawJson;
+
+  if (!payload) {
+    return {
+      email: null,
+      status: 502,
+      errorMessage: 'Resend returned an empty response for this inbound email.',
+    };
+  }
+
+  // Fallback: if Resend returned a raw .eml download URL without text/html, extract from raw MIME
+  if (
+    !payload.text &&
+    !payload.html &&
+    payload.raw?.download_url &&
+    payload.raw.download_url.startsWith('https://')
+  ) {
+    try {
+      const rawRes = await fetch(payload.raw.download_url, {
+        signal: AbortSignal.timeout(8000),
+      });
+      if (rawRes.ok) {
+        const rawText = await rawRes.text();
+        if (rawText.length > 0 && rawText.length <= 1_000_000) {
+          const extracted = extractBodyFromRawMime(rawText);
+          if (extracted.text) payload.text = extracted.text;
+          if (extracted.html) payload.html = extracted.html;
+        }
+      }
+    } catch {
+      // Non-fatal fallback
+    }
+  }
+
+  return {
+    email: payload,
+    status: res.status,
+  };
+}
+
 export async function fetchResendReceivedEmail(
   emailId: string
 ): Promise<ReceivedEmailPayload | null> {
-  const apiKey = await getResendApiKeyAsync();
-  if (!apiKey) return null;
-
-  const res = await fetch(
-    `https://api.resend.com/emails/receiving/${encodeURIComponent(emailId)}`,
-    {
-      headers: { Authorization: `Bearer ${apiKey}` },
-    }
-  );
-  if (!res.ok) return null;
-  const data = (await res.json().catch(() => null)) as ReceivedEmailPayload | null;
-  return data;
+  const result = await fetchResendReceivedEmailDetailed(emailId);
+  return result.email;
 }
 
 export async function fetchResendReceivedAttachments(

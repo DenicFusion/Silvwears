@@ -130,6 +130,14 @@ export async function fetchMailThreadDetail(
   return mailFetch(`/threads/${encodeURIComponent(threadId)}`, { cache: 'no-store' });
 }
 
+export async function syncInboundMailMessage(
+  messageId: string
+): Promise<{ message: MailMessage; thread?: MailThread | null }> {
+  return mailFetch(`/messages/${encodeURIComponent(messageId)}/sync`, {
+    method: 'POST',
+  });
+}
+
 export async function patchMailThread(
   threadId: string,
   updates: {

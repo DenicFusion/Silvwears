@@ -37,9 +37,11 @@ import {
   savePushSubscription,
   sendPushNotificationToEmails,
 } from '../mail/pushService.js';
+import { hydrateInboundMessageFromResend } from '../mail/inboundHydrator.js';
 import {
   buildUnsubscribeUrlAsync,
   fetchResendReceivedAttachments,
+  isResendConfiguredAsync,
   sendResendEmail,
   type ResendAttachmentInput,
 } from '../mail/resendClient.js';
@@ -277,9 +279,29 @@ mailAdminRouter.get('/threads/:id', async (req: AdminRequest, res: Response) => 
       adminDb.collection('mail_drafts').doc(threadId).get(),
     ]);
 
-    const messages = msgsSnap.docs
+    let messages = msgsSnap.docs
       .map((d) => ({ ...(d.data() as MailMessage), id: d.id }))
       .sort((a, b) => a.createdAt - b.createdAt);
+
+    // Auto-hydrate any empty inbound messages if Resend API key is configured
+    const emptyInbound = messages
+      .filter((m) => m.direction === 'inbound' && m.resendEmailId && !m.textBody && !m.htmlBody)
+      .slice(0, 3);
+    if (emptyInbound.length > 0 && (await isResendConfiguredAsync())) {
+      const hydratedMap = new Map<string, MailMessage>();
+      for (const m of emptyInbound) {
+        const resHydrate = await hydrateInboundMessageFromResend(m).catch(() => null);
+        if (resHydrate?.message) {
+          hydratedMap.set(m.id, resHydrate.message);
+          if (resHydrate.thread?.snippet) {
+            thread.snippet = resHydrate.thread.snippet;
+          }
+        }
+      }
+      if (hydratedMap.size > 0) {
+        messages = messages.map((m) => hydratedMap.get(m.id) || m);
+      }
+    }
 
     if (thread.unread) {
       await threadRef.update({ unread: false, updatedAt: Date.now() }).catch(() => {});
@@ -294,6 +316,59 @@ mailAdminRouter.get('/threads/:id', async (req: AdminRequest, res: Response) => 
     res.json({ thread, messages, draft });
   } catch (err) {
     handleServerError(res, err, 'Could not load conversation.');
+  }
+});
+
+// POST /api/admin/mail/messages/:id/sync — manually reload an inbound message body from Resend
+mailAdminRouter.post('/messages/:id/sync', async (req: AdminRequest, res: Response) => {
+  const msgId = String(req.params.id || '').trim();
+  if (!/^[a-zA-Z0-9_-]{1,80}$/.test(msgId)) {
+    res.status(400).json({ error: 'Invalid message ID.' });
+    return;
+  }
+
+  try {
+    const msgRef = adminDb.collection('mail_messages').doc(msgId);
+    const msgSnap = await msgRef.get();
+    if (!msgSnap.exists) {
+      res.status(404).json({ error: 'Message not found.' });
+      return;
+    }
+
+    const msg = { ...(msgSnap.data() as MailMessage), id: msgSnap.id };
+    if (msg.threadId) {
+      const threadSnap = await adminDb.collection('mail_threads').doc(msg.threadId).get();
+      if (threadSnap.exists) {
+        const thread = threadSnap.data() as MailThread;
+        const myEmail = (req.adminEmail || '').toLowerCase();
+        if (
+          !req.isOwner &&
+          thread.assignedToEmail &&
+          thread.assignedToEmail.toLowerCase() !== myEmail
+        ) {
+          res.status(403).json({ error: 'This thread is assigned to another team member.' });
+          return;
+        }
+      }
+    }
+
+    const hydrated = await hydrateInboundMessageFromResend(msg);
+    if (!hydrated.ok) {
+      res.status(hydrated.status >= 400 && hydrated.status < 500 ? hydrated.status : 502).json({
+        error:
+          hydrated.errorMessage ||
+          'Could not fetch inbound email body from Resend.',
+        message: hydrated.message,
+      });
+      return;
+    }
+
+    res.json({
+      message: hydrated.message,
+      thread: hydrated.thread || null,
+    });
+  } catch (err) {
+    handleServerError(res, err, 'Could not reload message from Resend.');
   }
 });
 
